@@ -220,6 +220,7 @@ function appendCard(parent, item, opts = {}) {
   const actions = el('div', 'actions');
   if (item.kind === 'pending' && opts.quickReply) {
     const input = el('textarea');
+    input.dataset.itemId = item.id; // 供 render() 刷新前后按条目标识找回草稿
     input.placeholder = '快捷回复（群聊需再确认）';
     const send = el('button', null, '发送');
     send.onclick = async () => {
@@ -283,8 +284,24 @@ function render() {
   attention.replaceChildren();
   state.items.filter(i => i.kind === 'alert' || i.kind === 'mention').forEach(i => appendCard(attention, i));
   const pending = document.getElementById('pending-list');
+  // 刷新会 replaceChildren 重建卡片；先按条目 id 记住未发送的输入，重建后
+  // 原样填回（仅内存，不写 localStorage）。已发送/禁用的 textarea 不算草稿。
+  const drafts = new Map();
+  pending.querySelectorAll('textarea[data-item-id]').forEach(t => {
+    if (t.disabled || !t.dataset.itemId || !t.value) return;
+    drafts.set(t.dataset.itemId, t.value);
+  });
   pending.replaceChildren();
   state.items.filter(i => i.kind === 'pending').forEach(i => appendCard(pending, i, { quickReply: true }));
+  if (drafts.size) {
+    pending.querySelectorAll('textarea[data-item-id]').forEach(t => {
+      const v = drafts.get(t.dataset.itemId);
+      if (v === undefined) return;
+      t.value = v;
+      const send = t.parentElement && t.parentElement.querySelector('button');
+      if (send) send.disabled = false; // 恢复的草稿必须仍可发送
+    });
+  }
   const auth = state.auth || {};
   document.getElementById('auth-status').textContent =
     `refresh 到期：${fmtTime(auth.refreshExpiry) || '-'}；${auth.needsAuth ? '需要重新授权' : '正常'}`;
@@ -321,14 +338,41 @@ async function loadActivity() {
   }
 }
 
+const SSE_REPLAY_WINDOW_MS = 800;
+const SSE_DEBOUNCE_MS = 150;
+let refreshTimer = 0;
+let replayTimer = 0;
+let replaying = false;
+
+// 状态刷新合并：一次回放/突发里的多条事件只落一次 /api/state。
+function refreshDebounced() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, SSE_DEBOUNCE_MS);
+}
+
 function connectSSE() {
   const es = new EventSource(`/api/events?k=${encodeURIComponent(token())}`);
+  // 重连后的 EventSource 没有 Last-Event-ID，服务端会重放整圈 ring（最多
+  // 256 条）。窗口期内不逐条 refresh，窗口结束统一刷新一次；窗口内到达的
+  // 实时事件也被这次 refresh 覆盖。
+  replaying = true;
+  clearTimeout(replayTimer);
+  replayTimer = setTimeout(() => {
+    replaying = false;
+    refresh();
+  }, SSE_REPLAY_WINDOW_MS);
+  const onState = () => {
+    if (replaying) return;
+    refreshDebounced();
+  };
   // 事件名与 internal/events 的 hub.Emit("state", …) 绑定：服务端写出
   // `event: state`，浏览器只把无事件名的帧派发给 onmessage。
-  es.addEventListener('state', () => refresh());
-  es.onmessage = () => refresh(); // fallback：兼容无 event 名的帧
+  es.addEventListener('state', onState);
+  es.onmessage = onState; // fallback：兼容无 event 名的帧
   es.onerror = () => {
     es.close();
+    clearTimeout(replayTimer);
+    replaying = false;
     setTimeout(connectSSE, 5000);
   };
 }

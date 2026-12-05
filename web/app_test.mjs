@@ -38,3 +38,12 @@ test('app.js subscribes to the named state SSE event', () => {
   assert.ok(src.includes("addEventListener('state'"), "missing es.addEventListener('state', ...)");
   assert.ok(src.includes('hub.Emit("state"'), 'missing comment pinning hub.Emit("state", ...)');
 });
+
+// 回归护栏：状态刷新不得冲掉正在输入的快捷回复；SSE 重连必须有回放窗口与
+// 防抖合并，避免重连后整圈重放各触发一次 /api/state。
+test('app.js preserves reply drafts and collapses SSE replay bursts', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('data-item-id'), 'missing draft textarea data-item-id marker');
+  assert.ok(src.includes('refreshDebounced'), 'missing debounced refresh helper');
+  assert.ok(src.includes('replaying'), 'missing SSE replay window marker');
+});
