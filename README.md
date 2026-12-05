@@ -1,0 +1,50 @@
+# lanxin-board
+
+蓝信关注看板：哪些需要我关注、哪些需要我回复、今天发生了什么。
+
+## 快速开始
+
+```bash
+# 0) 构建
+go build -o lanxin-board ./cmd/lanxin-board
+
+# 1) 授权（浏览器完成，一次即可；refresh token 约 30 天后硬过期）
+./lanxin-board auth login
+
+# 2) 起看板（默认 127.0.0.1:8787；首次启动回看 7 天建立基线）
+./lanxin-board daemon
+
+# 3) 打开终端打印的地址（形如 http://127.0.0.1:8787/#k=<board-token>）
+```
+
+`auth login` 会打印授权 URL 并等待本机回调（macOS 自动打开浏览器）。`daemon` 只打印带 `#k=` 的看板地址，不自动打开浏览器；`#k` 由页面保存到 localStorage 后从地址栏清除。
+
+## 常用命令
+
+```bash
+./lanxin-board auth status     # staff、token 到期时间、剩余天数、needs_auth
+./lanxin-board audit verify    # 校验发送审计哈希链
+LANXIN_BOARD_CONFIG=/path/to/config.yaml ./lanxin-board daemon
+```
+
+`auth status` 的 `remaining_days` 是 refresh token 剩余整天数；`needs_auth=true` 表示未授权、refresh token 已过期或剩余不足 24 小时，重新执行 `auth login`（或点看板「设置 → 重新授权」）即可。refresh token 本身无法自动续期。
+
+## 配置
+
+默认读取 `~/.lanxin-board/config.yaml`；文件不存在时全部使用默认值（`server.listen=127.0.0.1:8787`、`sync.interval=120s`、`sync.bootstrap_days=7`、`store.retention_days=30`、`pending.max_age=72h`）。用 `LANXIN_BOARD_CONFIG` 指定其他配置文件；`server.listen` 与 `sync.interval` 还可用 `LANXIN_BOARD_LISTEN`、`LANXIN_BOARD_SYNC_INTERVAL` 覆盖。配置为严格模式：未知键会拒绝启动。
+
+## 数据与安全
+
+- 数据在 `~/.lanxin-board/`（0700）：SQLite `data/board.db`、审计链 `data/audit.jsonl`、看板 token `board-token`、单实例锁 `data/daemon.lock`；数据库/审计/token 均 0600。
+- 消息默认保留 30 天，daemon 每日 03:30 清理（改 `store.retention_days` 调整）。
+- 本地 API 需要 board token（请求头 `X-Board-Token`；页面 URL 的 `#k` 自动带入，SSE 用 `k` 查询参数）；所有 `/api/*` 请求校验 Host，带 Origin 的请求还要求同源，跨源与 DNS rebinding 请求被拒绝。
+- 默认只监听 `127.0.0.1:8787`（`server.listen` 可改，但不要暴露到局域网/公网）。
+- 消息渲染一律走 `textContent`；只有 `http/https` 链接会被 linkify，防存储型 XSS。
+- 蓝信凭证复用 `~/.lansenger/sdk_state.json`（0600，与 `lansenger` CLI 共享）；`auth login` 会写回该文件，请勿与其他登录流程并发执行。
+- 日志脱敏：网关错误先脱敏（`app_token/user_token/refresh_token/secret/code` 参数），SQL 日志对消息正文列脱敏，不启用 SDK DebugLogger。
+
+## P1 范围 / P2 计划
+
+- P1（当前代码）：同步（bootstrap + 120s tick + 停机补齐）、规则（告警/@我/待回复）、本地看板（SSE 实时）、快捷回复/撤回/忽略/已处理、发送审计链。
+- P2：LLM 分诊/回复建议/日报，密钥规划通过 `LANXIN_BOARD_LLM_KEY`（对应配置 `llm.api_key_env`）提供。
+- P3：MCP server。**当前代码不含 LLM 分诊与 MCP。**
