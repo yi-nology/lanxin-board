@@ -1,0 +1,168 @@
+package store
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/oekit/gormx/datatypes"
+	"github.com/oekit/gormx/migrate"
+	"github.com/oekit/gormx/sqlitedrv"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+//go:embed migrations/V1__init.sql
+var initSQL string
+
+type Store struct {
+	db *gorm.DB
+}
+
+func Open(dsn string) (*Store, error) {
+	if dsn == "" {
+		return nil, errors.New("store: 空 DSN")
+	}
+	if err := os.MkdirAll(filepath.Dir(dsn), 0o700); err != nil {
+		return nil, err
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	full := dsn + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	db, err := sqlitedrv.Open(full)
+	if err != nil {
+		return nil, fmt.Errorf("打开 SQLite: %w", err)
+	}
+	_ = os.Chmod(dsn, 0o600)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Chmod(dsn+suffix, 0o600)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Migrate(ctx context.Context) error {
+	stmts, err := migrate.SplitStatements(initSQL)
+	if err != nil {
+		return fmt.Errorf("解析迁移脚本: %w", err)
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, st := range stmts {
+			if strings.TrimSpace(st) == "" {
+				continue
+			}
+			if err := tx.Exec(st).Error; err != nil {
+				return fmt.Errorf("执行迁移语句失败: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) Close(context.Context) error {
+	sqlDB, err := s.db.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.Close()
+}
+
+func (s *Store) DB() *gorm.DB { return s.db }
+
+func (s *Store) InsertMessages(ctx context.Context, msgs []Message) (int, error) {
+	if len(msgs) == 0 {
+		return 0, nil
+	}
+	res := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(msgs, 50)
+	return int(res.RowsAffected), res.Error
+}
+
+func (s *Store) GetItem(ctx context.Context, id string) (*Item, error) {
+	var it Item
+	err := s.db.WithContext(ctx).Where("id = ?", id).First(&it).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &it, nil
+}
+
+func (s *Store) UpsertItem(ctx context.Context, it Item) error {
+	// JSONSlice 的 nil 写入 SQL NULL，而 msg_keys 列是 NOT NULL DEFAULT '[]'：
+	// 零值 Item 直接写入会触发约束失败。nil 归一为空切片，落库为 '[]'，
+	// 与 schema 声明的默认值语义一致。
+	if it.MsgKeys == nil {
+		it.MsgKeys = datatypes.JSONSlice[string]{}
+	}
+	return s.db.WithContext(ctx).Save(&it).Error
+}
+
+func (s *Store) ListItems(ctx context.Context, kind, state string, limit int) ([]Item, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	q := s.db.WithContext(ctx).Order("last_seen DESC").Limit(limit)
+	if kind != "" {
+		q = q.Where("kind = ?", kind)
+	}
+	if state != "" {
+		q = q.Where("state = ?", state)
+	}
+	var items []Item
+	return items, q.Find(&items).Error
+}
+
+func (s *Store) OpenItemsForChat(ctx context.Context, chatID string) ([]Item, error) {
+	var items []Item
+	err := s.db.WithContext(ctx).Where("chat_id = ? AND state = ?", chatID, StateNew).Order("last_seen DESC").Find(&items).Error
+	return items, err
+}
+
+func (s *Store) SetItemState(ctx context.Context, id, state, reason string, now time.Time) (bool, error) {
+	res := s.db.WithContext(ctx).Model(&Item{}).
+		Where("id = ? AND state <> ?", id, state).
+		Updates(map[string]any{"state": state, "state_reason": reason, "updated_at": now})
+	return res.RowsAffected > 0, res.Error
+}
+
+func (s *Store) MetaGet(ctx context.Context, k string) (string, error) {
+	var m Meta
+	err := s.db.WithContext(ctx).Where("k = ?", k).First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	return m.V, err
+}
+
+func (s *Store) MetaSet(ctx context.Context, k, v string) error {
+	return s.db.WithContext(ctx).Save(&Meta{K: k, V: v}).Error
+}
+
+func (s *Store) PruneMessages(ctx context.Context, before time.Time) (int64, error) {
+	res := s.db.WithContext(ctx).Where("send_time < ?", before).Delete(&Message{})
+	return res.RowsAffected, res.Error
+}
+
+func (s *Store) PruneItems(ctx context.Context, before time.Time) (int64, error) {
+	res := s.db.WithContext(ctx).
+		Where("state IN ? AND last_seen < ?", []string{StateDone, StateDismissed, StateExpired, StateResolved}, before).
+		Delete(&Item{})
+	return res.RowsAffected, res.Error
+}
+
+func (s *Store) Activity(ctx context.Context, since time.Time, limit int) ([]Message, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+	var msgs []Message
+	err := s.db.WithContext(ctx).Where("send_time >= ?", since).Order("send_time DESC").Limit(limit).Find(&msgs).Error
+	return msgs, err
+}
