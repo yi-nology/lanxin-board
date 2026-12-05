@@ -2,11 +2,13 @@ package lanxinsource
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -402,4 +404,231 @@ func TestListChatsOther63001Is502(t *testing.T) {
 		t.Fatalf("非空窗口形状不得返回 sentinel: %v", err)
 	}
 	assertBizError(t, err, 50201, 502)
+}
+
+// recordedRequest 是一次网关调用的快照（发送/撤回断言用）。
+type recordedRequest struct {
+	Path  string
+	Query url.Values
+	Body  map[string]any
+}
+
+// gatewayRecorder 记录所有非 apptoken 请求，既用于断言命中正确通道，也用于
+// 反证没有误走 bot 通道。
+type gatewayRecorder struct {
+	mu   sync.Mutex
+	reqs []recordedRequest
+}
+
+func (g *gatewayRecorder) add(r recordedRequest) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reqs = append(g.reqs, r)
+}
+
+func (g *gatewayRecorder) all() []recordedRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]recordedRequest(nil), g.reqs...)
+}
+
+func (g *gatewayRecorder) last(t *testing.T) recordedRequest {
+	t.Helper()
+	reqs := g.all()
+	if len(reqs) == 0 {
+		t.Fatal("网关未收到发送/撤回请求")
+	}
+	return reqs[len(reqs)-1]
+}
+
+func (g *gatewayRecorder) countPath(path string) int {
+	n := 0
+	for _, r := range g.all() {
+		if r.Path == path {
+			n++
+		}
+	}
+	return n
+}
+
+// sendGateway 构造一个记录请求体的网关；responses 按 URL 路径返回固定 JSON。
+func sendGateway(t *testing.T, responses map[string]string) (*sdkSource, *gatewayRecorder) {
+	t.Helper()
+	rec := &gatewayRecorder{}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/apptoken/create" {
+			io.WriteString(w, `{"errCode":0,"data":{"appToken":"app-token","expiresIn":7200}}`)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		rec.add(recordedRequest{Path: r.URL.Path, Query: r.URL.Query(), Body: body})
+		resp, ok := responses[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, resp)
+	})
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return newTestSource(t, srv.URL), rec
+}
+
+// TestSendTextPrivateUsesUserImpersonationChannel 固定私聊走用户代发通道：
+// POST /v1/messages/chat/create，receiverId + msgType=text + msgData.content
+// + 用户 token，绝不走 bot 通道。
+func TestSendTextPrivateUsesUserImpersonationChannel(t *testing.T) {
+	src, rec := sendGateway(t, map[string]string{
+		"/v1/messages/chat/create": `{"errCode":0,"data":{"msgId":"cm-1"}}`,
+	})
+	id, err := src.SendText(context.Background(), "s2", "你好", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "cm-1" {
+		t.Fatalf("msg id=%q, want cm-1", id)
+	}
+	req := rec.last(t)
+	if req.Path != "/v1/messages/chat/create" {
+		t.Fatalf("path=%q, want /v1/messages/chat/create", req.Path)
+	}
+	if got := req.Query.Get("user_token"); got != "user-token" {
+		t.Fatalf("user_token=%q", got)
+	}
+	if got := req.Body["receiverId"]; got != "s2" {
+		t.Fatalf("receiverId=%v, want s2", got)
+	}
+	if got := req.Body["msgType"]; got != "text" {
+		t.Fatalf("msgType=%v, want text", got)
+	}
+	msgData, _ := req.Body["msgData"].(map[string]any)
+	if msgData["content"] != "你好" {
+		t.Fatalf("msgData=%v", req.Body["msgData"])
+	}
+	if n := rec.countPath("/v1/bot/messages/create"); n != 0 {
+		t.Fatalf("私聊误走 bot 通道 %d 次", n)
+	}
+}
+
+// TestSendTextGroupUsesGroupChannelWithSenderID 固定群聊走用户代发群通道：
+// POST /v1/messages/group/create，groupId + senderId=本人 + msgData.content。
+func TestSendTextGroupUsesGroupChannelWithSenderID(t *testing.T) {
+	src, rec := sendGateway(t, map[string]string{
+		"/v1/messages/group/create": `{"errCode":0,"data":{"msgId":"gm-1"}}`,
+	})
+	id, err := src.SendText(context.Background(), "g1", "收到", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "gm-1" {
+		t.Fatalf("msg id=%q, want gm-1", id)
+	}
+	req := rec.last(t)
+	if req.Path != "/v1/messages/group/create" {
+		t.Fatalf("path=%q, want /v1/messages/group/create", req.Path)
+	}
+	if got := req.Query.Get("user_token"); got != "user-token" {
+		t.Fatalf("user_token=%q", got)
+	}
+	if got := req.Body["groupId"]; got != "g1" {
+		t.Fatalf("groupId=%v, want g1", got)
+	}
+	if got := req.Body["senderId"]; got != "s1" {
+		t.Fatalf("senderId=%v, want staff s1", got)
+	}
+	if got := req.Body["msgType"]; got != "text" {
+		t.Fatalf("msgType=%v, want text", got)
+	}
+	msgData, _ := req.Body["msgData"].(map[string]any)
+	if msgData["content"] != "收到" {
+		t.Fatalf("msgData=%v", req.Body["msgData"])
+	}
+	if n := rec.countPath("/v1/bot/messages/create"); n != 0 {
+		t.Fatalf("群聊误走 bot 通道 %d 次", n)
+	}
+}
+
+// TestSendTextMissingMessageIDIsBizError：200 但无 msgId 时不能把空 ID 交给
+// 上层（否则会展示无法兑现的「撤回」）。
+func TestSendTextMissingMessageIDIsBizError(t *testing.T) {
+	cases := []struct {
+		name  string
+		path  string
+		group bool
+	}{
+		{"private", "/v1/messages/chat/create", false},
+		{"group", "/v1/messages/group/create", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			src, _ := sendGateway(t, map[string]string{c.path: `{"errCode":0,"data":{}}`})
+			_, err := src.SendText(context.Background(), "x1", "hi", c.group)
+			be := assertBizError(t, err, 50201, 502)
+			if !strings.Contains(be.Error(), "未返回消息 ID") {
+				t.Fatalf("err=%v", err)
+			}
+		})
+	}
+}
+
+// TestSendTextAPIFailureIs502：网关失败信封（errCode≠0）必须映射为 502，
+// 并按实际通道命名（chat_create / group_create）。
+func TestSendTextAPIFailureIs502(t *testing.T) {
+	cases := []struct {
+		name  string
+		path  string
+		op    string
+		group bool
+	}{
+		{"private", "/v1/messages/chat/create", "messages/chat_create", false},
+		{"group", "/v1/messages/group/create", "messages/group_create", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			src, _ := sendGateway(t, map[string]string{c.path: `{"errCode":50001,"errMsg":"boom"}`})
+			_, err := src.SendText(context.Background(), "x1", "hi", c.group)
+			be := assertBizError(t, err, 50201, 502)
+			if !strings.Contains(be.Error(), c.op) {
+				t.Fatalf("err=%v, want op %q", err, c.op)
+			}
+		})
+	}
+}
+
+// TestRevokeUsesStaffOrGroupSenderID 固定撤回与发送身份一致：chatType 为
+// staff/group，sender_id 为本人 staffId。
+func TestRevokeUsesStaffOrGroupSenderID(t *testing.T) {
+	cases := []struct {
+		name     string
+		isGroup  bool
+		chatType string
+	}{
+		{"private", false, "staff"},
+		{"group", true, "group"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			src, rec := sendGateway(t, map[string]string{
+				"/v1/messages/revoke": `{"errCode":0,"data":{}}`,
+			})
+			if err := src.Revoke(context.Background(), "m1", c.isGroup); err != nil {
+				t.Fatal(err)
+			}
+			req := rec.last(t)
+			if req.Path != "/v1/messages/revoke" {
+				t.Fatalf("path=%q", req.Path)
+			}
+			if got := req.Body["chatType"]; got != c.chatType {
+				t.Fatalf("chatType=%v, want %s", got, c.chatType)
+			}
+			if got := req.Body["senderId"]; got != "s1" {
+				t.Fatalf("senderId=%v, want s1", got)
+			}
+			ids, _ := req.Body["messageIds"].([]any)
+			if len(ids) != 1 || ids[0] != "m1" {
+				t.Fatalf("messageIds=%v", req.Body["messageIds"])
+			}
+		})
+	}
 }

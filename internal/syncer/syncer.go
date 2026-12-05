@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/oekit/concurrency/syncx"
@@ -54,12 +55,13 @@ type Syncer struct {
 	cfg    appconf.Sync
 	logger logx.Logger
 
-	// retry 记录拉取失败的会话及其实拉窗口起点（chatID → since）。游标每轮
-	// 照常前移，若失败会话的缺口超过 overlap，仅靠 cursor 窗口会永久丢失；
+	// retry 记录拉取失败的会话及其实拉窗口起点（chatID → since）。只要集合
+	// 非空，本轮写回的游标就停在最早的重试起点而不是 now——游标绝不越过任何
+	// 失败会话的缺口，即使进程在下轮补拉前重启，也能从缺口起点重新拉取。
 	// 下轮用记录下的更早 since 显式补拉，成功后删除。
 	//
-	// 仅存内存、不持久化：进程重启由 bootstrap_days 回看兜底（游标落后超过
-	// 上限时退化为一次 Bootstrap），因此无需落库。
+	// 仅存内存、不持久化：游标回退本身已保证重启不丢缺口；bootstrap_days
+	// 回看是额外的上限兜底，因此无需落库。
 	retry map[string]time.Time
 	// chatMeta 缓存最近一次 ListChats 见过的会话元信息。失败会话下一轮可能
 	// 已不在活跃窗口（无新消息），补拉时仍需正确的 Name/IsGroup 才能区分
@@ -147,8 +149,9 @@ func (s *Syncer) recordRetry(chatID string, since, floor time.Time) {
 }
 
 // Tick 执行一轮增量同步：读游标 → 裁剪 bootstrap 窗口 → 列活跃会话（并入
-// 上轮失败的重试会话）→ 受限并发拉新消息 → 按 Message.Key 去重入库 →
-// 规则/待回复/过期（失败的规则下轮重放）→ 持久化游标 → 有变化时发一条
+// 上轮失败的重试会话）→ 受限并发拉新消息（会话内按 SendTime 升序）→ 按
+// Message.Key 去重入库 → 规则/待回复/过期（失败的规则下轮重放）→ 持久化
+// 游标（有失败会话时停在最早的重试起点，绝不越过缺口）→ 有变化时发一条
 // state 事件。
 //
 // 调用方必须串行调用 Tick（进程内 mutex/单飞）：游标推进与内存 retry /
@@ -218,6 +221,12 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 			continue
 		}
 		delete(s.retry, job.chat.ID)
+		// MessagesSince 的返回顺序由网关决定（实测为新→旧）。规则（@我化解、
+		// 待回复、告警归并）都隐含时间顺序，先按 SendTime 升序稳定排序再入批；
+		// 只排本会话内，不跨会话重排。相同时间保持网关原始顺序。
+		sort.SliceStable(slot.Val, func(i, j int) bool {
+			return slot.Val[i].SendTime.Before(slot.Val[j].SendTime)
+		})
 		for _, m := range slot.Val {
 			if _, ok := seen[m.Key]; ok {
 				continue
@@ -304,7 +313,20 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 	changed = append(changed, expired...)
 
 	if !emptyWindow {
-		if err := s.st.MetaSet(ctx, MetaCursor, now.Format(time.RFC3339Nano)); err != nil {
+		cursorAt := now
+		// 有会话拉取失败时，游标不得越过其缺口：停在最早的重试起点（再按
+		// 当前 floor 夹一次，避免回退超过 bootstrap 下限）。retry 只在内存，
+		// 回退游标保证「失败后立即重启」也能从缺口重新拉取；代价是下一轮
+		// 窗口更大，但仍受 bootstrap_days 上限约束。
+		for _, rs := range s.retry {
+			if rs.Before(floor) {
+				rs = floor
+			}
+			if rs.Before(cursorAt) {
+				cursorAt = rs
+			}
+		}
+		if err := s.st.MetaSet(ctx, MetaCursor, cursorAt.Format(time.RFC3339Nano)); err != nil {
 			res.ItemChanges = len(changed)
 			return res, err
 		}

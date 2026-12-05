@@ -568,6 +568,7 @@ func TestReplySweepOnlySameChatOpenKinds(t *testing.T) {
 		st.items[id] = store.Item{ID: id, Kind: "mention", ChatID: "other", State: store.StateNew, LastSeen: now}
 	}
 	m := msg("p1", false, true, "张易", "已回复")
+	m.SendTime = now // 同一秒视为已回复；本人的旧消息不得化解更新的条目
 	if _, err := e.HandleMessage(context.Background(), st, m); err != nil {
 		t.Fatal(err)
 	}
@@ -734,5 +735,131 @@ func TestResolveOnlyStillCreatesMention(t *testing.T) {
 	}
 	if len(st2.items) != 0 {
 		t.Fatalf("success notice created items: %v", st2.items)
+	}
+}
+
+// TestSelfMessageMustNotBeOlderThanItemToResolve 固定 C1：旧消息晚到时不得
+// 化解/处理在其之后出现的条目；同一秒仍按「已回复」处理（既有语义）。
+func TestSelfMessageMustNotBeOlderThanItemToResolve(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	t2 := time.Date(2026, 12, 5, 14, 0, 2, 0, time.Local)
+	t1 := t2.Add(-time.Minute)
+
+	mention := msg("g1", true, false, "李山峰", "@张易 看下这个")
+	mention.Key, mention.SendTime = "m-mention", t2
+	if _, err := e.HandleMessage(ctx, st, mention); err != nil {
+		t.Fatal(err)
+	}
+	incoming := msg("p1", false, false, "王杰东", "这个怎么处理")
+	incoming.Key, incoming.SendTime = "m-pending-in", t2
+	if _, err := e.RefreshPending(ctx, st, "p1", "王杰东", incoming, t2.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 更早的本人消息（T1）晚到：mention/pending 都必须保持 new。
+	oldMentionReply := msg("g1", true, true, "张易", "已回")
+	oldMentionReply.Key, oldMentionReply.SendTime = "m-self-g1-old", t1
+	if _, err := e.HandleMessage(ctx, st, oldMentionReply); err != nil {
+		t.Fatal(err)
+	}
+	oldPendingReply := msg("p1", false, true, "张易", "晚点回")
+	oldPendingReply.Key, oldPendingReply.SendTime = "m-self-p1-old", t1
+	if _, err := e.HandleMessage(ctx, st, oldPendingReply); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.items["mention:m-mention"].State; got != store.StateNew {
+		t.Fatalf("older self message resolved mention: state=%s", got)
+	}
+	if got := st.items["pending:m-pending-in"].State; got != store.StateNew {
+		t.Fatalf("older self message closed pending: state=%s", got)
+	}
+
+	// 同一秒的本人消息仍视为已回复。
+	sameMentionReply := msg("g1", true, true, "张易", "处理了")
+	sameMentionReply.Key, sameMentionReply.SendTime = "m-self-g1-same", t2
+	if _, err := e.HandleMessage(ctx, st, sameMentionReply); err != nil {
+		t.Fatal(err)
+	}
+	samePendingReply := msg("p1", false, true, "张易", "回了")
+	samePendingReply.Key, samePendingReply.SendTime = "m-self-p1-same", t2
+	if _, err := e.HandleMessage(ctx, st, samePendingReply); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.items["mention:m-mention"].State; got != store.StateResolved {
+		t.Fatalf("same-second self message did not resolve mention: state=%s", got)
+	}
+	if got := st.items["pending:m-pending-in"].State; got != store.StateDone {
+		t.Fatalf("same-second self message did not close pending: state=%s", got)
+	}
+}
+
+// TestAlertMergeOrderIndependent 固定 C1：告警归并取真正的最早/最晚时间，
+// 摘要只跟随最新消息；按 T3、T1、T2 乱序到达也不得出现 first_seen > last_seen。
+func TestAlertMergeOrderIndependent(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	t1 := time.Date(2026, 12, 5, 14, 0, 0, 0, time.Local)
+	t2, t3 := t1.Add(time.Minute), t1.Add(2*time.Minute)
+
+	for _, m := range []store.Message{
+		alertMsg("m3", "流水线通知", "❌ 失败 pipelines/555 最新", t3),
+		alertMsg("m1", "流水线通知", "❌ 失败 pipelines/555 最早", t1),
+		alertMsg("m2", "流水线通知", "❌ 失败 pipelines/555 中间", t2),
+	} {
+		if _, err := e.HandleMessage(ctx, st, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	it, ok := st.items["alert:pipeline:555"]
+	if !ok {
+		t.Fatalf("alert item missing: %v", st.items)
+	}
+	if it.Count != 3 {
+		t.Fatalf("count=%d, want 3", it.Count)
+	}
+	if !it.FirstSeen.Equal(t1) {
+		t.Fatalf("first_seen=%v, want %v", it.FirstSeen, t1)
+	}
+	if !it.LastSeen.Equal(t3) {
+		t.Fatalf("last_seen=%v, want %v", it.LastSeen, t3)
+	}
+	if it.FirstSeen.After(it.LastSeen) {
+		t.Fatalf("first_seen %v after last_seen %v", it.FirstSeen, it.LastSeen)
+	}
+	if !strings.Contains(it.Snippet, "最新") {
+		t.Fatalf("snippet=%q, want 最新", it.Snippet)
+	}
+	if strings.Contains(it.Snippet, "最早") || strings.Contains(it.Snippet, "中间") {
+		t.Fatalf("旧消息覆盖了新摘要: %q", it.Snippet)
+	}
+}
+
+// TestAlertDoneReopensOnNewMessage 固定 C1 补充项：已处理（done）的告警
+// 收到同流水线的新告警消息时重新打开为 new/auto:reopened，并计数。
+func TestAlertDoneReopensOnNewMessage(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 5, 14, 0, 0, 0, time.Local)
+	const id = "alert:pipeline:556"
+
+	if _, err := e.HandleMessage(ctx, st, alertMsg("a1", "流水线通知", "❌ 失败 pipelines/556", base)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.SetItemState(ctx, id, store.StateDone, "user:done", base); err != nil || !ok {
+		t.Fatalf("mark done ok=%v err=%v", ok, err)
+	}
+	if _, err := e.HandleMessage(ctx, st, alertMsg("a2", "流水线通知", "❌ 又失败 pipelines/556", base.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	it := st.items[id]
+	if it.State != store.StateNew || it.StateReason != "auto:reopened" {
+		t.Fatalf("state=%q reason=%q, want new/auto:reopened", it.State, it.StateReason)
+	}
+	if it.Count != 2 {
+		t.Fatalf("count=%d, want 2", it.Count)
 	}
 }

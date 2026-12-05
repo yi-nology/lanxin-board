@@ -188,6 +188,12 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 			return nil, err
 		}
 		for _, it := range items {
+			// 只有不早于条目最后一条相关消息的本人消息才可化解。批量/乱序
+			// 处理时旧消息可能晚到，不能让它化解在其之后才出现的待办。
+			// 同一秒（m.SendTime == it.LastSeen）视为已回复，仍触发化解。
+			if m.SendTime.Before(it.LastSeen) {
+				continue
+			}
 			switch {
 			case it.Kind == "pending" && !m.IsGroup:
 				if ok, _ := st.SetItemState(ctx, it.ID, store.StateDone, "auto:replied", m.SendTime); ok {
@@ -225,10 +231,23 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 			State: store.StateNew, MsgKeys: []string{m.Key},
 		}
 		if cur != nil {
-			// 归并时保留首条消息的标题；Snippet/LastSeen 保持最新。
+			// 归并时保留首条消息的标题；FirstSeen/LastSeen 取真正的最早/最晚，
+			// 与消息到达顺序无关（网关可能新→旧返回，跨轮也可能乱序补拉）。
 			it.Title = cur.Title
 			it.Count = cur.Count + 1
 			it.FirstSeen = cur.FirstSeen
+			if it.FirstSeen.IsZero() || m.SendTime.Before(it.FirstSeen) {
+				it.FirstSeen = m.SendTime
+			}
+			it.LastSeen = cur.LastSeen
+			if m.SendTime.After(it.LastSeen) {
+				it.LastSeen = m.SendTime
+			}
+			// 只有当前消息是已见最新时才更新摘要，避免旧消息覆盖新摘要。
+			it.Snippet = cur.Snippet
+			if !m.SendTime.Before(cur.LastSeen) {
+				it.Snippet = snippet(m.Text)
+			}
 			keys := make([]string, 0, len(cur.MsgKeys)+1)
 			keys = append(keys, cur.MsgKeys...)
 			keys = append(keys, m.Key)
@@ -236,8 +255,10 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 				keys = keys[len(keys)-maxAlertMsgKeys:]
 			}
 			it.MsgKeys = keys
+			// 已化解/已忽略/已处理的告警收到新告警消息时重新打开。
 			it.State, it.StateReason = cur.State, cur.StateReason
-			if cur.State == store.StateResolved || cur.State == store.StateDismissed {
+			switch cur.State {
+			case store.StateResolved, store.StateDismissed, store.StateDone:
 				it.State, it.StateReason = store.StateNew, "auto:reopened"
 			}
 		}

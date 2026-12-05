@@ -234,6 +234,13 @@ func (s *sdkSource) MessagesSince(ctx context.Context, chat Chat, since time.Tim
 	return out, nil
 }
 
+// SendText 以「用户本人」身份发送文本消息：私聊走用户代发通道
+// （messages/chat_create，receiverId），群聊走群消息通道
+// （messages/group_create，senderId=本人 staffId）。两条通道都用用户 token，
+// 因此撤回时可以按 staff/group + senderId=本人 与之一致。
+//
+// 不使用 SDK 的 SendText：其私聊分支走 bot 身份（/v1/bot/messages/create），
+// 发出的消息不属于本人，既不是「我回复了」也不可撤回。
 func (s *sdkSource) SendText(ctx context.Context, chatID, text string, isGroup bool) (string, error) {
 	_, staff, _ := s.snapshot()
 	if staff == "" {
@@ -244,12 +251,29 @@ func (s *sdkSource) SendText(ctx context.Context, chatID, text string, isGroup b
 		return "", err
 	}
 	client, staff, _ := s.snapshot()
-	res, err := client.SendText(ctx, chatID, text, "", "", "", false, nil, nil, isGroup, tok, staff, "")
+	msgData := map[string]any{"content": text}
+	if !isGroup {
+		res, err := client.SendUserMessage(ctx, chatID, "text", msgData, nil, tok, "")
+		if err != nil {
+			return "", wrap("messages/chat_create", err)
+		}
+		if !res.Success {
+			return "", wrapResult("messages/chat_create", res.Error, res.ErrCode)
+		}
+		if res.MessageID == "" {
+			return "", errNoMessageID()
+		}
+		return res.MessageID, nil
+	}
+	res, err := client.SendGroupMessage(ctx, chatID, "text", msgData, tok, staff, "", "", "", "")
 	if err != nil {
-		return "", wrap("messages/create", err)
+		return "", wrap("messages/group_create", err)
 	}
 	if !res.Success {
-		return "", wrapResult("messages/create", res.Error, res.ErrCode)
+		return "", wrapResult("messages/group_create", res.Error, res.ErrCode)
+	}
+	if res.MessageID == "" {
+		return "", errNoMessageID()
 	}
 	return res.MessageID, nil
 }
@@ -266,7 +290,8 @@ func (s *sdkSource) Revoke(ctx context.Context, msgID string, isGroup bool) erro
 	}
 	client, staff, _ := s.snapshot()
 	// v0.18.0 的 revoke 只接受 staff/group/notification/account/bot 字面量，
-	// 不接受旧版的 "1"/"2"。
+	// 不接受旧版的 "1"/"2"。发送与撤回必须使用同一身份：SendText 统一以
+	// 用户本人（staff）身份代发，因此这里固定 senderId=staff。
 	chatType := "staff"
 	if isGroup {
 		chatType = "group"
@@ -283,6 +308,12 @@ func (s *sdkSource) Revoke(ctx context.Context, msgID string, isGroup bool) erro
 
 func errIdentityUninitialized() error {
 	return bizerr.NewBizErrorWithStatus(40101, 401, "身份未初始化，请重新授权或等待同步")
+}
+
+// errNoMessageID：网关返回成功但没有 msgId。没有消息 ID 就无法撤回，
+// 必须按失败上抛，不能把空 ID 交给上层展示「撤回」。
+func errNoMessageID() error {
+	return bizerr.NewBizErrorWithStatus(50201, 502, "发送成功但未返回消息 ID，无法提供撤回")
 }
 
 // userToken 取用户 token；AuthError 时重建 client（重读凭证库）重试一次——

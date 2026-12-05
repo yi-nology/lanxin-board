@@ -139,6 +139,35 @@ func (f *flakyRules) ExpirePending(ctx context.Context, st rules.ItemStore, now 
 	return f.inner.ExpirePending(ctx, st, now)
 }
 
+// recordingRules 记录 HandleMessage 收到消息的 SendTime 顺序，用于验证
+// syncer 在入批前按时间升序排序。
+type recordingRules struct {
+	inner RuleEngine
+	mu    sync.Mutex
+	times []time.Time
+}
+
+func (r *recordingRules) HandleMessage(ctx context.Context, st rules.ItemStore, m store.Message) ([]string, error) {
+	r.mu.Lock()
+	r.times = append(r.times, m.SendTime)
+	r.mu.Unlock()
+	return r.inner.HandleMessage(ctx, st, m)
+}
+
+func (r *recordingRules) RefreshPending(ctx context.Context, st rules.ItemStore, chatID, chatName string, last store.Message, now time.Time) ([]string, error) {
+	return r.inner.RefreshPending(ctx, st, chatID, chatName, last, now)
+}
+
+func (r *recordingRules) ExpirePending(ctx context.Context, st rules.ItemStore, now time.Time) ([]string, error) {
+	return r.inner.ExpirePending(ctx, st, now)
+}
+
+func (r *recordingRules) seen() []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]time.Time(nil), r.times...)
+}
+
 func TestTickInsertsDedupesAndAdvancesCursor(t *testing.T) {
 	now := time.Now()
 	src := &fakeSrc{
@@ -331,9 +360,9 @@ func TestTickWindowUsesCursorOverlap(t *testing.T) {
 	}
 }
 
-// TestTickRetriesFailedChatWithEarlierWindow 覆盖「游标前移后失败会话的
-// 超 overlap 缺口」：失败时记下窗口，下轮即使该会话已不在活跃列表，也要用
-// 更早的 since 补拉一次，成功后清除重试记录。
+// TestTickRetriesFailedChatWithEarlierWindow 覆盖失败会话的缺口补偿：失败时
+// 记下窗口（游标同时停在缺口起点），下轮即使该会话已不在活跃列表，也要
+// 显式并入并用记录下的 since 补拉一次，成功后清除重试记录。
 func TestTickRetriesFailedChatWithEarlierWindow(t *testing.T) {
 	now := time.Now()
 	oldSend := now.Add(-10 * time.Minute) // 远早于 90s overlap
@@ -390,20 +419,15 @@ func TestTickRetriesFailedChatWithEarlierWindow(t *testing.T) {
 	if len(s.retry) != 0 {
 		t.Fatalf("retry set not cleared after success: %v", s.retry)
 	}
-	if !retrySince.Before(s.lastWindowStart) {
-		t.Fatalf("tick 2 window %v did not advance past retry since %v", s.lastWindowStart, retrySince)
-	}
 	calls := src.sinceByChat("g1")
 	if len(calls) != 2 {
 		t.Fatalf("g1 fetch since calls=%v, want 2 calls", calls)
 	}
-	// 第 2 次拉取用重试窗口（≈bootstrap 下限），比 tick 2 常规窗口更早；
-	// 组 plan 时按当前 floor 再夹一次，因此允许比记录值晚几毫秒。
-	if calls[1].Before(retrySince) {
-		t.Fatalf("retry fetch since %v earlier than recorded %v", calls[1], retrySince)
-	}
-	if !calls[1].Before(s.lastWindowStart) {
-		t.Fatalf("retry fetch since %v not earlier than tick 2 window %v", calls[1], s.lastWindowStart)
+	// 第 1 轮失败后游标停在缺口起点，第 2 轮窗口整体从该点（≈bootstrap
+	// 下限）重放；组 plan 时按当前 floor 再夹一次，所以允许晚几毫秒。
+	// 只要补拉起点没有明显晚于记录的重试起点，就覆盖了缺口。
+	if calls[1].After(retrySince.Add(time.Second)) {
+		t.Fatalf("retry fetch since %v does not reach recorded gap %v", calls[1], retrySince)
 	}
 	if age := time.Since(calls[1]); age > 7*24*time.Hour+time.Minute {
 		t.Fatalf("retry window not capped to bootstrap: age=%v", age)
@@ -715,5 +739,112 @@ func TestTickOtherListChatsErrorIs502(t *testing.T) {
 	}
 	if v, _ := st.MetaGet(context.Background(), MetaCursor); v != "" {
 		t.Fatalf("cursor moved on ListChats failure: %q", v)
+	}
+}
+
+// TestTickProcessesChatMessagesOldestFirst 固定 C1：网关按新→旧返回时，
+// 入批前必须按 SendTime 升序处理——本人回复（T3）不得先于 @我（T2）处理，
+// 否则 @我 会在回复之后才创建、永远停留在 new。
+func TestTickProcessesChatMessagesOldestFirst(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	mentionAt, selfAt := base, base.Add(time.Minute)
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{{ID: "g1", Name: "告警群", IsGroup: true}},
+		// 实测顺序：新→旧（本人回复在前、@我 在后）。
+		msgs: map[string][]lanxinsource.Message{"g1": {
+			{
+				Key: "mk-self", ChatID: "g1", ChatName: "告警群", IsGroup: true,
+				Sender: "张易", SenderIsMe: true, SendTime: selfAt, Type: "text", Text: "已处理",
+			},
+			{
+				Key: "mk-mention", ChatID: "g1", ChatName: "告警群", IsGroup: true,
+				Sender: "李山峰", SendTime: mentionAt, Type: "text", Text: "@张易 帮忙看下",
+			},
+		}},
+	}
+	eng, err := rules.Default("张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingRules{inner: eng}
+	s, st := newSyncerWith(t, src, rec)
+	ctx := context.Background()
+	if _, err := s.Tick(ctx, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	got := rec.seen()
+	if len(got) != 2 || !got[0].Equal(mentionAt) || !got[1].Equal(selfAt) {
+		t.Fatalf("HandleMessage order=%v, want [%v %v]", got, mentionAt, selfAt)
+	}
+	it, err := st.GetItem(ctx, "mention:mk-mention")
+	if err != nil || it == nil {
+		t.Fatalf("mention item missing: %v", err)
+	}
+	if it.State != store.StateResolved {
+		t.Fatalf("mention state=%q, want resolved（排序后本人回复应化解它）", it.State)
+	}
+}
+
+// TestTickCursorNeverPassesFailedChatGap 固定游标的数据安全属性：有会话
+// 拉取失败时游标停在最早的重试起点（受 bootstrap 下限约束），而不是 now；
+// 失败清除后的下一轮从该点（或更早的常规窗口）重新拉取，重启也不丢缺口。
+func TestTickCursorNeverPassesFailedChatGap(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{
+			{ID: "g1", Name: "a", IsGroup: true},
+			{ID: "g2", Name: "b", IsGroup: true},
+		},
+		msgs: map[string][]lanxinsource.Message{
+			"g1": {{
+				Key: "gap1", ChatID: "g1", ChatName: "a", IsGroup: true,
+				Sender: "流水线通知", SendTime: now.Add(-time.Minute), Type: "text", Text: "❌ 失败 pipelines/88",
+			}},
+			"g2": {{
+				Key: "ok2", ChatID: "g2", ChatName: "b", IsGroup: true,
+				Sender: "流水线通知", SendTime: now.Add(-time.Minute), Type: "text", Text: "✅ success pipelines/1",
+			}},
+		},
+		fail: map[string]bool{"g1": true},
+	}
+	s, st := newSyncer(t, src)
+	first, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatalf("partial failure must not fail tick: %v", err)
+	}
+	if first.Errors != 1 {
+		t.Fatalf("first tick=%+v", first)
+	}
+	retrySince, ok := s.retry["g1"]
+	if !ok {
+		t.Fatal("failed chat not recorded for retry")
+	}
+	raw, err := st.MetaGet(ctx, MetaCursor)
+	if err != nil || raw == "" {
+		t.Fatalf("cursor after partial failure = %q, %v", raw, err)
+	}
+	cursor, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		t.Fatalf("cursor %q: %v", raw, err)
+	}
+	if !cursor.Equal(retrySince) {
+		t.Fatalf("cursor=%v, want failed chat's since %v（不得越过缺口）", cursor, retrySince)
+	}
+	if age := time.Since(cursor); age > 7*24*time.Hour+time.Minute {
+		t.Fatalf("cursor not clamped to bootstrap floor: age=%v", age)
+	}
+
+	// 失败清除后，下一轮必须从缺口起点（或更早的常规窗口）重新拉取。
+	src.fail = nil
+	if _, err := s.Tick(ctx, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	calls := src.sinceByChat("g1")
+	if len(calls) != 2 {
+		t.Fatalf("g1 fetch since calls=%v, want 2", calls)
+	}
+	if calls[1].After(retrySince) {
+		t.Fatalf("follow-up fetch since %v did not reach the failed gap %v", calls[1], retrySince)
 	}
 }
