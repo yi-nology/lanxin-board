@@ -1,0 +1,312 @@
+// Package rules 把消息变成「条目」：告警（按流水线归并/化解）、@我、
+// 待回复（结束语启发式 + 时效）。
+package rules
+
+import (
+	"context"
+	_ "embed"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	oekitconfig "github.com/oekit/core/config"
+
+	"lanxin-board/internal/store"
+)
+
+//go:embed rules.default.yaml
+var defaultYAML []byte
+
+// Config 是规则集配置，YAML 键见 rules.default.yaml。
+//
+// MaxAge 以 duration 字符串（如 "72h"）保存：YAML 的 max_age 值不能直接
+// 解码进 time.Duration，由 New 用 time.ParseDuration 解析到 Engine.maxAge。
+type Config struct {
+	AlertSenders        []string `yaml:"alert_senders"`
+	AlertPatterns       []string `yaml:"alert_patterns"`
+	ResolvePatterns     []string `yaml:"resolve_patterns"`
+	CorrelationPatterns []string `yaml:"correlation_patterns"`
+	CorrelationPrefix   string   `yaml:"correlation_prefix" default:"pipeline:"`
+	// MentionPattern 可选：非空时作为 @我 的完整正则覆盖默认的
+	// 「@<meName> + 边界」判定。
+	MentionPattern string   `yaml:"mention_pattern"`
+	ClosePatterns  []string `yaml:"close_patterns"`
+	MaxAge         string   `yaml:"max_age" default:"72h"`
+}
+
+// ItemStore 是规则引擎需要的条目存储能力（internal/store.Store 已满足）。
+type ItemStore interface {
+	GetItem(ctx context.Context, id string) (*store.Item, error)
+	UpsertItem(ctx context.Context, it store.Item) error
+	ListItems(ctx context.Context, kind, state string, limit int) ([]store.Item, error)
+	SetItemState(ctx context.Context, id, state, reason string, now time.Time) (bool, error)
+}
+
+// Engine 是编译好规则后的无状态（除配置外）规则引擎，可并发使用。
+type Engine struct {
+	cfg       Config
+	maxAge    time.Duration
+	senders   map[string]struct{}
+	alertRe   *regexp.Regexp
+	resolveRe *regexp.Regexp
+	mentionRe *regexp.Regexp
+	corrRes   []*regexp.Regexp
+	closeRes  []*regexp.Regexp
+	linkRe    *regexp.Regexp
+}
+
+// Default 用内嵌的 rules.default.yaml 构建引擎。
+func Default(meName string) (*Engine, error) {
+	var cfg Config
+	// Unmarshal 已按 ApplyEnv → FillDefaults → ValidateTags 接线 struct tag。
+	if err := oekitconfig.Unmarshal(defaultYAML, &cfg); err != nil {
+		return nil, fmt.Errorf("解析默认规则: %w", err)
+	}
+	if err := oekitconfig.FillDefaults(&cfg); err != nil {
+		return nil, err
+	}
+	return New(cfg, meName)
+}
+
+// New 编译规则配置。meName 是本人显示名，@我 规则依赖它。
+func New(cfg Config, meName string) (*Engine, error) {
+	if meName == "" {
+		return nil, fmt.Errorf("rules: meName 不能为空（@我 规则依赖本人显示名）")
+	}
+	maxAge := 72 * time.Hour
+	if cfg.MaxAge != "" {
+		d, err := time.ParseDuration(cfg.MaxAge)
+		if err != nil {
+			return nil, fmt.Errorf("rules: 解析 max_age %q: %w", cfg.MaxAge, err)
+		}
+		maxAge = d
+	}
+	compile := func(ps []string) (*regexp.Regexp, error) {
+		if len(ps) == 0 {
+			return nil, nil
+		}
+		return regexp.Compile("(" + strings.Join(ps, ")|(") + ")")
+	}
+	alertRe, err := compile(cfg.AlertPatterns)
+	if err != nil {
+		return nil, err
+	}
+	resolveRe, err := compile(cfg.ResolvePatterns)
+	if err != nil {
+		return nil, err
+	}
+	closeRe, err := compile(cfg.ClosePatterns)
+	if err != nil {
+		return nil, err
+	}
+	mentionExpr := "@" + regexp.QuoteMeta(meName) + "($|[\\s，,。:：!！?？、])"
+	if cfg.MentionPattern != "" {
+		mentionExpr = cfg.MentionPattern
+	}
+	mentionRe, err := regexp.Compile(mentionExpr)
+	if err != nil {
+		return nil, fmt.Errorf("mention pattern: %w", err)
+	}
+	e := &Engine{
+		cfg:       cfg,
+		maxAge:    maxAge,
+		senders:   map[string]struct{}{},
+		alertRe:   alertRe,
+		resolveRe: resolveRe,
+		mentionRe: mentionRe,
+		closeRes:  []*regexp.Regexp{closeRe},
+		linkRe:    regexp.MustCompile(`^https?://\S+$`),
+	}
+	for _, s := range cfg.AlertSenders {
+		e.senders[s] = struct{}{}
+	}
+	for _, p := range cfg.CorrelationPatterns {
+		re, err := regexp.Compile(p)
+		if err != nil {
+			return nil, fmt.Errorf("correlation pattern %q: %w", p, err)
+		}
+		e.corrRes = append(e.corrRes, re)
+	}
+	return e, nil
+}
+
+// HandleMessage 处理一条新消息，返回发生变化的条目 ID。
+func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Message) ([]string, error) {
+	var changed []string
+	if m.SenderIsMe {
+		items, err := st.ListItems(ctx, "", store.StateNew, 500)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range items {
+			if it.ChatID != m.ChatID {
+				continue
+			}
+			switch {
+			case it.Kind == "pending" && !m.IsGroup:
+				if ok, _ := st.SetItemState(ctx, it.ID, store.StateDone, "auto:replied", m.SendTime); ok {
+					changed = append(changed, it.ID)
+				}
+			case it.Kind == "mention":
+				if ok, _ := st.SetItemState(ctx, it.ID, store.StateResolved, "auto:replied", m.SendTime); ok {
+					changed = append(changed, it.ID)
+				}
+			}
+		}
+		return changed, nil
+	}
+
+	if e.isAlert(m) {
+		id, corr := e.alertID(m)
+		cur, err := st.GetItem(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		it := store.Item{
+			ID: id, Kind: "alert", ChatID: m.ChatID, ChatName: m.ChatName, IsGroup: m.IsGroup,
+			Title: headline(m.Text), Snippet: snippet(m.Text), Severity: "high",
+			CorrelationKey: corr, Count: 1, FirstSeen: m.SendTime, LastSeen: m.SendTime,
+			State: store.StateNew, MsgKeys: []string{m.Key},
+		}
+		if cur != nil {
+			it.Count = cur.Count + 1
+			it.FirstSeen = cur.FirstSeen
+			it.MsgKeys = append(cur.MsgKeys, m.Key)
+			it.State, it.StateReason = cur.State, cur.StateReason
+			if cur.State == store.StateResolved || cur.State == store.StateDismissed {
+				it.State, it.StateReason = store.StateNew, "auto:reopened"
+			}
+		}
+		if err := st.UpsertItem(ctx, it); err != nil {
+			return nil, err
+		}
+		changed = append(changed, id)
+	}
+
+	if e.resolveRe != nil && e.resolveRe.MatchString(m.Text) {
+		if corr := e.correlationKey(m.Text); corr != "" {
+			id := "alert:" + corr
+			if ok, err := st.SetItemState(ctx, id, store.StateResolved, "auto:resolved", m.SendTime); err == nil && ok {
+				changed = append(changed, id)
+			}
+		}
+	}
+
+	if m.IsGroup && e.mentionRe.MatchString(m.Text) {
+		id := "mention:" + m.Key
+		it := store.Item{
+			ID: id, Kind: "mention", ChatID: m.ChatID, ChatName: m.ChatName, IsGroup: true,
+			Title: headline(m.Text), Snippet: snippet(m.Text), Severity: "high",
+			Count: 1, FirstSeen: m.SendTime, LastSeen: m.SendTime, State: store.StateNew,
+			MsgKeys: []string{m.Key},
+		}
+		if err := st.UpsertItem(ctx, it); err != nil {
+			return nil, err
+		}
+		changed = append(changed, id)
+	}
+	return changed, nil
+}
+
+// RefreshPending 根据私聊最后一条消息生成/保持待回复条目。now 用于时效判定。
+func (e *Engine) RefreshPending(ctx context.Context, st ItemStore, chatID, chatName string, last store.Message, now time.Time) ([]string, error) {
+	if last.IsGroup || last.SenderIsMe || e.isClosedText(last.Text) {
+		return nil, nil
+	}
+	if now.Sub(last.SendTime) > e.maxAge {
+		return nil, nil
+	}
+	id := "pending:" + last.Key
+	cur, err := st.GetItem(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cur != nil && (cur.State == store.StateDismissed || cur.State == store.StateDone) {
+		return nil, nil
+	}
+	it := store.Item{
+		ID: id, Kind: "pending", ChatID: chatID, ChatName: chatName,
+		Title: chatName, Snippet: snippet(last.Text), Severity: "normal",
+		Count: 1, FirstSeen: last.SendTime, LastSeen: last.SendTime,
+		State: store.StateNew, MsgKeys: []string{last.Key},
+	}
+	if err := st.UpsertItem(ctx, it); err != nil {
+		return nil, err
+	}
+	return []string{id}, nil
+}
+
+// ExpirePending 把超过 max_age 仍未处理的待回复条目置为 expired。
+func (e *Engine) ExpirePending(ctx context.Context, st ItemStore, now time.Time) ([]string, error) {
+	items, err := st.ListItems(ctx, "pending", store.StateNew, 500)
+	if err != nil {
+		return nil, err
+	}
+	var changed []string
+	for _, it := range items {
+		if now.Sub(it.LastSeen) > e.maxAge {
+			if ok, _ := st.SetItemState(ctx, it.ID, store.StateExpired, "auto:expired", now); ok {
+				changed = append(changed, it.ID)
+			}
+		}
+	}
+	return changed, nil
+}
+
+func (e *Engine) isAlert(m store.Message) bool {
+	if _, ok := e.senders[m.Sender]; ok {
+		return true
+	}
+	return e.alertRe != nil && e.alertRe.MatchString(m.Text)
+}
+
+func (e *Engine) alertID(m store.Message) (string, string) {
+	if corr := e.correlationKey(m.Text); corr != "" {
+		return "alert:" + corr, corr
+	}
+	return "alert:" + m.ChatID + ":" + m.Key, ""
+}
+
+func (e *Engine) correlationKey(text string) string {
+	for _, re := range e.corrRes {
+		if mm := re.FindStringSubmatch(text); len(mm) > 1 && mm[1] != "" {
+			return e.cfg.CorrelationPrefix + mm[1]
+		}
+	}
+	return ""
+}
+
+func (e *Engine) isClosedText(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return true // 非文本消息没有可判断的内容
+	}
+	if e.linkRe.MatchString(t) {
+		return true
+	}
+	for _, re := range e.closeRes {
+		if re != nil && re.MatchString(t) {
+			return true
+		}
+	}
+	return false
+}
+
+func headline(text string) string {
+	t := strings.TrimSpace(strings.SplitN(text, "\n", 2)[0])
+	return snippetOf(t, 120)
+}
+
+func snippet(text string) string {
+	t := strings.Join(strings.Fields(text), " ")
+	return snippetOf(t, 200)
+}
+
+func snippetOf(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}

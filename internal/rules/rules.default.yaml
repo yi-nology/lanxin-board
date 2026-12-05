@@ -1,0 +1,7 @@
+alert_senders: ["流水线通知", "流水线机器人", "Pipeline-test", "agent-ci-router"]
+alert_patterns: ['❌', '失败', 'failed', 'canceled', '告警', 'ERROR']
+resolve_patterns: ['✅', 'success', 'succeeded', '通过', '恢复']
+correlation_patterns: ['pipelines/(\d+)']
+correlation_prefix: 'pipeline:'
+close_patterns: ['^(好的?|好哒|收到|嗯+|行|OK|ok|谢谢|感谢|多谢)[\s。！!~，,]*$', '^(\[[^\]]+\])+$']
+max_age: 72h
