@@ -1,12 +1,12 @@
-// Package web 嵌入看板前端静态资源（Task 11 填充完整 UI）。
+// Package web 嵌入看板静态资源。
 package web
 
-import "embed"
+import (
+	"embed"
+	"io/fs"
+)
 
-//go:embed index.html
+//go:embed index.html app.js style.css
 var files embed.FS
 
-// Read 返回嵌入的静态文件内容；未嵌入的文件返回 fs.ErrNotExist。
-func Read(name string) ([]byte, error) {
-	return files.ReadFile(name)
-}
+func Read(name string) ([]byte, error) { return fs.ReadFile(files, name) }

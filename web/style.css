@@ -1,0 +1,22 @@
+* { box-sizing: border-box; }
+body { font: 14px/1.5 -apple-system, "PingFang SC", sans-serif; margin: 0; color: #1f2328; background: #f6f7f9; }
+header { display: flex; gap: 16px; align-items: center; padding: 10px 16px; background: #fff; border-bottom: 1px solid #e1e4e8; }
+header h1 { font-size: 16px; margin: 0; }
+nav button { border: 0; background: none; padding: 6px 10px; cursor: pointer; color: #57606a; }
+nav button.active { color: #0969da; font-weight: 600; border-bottom: 2px solid #0969da; }
+main { padding: 16px; max-width: 980px; margin: 0 auto; }
+.hidden { display: none; }
+.card { background: #fff; border: 1px solid #e1e4e8; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.card.high { border-left: 4px solid #cf222e; }
+.card .title { font-weight: 600; }
+.card .meta { color: #57606a; font-size: 12px; }
+.card .snippet { margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+.card .actions { margin-top: 8px; display: flex; gap: 8px; align-items: flex-start; }
+.banner { background: #fff8c5; border-bottom: 1px solid #d4a72c; padding: 8px 16px; }
+.muted { color: #57606a; font-size: 12px; }
+textarea { width: 100%; min-height: 60px; }
+a { color: #0969da; word-break: break-all; }
+.revoke-bar:empty { display: none; }
+.revoke-notice { display: flex; gap: 8px; align-items: center; padding: 6px 16px; background: #ddf4ff; border-bottom: 1px solid #54aeff; }
+#status { color: #57606a; font-size: 12px; margin-left: auto; }
+#tab-settings button { margin-right: 8px; }

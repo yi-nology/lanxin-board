@@ -1,1 +1,42 @@
-<!doctype html><html><body>lanxin-board</body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="application-name" content="lanxin-board">
+<title>蓝信关注看板</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>蓝信关注看板</h1>
+  <nav>
+    <button data-tab="overview" class="active">概览</button>
+    <button data-tab="attention">需要关注</button>
+    <button data-tab="pending">需要回复</button>
+    <button data-tab="activity">动态</button>
+    <button data-tab="settings">设置</button>
+  </nav>
+  <span id="status"></span>
+</header>
+<div id="auth-banner" class="banner hidden"></div>
+<div id="revoke-bar" class="revoke-bar"></div>
+<main>
+  <section id="tab-overview" class="tab">
+    <div id="counts"></div>
+    <p class="muted">数据每 2 分钟自动同步；SSE 实时推送条目变化。</p>
+  </section>
+  <section id="tab-attention" class="tab hidden"><div id="attention-list"></div></section>
+  <section id="tab-pending" class="tab hidden"><div id="pending-list"></div></section>
+  <section id="tab-activity" class="tab hidden"><div id="activity-list"></div></section>
+  <section id="tab-settings" class="tab hidden">
+    <p>授权状态：<span id="auth-status">-</span></p>
+    <p class="muted">LLM 摘要：P2 接入</p>
+    <button id="reauth">重新授权</button>
+    <button id="scan-now">立即同步</button>
+    <button id="scan-full">重建 7 天基线</button>
+  </section>
+</main>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
