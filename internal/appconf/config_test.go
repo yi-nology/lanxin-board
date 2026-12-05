@@ -64,3 +64,38 @@ func TestExpandHome(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestLoadExplicitValuesSurvive(t *testing.T) {
+	p := writeFile(t, "llm:\n  include_private: false\nmcp:\n  allow_send: true\nsync:\n  interval: 30s\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LLM.IncludePrivate != false || cfg.Mcp.AllowSend != true || cfg.Sync.Interval != 30*time.Second {
+		t.Fatalf("explicit yaml values overwritten: include_private=%v allow_send=%v interval=%v",
+			cfg.LLM.IncludePrivate, cfg.Mcp.AllowSend, cfg.Sync.Interval)
+	}
+}
+
+func TestLoadExplicitZeroBudgetSurvives(t *testing.T) {
+	p := writeFile(t, "llm:\n  daily_call_budget: 0\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LLM.DailyCallBudget != 0 {
+		t.Fatalf("explicit zero overwritten by default: %d", cfg.LLM.DailyCallBudget)
+	}
+}
+
+func TestLoadEnvFillsFieldAbsentFromFile(t *testing.T) {
+	t.Setenv("LANXIN_BOARD_SYNC_INTERVAL", "3m")
+	p := writeFile(t, "llm:\n  model: cec-ds-flash\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sync.Interval != 3*time.Minute {
+		t.Fatalf("env did not fill field absent from file: %v", cfg.Sync.Interval)
+	}
+}

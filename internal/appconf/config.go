@@ -62,7 +62,15 @@ type Lanxin struct {
 	Profile   string `yaml:"profile" default:"default"`
 }
 
-// Load 读取配置文件（不存在则全默认），yaml > env > default。
+// Load 读取配置文件（不存在则全默认）。
+//
+// 优先级：yaml 显式值（含显式零值 false/0/""）> env > default。
+//
+// 文件存在时 LoadFile 内部已按 FieldSetFromYAML 依次执行
+// ApplyEnv → FillDefaults → ValidateTags（见 core/config 的 applyTagPasses），
+// 显式 yaml 零值因此被保留。此处**不得再用无 FieldSet 的 pass 重跑**：
+// FillDefaults 对零值无 FieldSet 时会用 default 覆盖显式零值。
+// 文件不存在时才在此接线 ApplyEnv → FillDefaults → ValidateTags。
 func Load(path string) (*Config, error) {
 	cfg := Config{}
 	if _, err := os.Stat(path); err == nil {
@@ -71,15 +79,16 @@ func Load(path string) (*Config, error) {
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
-	}
-	if err := oekitconfig.ApplyEnv(&cfg); err != nil {
-		return nil, err
-	}
-	if err := oekitconfig.FillDefaults(&cfg); err != nil {
-		return nil, err
-	}
-	if err := oekitconfig.ValidateTags(&cfg); err != nil {
-		return nil, err
+	} else {
+		if err := oekitconfig.ApplyEnv(&cfg); err != nil {
+			return nil, err
+		}
+		if err := oekitconfig.FillDefaults(&cfg); err != nil {
+			return nil, err
+		}
+		if err := oekitconfig.ValidateTags(&cfg); err != nil {
+			return nil, err
+		}
 	}
 	cfg.Store.DSN = ExpandHome(cfg.Store.DSN)
 	cfg.Lanxin.StatePath = ExpandHome(cfg.Lanxin.StatePath)
