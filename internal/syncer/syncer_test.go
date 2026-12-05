@@ -1,0 +1,295 @@
+package syncer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/oekit/logx"
+
+	"lanxin-board/internal/appconf"
+	"lanxin-board/internal/events"
+	"lanxin-board/internal/lanxinsource"
+	"lanxin-board/internal/rules"
+	"lanxin-board/internal/store"
+)
+
+// TestMain 静默 gormx 的 SQL INFO 日志，保持测试输出干净；Error 级别仍可见。
+func TestMain(m *testing.M) {
+	logx.SetDefault(logx.Nop())
+	os.Exit(m.Run())
+}
+
+type fakeSrc struct {
+	mu        sync.Mutex
+	chats     []lanxinsource.Chat
+	msgs      map[string][]lanxinsource.Message
+	fail      map[string]bool
+	listErr   error
+	listSince []time.Time
+	msgSince  []time.Time
+}
+
+func (f *fakeSrc) Me(context.Context) (lanxinsource.MeInfo, error) {
+	return lanxinsource.MeInfo{StaffID: "s1", Name: "张易"}, nil
+}
+func (f *fakeSrc) AuthStatus() lanxinsource.AuthStatus { return lanxinsource.AuthStatus{} }
+func (f *fakeSrc) ListChats(_ context.Context, since time.Time) ([]lanxinsource.Chat, error) {
+	f.mu.Lock()
+	f.listSince = append(f.listSince, since)
+	f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.chats, nil
+}
+func (f *fakeSrc) MessagesSince(_ context.Context, c lanxinsource.Chat, since time.Time) ([]lanxinsource.Message, error) {
+	f.mu.Lock()
+	f.msgSince = append(f.msgSince, since)
+	f.mu.Unlock()
+	if f.fail[c.ID] {
+		return nil, context.DeadlineExceeded
+	}
+	return f.msgs[c.ID], nil
+}
+func (f *fakeSrc) SendText(context.Context, string, string, bool) (string, error) { return "m", nil }
+func (f *fakeSrc) Revoke(context.Context, string, bool) error                     { return nil }
+
+// windows 返回 ListChats / MessagesSince 观测到的 since 参数快照。
+func (f *fakeSrc) windows() (list, msgs []time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.listSince...), append([]time.Time(nil), f.msgSince...)
+}
+
+func newStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	return st
+}
+
+func newSyncer(t *testing.T, src *fakeSrc) (*Syncer, *store.Store) {
+	t.Helper()
+	st := newStore(t)
+	eng, err := rules.Default("张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := appconf.Sync{Interval: 2 * time.Minute, Overlap: 90 * time.Second, Concurrency: 4, BootstrapDays: 7}
+	return New(src, st, eng, events.New(), cfg), st
+}
+
+func TestTickInsertsDedupesAndAdvancesCursor(t *testing.T) {
+	now := time.Now()
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{{ID: "g1", Name: "告警群", IsGroup: true}},
+		msgs: map[string][]lanxinsource.Message{"g1": {{
+			Key: "k1", ChatID: "g1", ChatName: "告警群", IsGroup: true,
+			Sender: "流水线通知", SendTime: now.Add(-time.Minute), Type: "text",
+			Text: "❌ 失败 pipelines/999",
+		}}},
+	}
+	s, st := newSyncer(t, src)
+	res, err := s.Tick(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Messages != 1 || res.ChatsActive != 1 || res.ItemChanges == 0 {
+		t.Fatalf("tick=%+v", res)
+	}
+	if _, err := s.Tick(context.Background(), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	st.DB().Table("messages").Count(&count)
+	if count != 1 {
+		t.Fatalf("dup insert: %d", count)
+	}
+	cursor, _ := st.MetaGet(context.Background(), MetaCursor)
+	if cursor == "" {
+		t.Fatal("cursor not persisted")
+	}
+}
+
+func TestTickPartialFailureContinues(t *testing.T) {
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{
+			{ID: "g1", Name: "a", IsGroup: true},
+			{ID: "g2", Name: "b", IsGroup: true},
+		},
+		msgs: map[string][]lanxinsource.Message{"g2": {{
+			Key: "k2", ChatID: "g2", ChatName: "b", IsGroup: true,
+			Sender: "流水线通知", SendTime: time.Now(), Type: "text", Text: "✅ success pipelines/1",
+		}}},
+		fail: map[string]bool{"g1": true},
+	}
+	s, _ := newSyncer(t, src)
+	res, err := s.Tick(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatalf("partial failure must not fail tick: %v", err)
+	}
+	if res.Errors != 1 || res.Messages != 1 {
+		t.Fatalf("tick=%+v", res)
+	}
+}
+
+func TestTickBootstrapWindowCap(t *testing.T) {
+	src := &fakeSrc{chats: nil, msgs: map[string][]lanxinsource.Message{}}
+	s, st := newSyncer(t, src)
+	old := time.Now().AddDate(0, 0, -30).Format(time.RFC3339Nano)
+	_ = st.MetaSet(context.Background(), MetaCursor, old)
+	if _, err := s.Tick(context.Background(), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	l := s.lastWindowStart
+	if time.Since(l) > 8*24*time.Hour {
+		t.Fatalf("bootstrap window not capped to 7d: %v", time.Since(l))
+	}
+}
+
+// TestTickDoesNotReprocessStoredMessages 覆盖 overlap 窗口的重复拉取：
+// 同一消息再次出现时不得重建/复活条目，也不得让 Count 虚增。
+func TestTickDoesNotReprocessStoredMessages(t *testing.T) {
+	now := time.Now()
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{{ID: "g1", Name: "告警群", IsGroup: true}},
+		msgs: map[string][]lanxinsource.Message{"g1": {{
+			Key: "k1", ChatID: "g1", ChatName: "告警群", IsGroup: true,
+			Sender: "流水线通知", SendTime: now.Add(-time.Minute), Type: "text",
+			Text: "❌ 失败 pipelines/999",
+		}}},
+	}
+	s, st := newSyncer(t, src)
+	ctx := context.Background()
+	first, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ItemChanges == 0 {
+		t.Fatalf("first tick created no item: %+v", first)
+	}
+	const id = "alert:pipeline:999"
+	if ok, err := st.SetItemState(ctx, id, store.StateDismissed, "user:dismiss", now); err != nil || !ok {
+		t.Fatalf("dismiss ok=%v err=%v", ok, err)
+	}
+	res, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Messages != 0 || res.ItemChanges != 0 {
+		t.Fatalf("second tick reprocessed stored messages: %+v", res)
+	}
+	it, err := st.GetItem(ctx, id)
+	if err != nil || it == nil {
+		t.Fatalf("item=%v err=%v", it, err)
+	}
+	if it.State != store.StateDismissed || it.Count != 1 {
+		t.Fatalf("dismissed alert changed: state=%q count=%d", it.State, it.Count)
+	}
+}
+
+// TestTickEmitsOneStateEventOnlyWhenChanged 固定 state 事件契约：有变化发一条，
+// 无变化不发。
+func TestTickEmitsOneStateEventOnlyWhenChanged(t *testing.T) {
+	now := time.Now()
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{{ID: "g1", Name: "告警群", IsGroup: true}},
+		msgs: map[string][]lanxinsource.Message{"g1": {{
+			Key: "k1", ChatID: "g1", ChatName: "告警群", IsGroup: true,
+			Sender: "流水线通知", SendTime: now.Add(-time.Minute), Type: "text",
+			Text: "❌ 失败 pipelines/999",
+		}}},
+	}
+	s, _ := newSyncer(t, src)
+	ch, cancel := s.hub.Subscribe()
+	defer cancel()
+	ctx := context.Background()
+	if _, err := s.Tick(ctx, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-ch:
+		if ev.Type != "state" {
+			t.Fatalf("event type = %q, want state", ev.Type)
+		}
+		var payload struct {
+			At          string `json:"at"`
+			Messages    int    `json:"messages"`
+			ItemChanges int    `json:"itemChanges"`
+		}
+		if err := json.Unmarshal([]byte(ev.Data), &payload); err != nil {
+			t.Fatalf("payload %q: %v", ev.Data, err)
+		}
+		if payload.At == "" || payload.Messages != 1 || payload.ItemChanges == 0 {
+			t.Fatalf("payload = %+v", payload)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no state event after change")
+	}
+	if _, err := s.Tick(ctx, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-ch:
+		t.Fatalf("state event on unchanged tick: %+v", ev)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestTickWindowUsesCursorOverlap(t *testing.T) {
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{{ID: "g1", Name: "a", IsGroup: true}},
+		msgs:  map[string][]lanxinsource.Message{},
+	}
+	s, st := newSyncer(t, src)
+	ctx := context.Background()
+	cursor := time.Now().Add(-10 * time.Minute)
+	if err := st.MetaSet(ctx, MetaCursor, cursor.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Tick(ctx, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	want := cursor.Add(-90 * time.Second)
+	list, per := src.windows()
+	if len(list) != 1 || !list[0].Equal(want) {
+		t.Fatalf("ListChats since = %v, want %v", list, want)
+	}
+	if len(per) != 1 || !per[0].Equal(want) {
+		t.Fatalf("MessagesSince since = %v, want %v", per, want)
+	}
+	advanced, err := st.MetaGet(ctx, MetaCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := time.Parse(time.RFC3339Nano, advanced)
+	if err != nil {
+		t.Fatalf("cursor %q: %v", advanced, err)
+	}
+	if !got.After(cursor) || time.Since(got) > 5*time.Second {
+		t.Fatalf("cursor not advanced to tick start: %v", got)
+	}
+}
+
+func TestTickReturnsErrorWhenListChatsFails(t *testing.T) {
+	src := &fakeSrc{listErr: errors.New("listing failed")}
+	s, st := newSyncer(t, src)
+	if _, err := s.Tick(context.Background(), time.Time{}); err == nil {
+		t.Fatal("want error from ListChats failure")
+	}
+	if v, _ := st.MetaGet(context.Background(), MetaCursor); v != "" {
+		t.Fatalf("cursor moved on ListChats failure: %q", v)
+	}
+}

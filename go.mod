@@ -5,8 +5,10 @@ go 1.26.1
 require (
 	github.com/lansenger-pm/lansenger-sdk-go v0.18.0
 	github.com/oekit/authx v0.17.1
+	github.com/oekit/concurrency v0.43.0
 	github.com/oekit/core v0.22.0
 	github.com/oekit/gormx v0.16.1
+	github.com/oekit/logx v0.14.0
 	github.com/oekit/oekit v0.12.7
 	github.com/oekit/pkg v0.69.0
 	gorm.io/gorm v1.31.2
@@ -23,7 +25,6 @@ require (
 	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
-	github.com/oekit/logx v0.14.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	golang.org/x/exp v0.0.0-20251023183803-a4bb9ffd2546 // indirect
 	golang.org/x/sys v0.41.0 // indirect

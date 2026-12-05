@@ -36,6 +36,8 @@ github.com/ncruces/go-strftime v1.0.0 h1:HMFp8mLCTPp341M/ZnA4qaf7ZlsbTc+miZjCLOF
 github.com/ncruces/go-strftime v1.0.0/go.mod h1:Fwc5htZGVVkseilnfgOVb9mKy6w1naJmn9CehxcKcls=
 github.com/oekit/authx v0.17.1 h1:4htRzVKqc0Yna2AYbRcJ/rcY5YSxAlegBZCg6Xq7kOA=
 github.com/oekit/authx v0.17.1/go.mod h1:g4eT30TVeQPs2AmRp7kJDvgOCdgzvfZCrjYDnO5/ZDY=
+github.com/oekit/concurrency v0.43.0 h1:G2Ykk0hNIJJ1tJuRfodJTxbUiBZff04U547aPlQyHMk=
+github.com/oekit/concurrency v0.43.0/go.mod h1:Celx27Mn+7qNCV+wkt6c135qVQNNNDXagpAP8pad4/w=
 github.com/oekit/core v0.22.0 h1:OHaCix/WGLTOiLlsjlzqDbQUc4mj0jA5qkKjD/+bRV8=
 github.com/oekit/core v0.22.0/go.mod h1:iZ3DukXcPHT1PU4ZP7gmOLLKVEEISum69n1CLyd5vK0=
 github.com/oekit/gormx v0.16.1 h1:cEKEeAA4Zvjw3QdEU0V5fgEOnxZjHkHlzDZLa56zD88=
