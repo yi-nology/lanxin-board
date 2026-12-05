@@ -1,0 +1,343 @@
+// Package lanxinsource 是蓝信 SDK 的防腐层：只解析 RawResponse（SDK 的
+// typed 结构会丢聚合消息），合成消息 Key，脱敏错误，时间统一换算微秒。
+package lanxinsource
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	lansenger "github.com/lansenger-pm/lansenger-sdk-go"
+	bizerr "github.com/oekit/pkg/errors"
+
+	"lanxin-board/internal/appconf"
+)
+
+const maxTextRunes = 4000
+
+var secretRe = regexp.MustCompile(`(?i)(app_token|user_token|refresh_token|secret|code)=[^&\s"]+`)
+
+type Chat struct {
+	ID      string
+	Name    string
+	IsGroup bool
+}
+
+type Message struct {
+	Key        string
+	ChatID     string
+	ChatName   string
+	IsGroup    bool
+	Sender     string
+	SenderIsMe bool
+	SendTime   time.Time
+	Type       string
+	Text       string
+	Aggregated bool
+}
+
+type MeInfo struct {
+	StaffID string
+	Name    string
+}
+
+type AuthStatus struct {
+	StaffID            string
+	Name               string
+	UserTokenExpiry    time.Time
+	RefreshTokenExpiry time.Time
+	NeedsAuth          bool
+}
+
+type Source interface {
+	Me(ctx context.Context) (MeInfo, error)
+	AuthStatus() AuthStatus
+	ListChats(ctx context.Context, since time.Time) ([]Chat, error)
+	MessagesSince(ctx context.Context, chat Chat, since time.Time) ([]Message, error)
+	SendText(ctx context.Context, chatID, text string, isGroup bool) (string, error)
+	Revoke(ctx context.Context, msgID string, isGroup bool) error
+}
+
+type sdkSource struct {
+	client  *lansenger.LansengerClient
+	store   *lansenger.CredentialStore
+	meName  string
+	staffID string
+	mu      sync.Mutex
+}
+
+// New 从 CLI 共享的凭证库构造（只读，不修改 ~/.lansenger）。
+func New(cfg appconf.Lanxin) (*sdkSource, error) {
+	store, err := lansenger.NewCredentialStore(cfg.StatePath, cfg.Profile)
+	if err != nil {
+		return nil, fmt.Errorf("打开凭证库: %w", err)
+	}
+	client, err := lansenger.NewClientFromStore(store)
+	if err != nil {
+		return nil, fmt.Errorf("初始化蓝信客户端: %w", err)
+	}
+	return &sdkSource{client: client, store: store}, nil
+}
+
+func (s *sdkSource) Me(ctx context.Context) (MeInfo, error) {
+	s.mu.Lock()
+	if s.staffID != "" {
+		mi := MeInfo{StaffID: s.staffID, Name: s.meName}
+		s.mu.Unlock()
+		return mi, nil
+	}
+	s.mu.Unlock()
+	tok, err := s.userToken(ctx)
+	if err != nil {
+		return MeInfo{}, err
+	}
+	res, err := s.client.FetchUserInfo(ctx, tok)
+	if err != nil {
+		return MeInfo{}, wrap("users/fetch", err)
+	}
+	if !res.Success {
+		return MeInfo{}, wrapResult("users/fetch", res.Error, res.ErrCode)
+	}
+	s.mu.Lock()
+	s.staffID, s.meName = res.StaffID, res.Name
+	s.mu.Unlock()
+	return MeInfo{StaffID: res.StaffID, Name: res.Name}, nil
+}
+
+func (s *sdkSource) AuthStatus() AuthStatus {
+	st := AuthStatus{}
+	if s.store == nil {
+		st.NeedsAuth = true
+		return st
+	}
+	tokens, err := s.store.LoadUserToken("")
+	if err != nil {
+		st.NeedsAuth = true
+		return st
+	}
+	st.StaffID = tokens["staff_id"]
+	parse := func(v string) time.Time {
+		n, _ := strconv.ParseInt(v, 10, 64)
+		if n <= 0 {
+			return time.Time{}
+		}
+		return time.Unix(n, 0)
+	}
+	st.UserTokenExpiry = parse(tokens["user_token_expiry"])
+	st.RefreshTokenExpiry = parse(tokens["refresh_token_expiry"])
+	now := time.Now()
+	st.NeedsAuth = tokens["refresh_token"] == "" || (!st.RefreshTokenExpiry.IsZero() && st.RefreshTokenExpiry.Before(now.Add(24*time.Hour)))
+	return st
+}
+
+func (s *sdkSource) ListChats(ctx context.Context, since time.Time) ([]Chat, error) {
+	tok, err := s.userToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var start int64
+	if !since.IsZero() {
+		start = since.UnixMicro()
+	}
+	res, err := s.client.FetchChatList(ctx, tok, 0, "", start, 0)
+	if err != nil {
+		return nil, wrap("chats/fetch", err)
+	}
+	if !res.Success {
+		return nil, wrapResult("chats/fetch", res.Error, res.ErrCode)
+	}
+	chats := make([]Chat, 0, len(res.StaffInfos)+len(res.GroupInfos))
+	for _, si := range res.StaffInfos {
+		chats = append(chats, Chat{ID: si.StaffID, Name: si.StaffName})
+	}
+	for _, gi := range res.GroupInfos {
+		chats = append(chats, Chat{ID: gi.GroupID, Name: gi.GroupName, IsGroup: true})
+	}
+	return chats, nil
+}
+
+func (s *sdkSource) MessagesSince(ctx context.Context, chat Chat, since time.Time) ([]Message, error) {
+	tok, err := s.userToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var start int64
+	if !since.IsZero() {
+		start = since.UnixMicro()
+	}
+	staffID, groupID := "", chat.ID
+	if !chat.IsGroup {
+		staffID, groupID = chat.ID, ""
+	}
+	var out []Message
+	version := "0"
+	for page := 0; page < 5; page++ {
+		res, err := s.client.FetchChatMessages(ctx, tok, 100, version, staffID, groupID, start, 0, "")
+		if err != nil {
+			return nil, wrap("messages/fetch", err)
+		}
+		if !res.Success {
+			return nil, wrapResult("messages/fetch", res.Error, res.ErrCode)
+		}
+		data, _ := res.RawResponse["data"].(map[string]any)
+		list, _ := data["messageList"].([]any)
+		for _, item := range list {
+			out = append(out, s.expand(chat, item)...)
+		}
+		if !res.HasMore || res.LastVersion == "" {
+			break
+		}
+		version = res.LastVersion
+	}
+	return out, nil
+}
+
+func (s *sdkSource) SendText(ctx context.Context, chatID, text string, isGroup bool) (string, error) {
+	tok, err := s.userToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	res, err := s.client.SendText(ctx, chatID, text, "", "", "", false, nil, nil, isGroup, tok, s.staffID, "")
+	if err != nil {
+		return "", wrap("messages/create", err)
+	}
+	if !res.Success {
+		return "", wrapResult("messages/create", res.Error, res.ErrCode)
+	}
+	return res.MessageID, nil
+}
+
+func (s *sdkSource) Revoke(ctx context.Context, msgID string, isGroup bool) error {
+	// 确认用户授权可用（必要时从凭证库重建 client）；SDK 的 revoke 自身
+	// 只带 app_token，不接收 user_token 参数。
+	if _, err := s.userToken(ctx); err != nil {
+		return err
+	}
+	// v0.18.0 的 revoke 只接受 staff/group/notification/account/bot 字面量，
+	// 不接受旧版的 "1"/"2"。
+	chatType := "staff"
+	if isGroup {
+		chatType = "group"
+	}
+	res, err := s.client.RevokeMessage(ctx, []string{msgID}, chatType, s.staffID, nil)
+	if err != nil {
+		return wrap("messages/revoke", err)
+	}
+	if !res.Success {
+		return wrapResult("messages/revoke", res.Error, res.ErrCode)
+	}
+	return nil
+}
+
+// userToken 取用户 token；AuthError 时重建 client（重读凭证库）重试一次——
+// 兼容用户同时用 lansenger CLI 重新授权的情况。
+func (s *sdkSource) userToken(ctx context.Context) (string, error) {
+	tok, err := s.client.GetUserToken(ctx)
+	if err == nil && tok != "" {
+		return tok, nil
+	}
+	if (err == nil || isAuthError(err)) && s.store != nil {
+		if nc, nerr := lansenger.NewClientFromStore(s.store); nerr == nil {
+			if tok2, err2 := nc.GetUserToken(ctx); err2 == nil && tok2 != "" {
+				s.client = nc
+				return tok2, nil
+			}
+		}
+	}
+	return "", bizerr.NewBizErrorWithStatus(40101, 401, "蓝信授权失效，请重新授权")
+}
+
+func isAuthError(err error) bool {
+	var ae *lansenger.AuthError
+	return errors.As(err, &ae)
+}
+
+func (s *sdkSource) expand(chat Chat, outer any) []Message {
+	m, _ := outer.(map[string]any)
+	if m == nil {
+		return nil
+	}
+	infos, _ := m["messageInfos"].([]any)
+	agg := toInt(m["msgAggType"]) != 0
+	out := make([]Message, 0, len(infos))
+	for _, raw := range infos {
+		info, _ := raw.(map[string]any)
+		if info == nil {
+			continue
+		}
+		send := str(info["sendTime"])
+		sender := str(info["sender"])
+		typ := str(info["messageType"])
+		text := ""
+		if c, ok := info["content"].(map[string]any); ok {
+			text, _ = c["text"].(string)
+		}
+		text = truncateRunes(text, maxTextRunes)
+		t, _ := time.ParseInLocation("2006-01-02 15:04:05", send, time.Local)
+		out = append(out, Message{
+			Key:        messageKey(chat.ID, send, sender, text),
+			ChatID:     chat.ID,
+			ChatName:   chat.Name,
+			IsGroup:    chat.IsGroup,
+			Sender:     sender,
+			SenderIsMe: s.meName != "" && sender == s.meName,
+			SendTime:   t,
+			Type:       typ,
+			Text:       text,
+			Aggregated: agg,
+		})
+	}
+	return out
+}
+
+func messageKey(chatID, send, sender, text string) string {
+	h := sha256.Sum256([]byte(chatID + "|" + send + "|" + sender + "|" + text))
+	return hex.EncodeToString(h[:])[:32]
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+func str(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+func toInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case string:
+		i, _ := strconv.Atoi(strings.TrimSpace(n))
+		return i
+	}
+	return 0
+}
+
+func sanitize(s string) string {
+	return secretRe.ReplaceAllString(s, "$1=***")
+}
+
+func wrap(op string, err error) error {
+	return bizerr.WrapBizErrorWithStatus(50201, 502, "蓝信接口失败: "+op, errors.New(sanitize(err.Error())))
+}
+
+func wrapResult(op, msg string, code int) error {
+	return bizerr.NewBizErrorWithStatus(50201, 502, fmt.Sprintf("蓝信接口失败: %s (errCode=%d) %s", op, code, sanitize(msg)))
+}
