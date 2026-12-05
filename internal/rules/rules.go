@@ -167,8 +167,9 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 
 	alertByText := e.alertRe != nil && e.alertRe.MatchString(m.Text)
 	resolveMatch := e.resolveRe != nil && e.resolveRe.MatchString(m.Text)
-	// 纯成功通知：即使发送者是告警机器人，也不得创建/计数告警；只尝试按
-	// correlation key 化解既有告警，然后结束。
+	// 纯成功通知：即使发送者是告警机器人，也不得创建/计数告警；只按
+	// correlation key 尝试化解既有告警。该标记只约束告警 upsert，
+	// @我 等其他规则照常执行。
 	resolveOnly := resolveMatch && !alertByText
 
 	if e.isAlert(m) && !resolveOnly {
@@ -213,9 +214,6 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 				changed = append(changed, id)
 			}
 		}
-	}
-	if resolveOnly {
-		return changed, nil
 	}
 
 	if m.IsGroup && e.mentionRe.MatchString(m.Text) {

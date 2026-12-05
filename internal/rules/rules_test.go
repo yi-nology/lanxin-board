@@ -481,3 +481,31 @@ func TestRefreshPendingSkipsNonText(t *testing.T) {
 		t.Fatalf("changed=%v items=%v", changed, st.items)
 	}
 }
+
+func TestResolveOnlyStillCreatesMention(t *testing.T) {
+	e := testEngine(t)
+	ctx := context.Background()
+
+	// 含化解用词（“通过”）的 @我 消息仍须生成 mention 条目；resolveOnly
+	// 只应阻止告警 upsert。
+	m := msg("g1", true, false, "李山峰", "@张易 审批通过了吗")
+	st := newFake()
+	if _, err := e.HandleMessage(ctx, st, m); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.items) != 1 {
+		t.Fatalf("want exactly 1 mention item, got %d: %v", len(st.items), st.items)
+	}
+	if _, ok := st.items["mention:"+m.Key]; !ok {
+		t.Fatalf("mention item missing: %v", st.items)
+	}
+
+	// 纯成功通知仍不得创建告警。
+	st2 := newFake()
+	if _, err := e.HandleMessage(ctx, st2, msg("g1", true, false, "流水线通知", "✅ success pipelines/1")); err != nil {
+		t.Fatal(err)
+	}
+	if len(st2.items) != 0 {
+		t.Fatalf("success notice created items: %v", st2.items)
+	}
+}
