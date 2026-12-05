@@ -1,0 +1,11 @@
+# 构建产物
+/lanxin-board
+/dist/
+
+# 本地数据与凭证（运行时都在 ~/.lanxin-board/，这里防御性忽略）
+data/
+*.local.yaml
+board-token
+
+# 编辑器/系统
+.DS_Store
