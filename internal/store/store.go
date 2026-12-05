@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/gormx"
 	"github.com/oekit/gormx/datatypes"
 	"github.com/oekit/gormx/migrate"
 	"github.com/oekit/gormx/sqlitedrv"
@@ -25,6 +26,13 @@ type Store struct {
 }
 
 func Open(dsn string) (*Store, error) {
+	return OpenWithOptions(dsn)
+}
+
+// OpenWithOptions 与 Open 相同，但把 gormx.OpenOption 透传给 sqlitedrv.Open。
+// daemon 用它在 SQL 日志层对消息正文字段（text/snippet/title/content）做
+// 列级脱敏（gormx 默认 Info logger 会打印完整绑定值）。
+func OpenWithOptions(dsn string, opts ...gormx.OpenOption) (*Store, error) {
 	if dsn == "" {
 		return nil, errors.New("store: 空 DSN")
 	}
@@ -36,7 +44,7 @@ func Open(dsn string) (*Store, error) {
 		sep = "&"
 	}
 	full := dsn + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
-	db, err := sqlitedrv.Open(full)
+	db, err := sqlitedrv.Open(full, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("打开 SQLite: %w", err)
 	}

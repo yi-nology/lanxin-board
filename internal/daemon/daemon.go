@@ -1,0 +1,187 @@
+// Package daemon 装配常驻进程：bootstrap + hertz + loop + cron + 凭证/token/锁。
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/cloudwego/hertz/pkg/app/server"
+	hlog "github.com/cloudwego/hertz/pkg/common/hlog"
+	"github.com/oekit/authx/uidgen"
+	"github.com/oekit/bootstrap"
+	"github.com/oekit/concurrency/loop"
+	"github.com/oekit/gormx"
+	ohertz "github.com/oekit/hertz"
+	"github.com/oekit/hertz/health"
+	"github.com/oekit/logx"
+	mw "github.com/oekit/middleware"
+	tlocal "github.com/oekit/timertask/local"
+
+	"lanxin-board/internal/appconf"
+	"lanxin-board/internal/audit"
+	"lanxin-board/internal/events"
+	"lanxin-board/internal/httpapi"
+	"lanxin-board/internal/lanxinsource"
+	"lanxin-board/internal/rules"
+	"lanxin-board/internal/service"
+	"lanxin-board/internal/store"
+	"lanxin-board/internal/syncer"
+)
+
+type Lock struct{ path string }
+
+// AcquireLock 以 O_EXCL 创建 pid 锁文件：同时只允许一个 daemon 实例。
+func AcquireLock(path string) (*Lock, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return nil, fmt.Errorf("已有 daemon 在运行（锁文件 %s）", path)
+		}
+		return nil, err
+	}
+	_, werr := fmt.Fprintf(f, "%d\n", os.Getpid())
+	cerr := f.Close()
+	if werr != nil {
+		return nil, werr
+	}
+	if cerr != nil {
+		return nil, cerr
+	}
+	return &Lock{path: path}, nil
+}
+
+func (l *Lock) Release() { _ = os.Remove(l.path) }
+
+// EnsureToken 读取 board-token；缺失/为空时生成 32 字节随机 hex 并落盘。
+// 已存在的 token 保持稳定（重启后同一看板 URL 仍然有效）。
+func EnsureToken(path string) (string, error) {
+	if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
+		_ = os.Chmod(path, 0o600)
+		return string(b), nil
+	}
+	tok := uidgen.RandomHex(32)
+	if err := os.WriteFile(path, []byte(tok), 0o600); err != nil {
+		return "", err
+	}
+	return tok, nil
+}
+
+// ensureDir 创建目录（0700）。已存在的目录不改权限：DSN 可配置到任意路径，
+// 无条件 chmod 父目录可能改动共享目录（MkdirAll 只对新建目录应用 perm）。
+func ensureDir(dir string) error { return os.MkdirAll(dir, 0o700) }
+
+// Run 启动常驻进程：ctx 用于启动阶段的初始化调用；启动成功后阻塞到
+// bootstrap 收到 SIGINT/SIGTERM（优雅关停）或启动失败。
+func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Writer) error {
+	logx.UseSlog("lanxin-board")
+	baseDir := filepath.Dir(cfg.Store.DSN)
+	tokenDir := filepath.Dir(baseDir)
+	if err := ensureDir(baseDir); err != nil {
+		return err
+	}
+	if err := ensureDir(tokenDir); err != nil {
+		return err
+	}
+	lock, err := AcquireLock(filepath.Join(baseDir, "daemon.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	token, err := EnsureToken(filepath.Join(tokenDir, "board-token"))
+	if err != nil {
+		return err
+	}
+
+	// Carried-forward Task 4 privacy: gormx 默认 Info logger 打印完整绑定值，
+	// 消息正文（text/snippet/title/content）必须列级脱敏后才能开日志。
+	st, err := store.OpenWithOptions(cfg.Store.DSN, gormx.WithLogger(
+		gormx.NewDefaultLogger(gormx.WithRedactColumns("text", "snippet", "title", "content")),
+	))
+	if err != nil {
+		return err
+	}
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	src, err := lanxinsource.New(cfg.Lanxin)
+	if err != nil {
+		return err
+	}
+	me, err := src.Me(ctx)
+	if err != nil {
+		return fmt.Errorf("读取本人身份失败（先运行 lanxin-board auth login）: %w", err)
+	}
+	eng, err := rules.Default(me.Name)
+	if err != nil {
+		return err
+	}
+	hub := events.New()
+	auditPath := filepath.Join(baseDir, "audit.jsonl")
+	auditLog, err := audit.New(auditPath)
+	if err != nil {
+		return err
+	}
+	_ = os.Chmod(auditPath, 0o600)
+	syn := syncer.New(src, st, eng, hub, cfg.Sync)
+	svc := service.New(service.Deps{Store: st, Syncer: syn, Hub: hub, Audit: auditLog, Lanxin: src, Cfg: cfg})
+
+	fmt.Fprintf(stdout, "看板地址: http://%s/#k=%s\n", cfg.Server.Listen, token)
+
+	boot, err := bootstrap.New(
+		bootstrap.WithServiceName("lanxin-board"),
+		bootstrap.WithShutdownTimeout(10*time.Second),
+	)
+	if err != nil {
+		return err
+	}
+	return boot.Run(func(a *bootstrap.App) error {
+		// R21：重授权复用 daemon 的生命周期 ctx（关停即取消），交互式流程的
+		// 输出丢弃——reauthorize 由 UI 触发，不应污染 stdout。
+		appCtx := a.Context()
+		reauth := func(context.Context) error {
+			return lanxinsource.LoginLocalCallback(appCtx, cfg.Lanxin, io.Discard)
+		}
+		api := httpapi.New(svc, token, hub, version, cfg.Server.Listen, reauth)
+
+		a.AddResource("store", func(context.Context) error { return st.Close(context.Background()) })
+		a.AddResource("audit", func(context.Context) error { return auditLog.Close() })
+		a.AddResource("sse-hub", func(context.Context) error { hub.Close(); return nil })
+
+		h := server.New(server.WithHostPorts(cfg.Server.Listen), server.WithExitWaitTime(5*time.Second))
+		hlog.SetLogger(ohertz.NewLogger(logx.NewSlogLogger("lanxin-board-http")))
+		h.Use(mw.DefaultMiddleware(mw.StackConfig{SkipPaths: []string{"/api/events"}})...)
+		health.RegisterHealthRoutes(h)
+		api.Register(h)
+		ohertz.RunServer(a, "http", h, ohertz.WithOnReady(func(context.Context) { a.Ready() }))
+
+		loopHandle := loop.Run(a.Context(), loop.Config{
+			Interval: cfg.Sync.Interval,
+			Name:     "sync-tick",
+		}, func(ctx context.Context) {
+			if _, err := svc.Scan(ctx, 0); err != nil {
+				logx.WithService("daemon").Error("tick 失败", logx.ErrKey, err)
+			}
+		})
+		a.AddResource("sync-loop", func(context.Context) error { loopHandle.Wait(); return nil })
+
+		sched, err := tlocal.New(tlocal.Config{Concurrency: 1})
+		if err != nil {
+			return err
+		}
+		if err := sched.Schedule("30 3 * * *", func(ctx context.Context, at time.Time) error {
+			logx.WithService("daemon").Info("每日清理", "at", at.Format(time.RFC3339))
+			return svc.Prune(ctx)
+		}); err != nil {
+			return err
+		}
+		a.GoBackground("cron", func(ctx context.Context) { _ = sched.Start(ctx) })
+		a.AddResource("cron", func(ctx context.Context) error { return sched.Stop(ctx) })
+
+		<-a.Context().Done()
+		return nil
+	})
+}
