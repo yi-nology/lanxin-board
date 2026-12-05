@@ -9,3 +9,5 @@ board-token
 
 # 编辑器/系统
 .DS_Store
+.worktrees/
+.superpowers/
