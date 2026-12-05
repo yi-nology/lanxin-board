@@ -70,35 +70,42 @@ type sdkSource struct {
 	store   *lansenger.CredentialStore
 	meName  string
 	staffID string
-	mu      sync.Mutex
+	mu      sync.RWMutex
+}
+
+// snapshot 在读锁内取出 client/staffID/meName，供各方法使用局部副本，
+// 避免与 userToken 的 client 重建竞态。
+func (s *sdkSource) snapshot() (*lansenger.LansengerClient, string, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.client, s.staffID, s.meName
 }
 
 // New 从 CLI 共享的凭证库构造（只读，不修改 ~/.lansenger）。
+// 构造错误一律脱敏（SDK 错误可能携带 secret/app_token）。
 func New(cfg appconf.Lanxin) (*sdkSource, error) {
 	store, err := lansenger.NewCredentialStore(cfg.StatePath, cfg.Profile)
 	if err != nil {
-		return nil, fmt.Errorf("打开凭证库: %w", err)
+		return nil, fmt.Errorf("打开凭证库: %s", sanitize(err.Error()))
 	}
 	client, err := lansenger.NewClientFromStore(store)
 	if err != nil {
-		return nil, fmt.Errorf("初始化蓝信客户端: %w", err)
+		return nil, fmt.Errorf("初始化蓝信客户端: %s", sanitize(err.Error()))
 	}
 	return &sdkSource{client: client, store: store}, nil
 }
 
 func (s *sdkSource) Me(ctx context.Context) (MeInfo, error) {
-	s.mu.Lock()
-	if s.staffID != "" {
-		mi := MeInfo{StaffID: s.staffID, Name: s.meName}
-		s.mu.Unlock()
-		return mi, nil
+	_, staffID, meName := s.snapshot()
+	if staffID != "" {
+		return MeInfo{StaffID: staffID, Name: meName}, nil
 	}
-	s.mu.Unlock()
 	tok, err := s.userToken(ctx)
 	if err != nil {
 		return MeInfo{}, err
 	}
-	res, err := s.client.FetchUserInfo(ctx, tok)
+	client, _, _ := s.snapshot()
+	res, err := client.FetchUserInfo(ctx, tok)
 	if err != nil {
 		return MeInfo{}, wrap("users/fetch", err)
 	}
@@ -133,7 +140,9 @@ func (s *sdkSource) AuthStatus() AuthStatus {
 	st.UserTokenExpiry = parse(tokens["user_token_expiry"])
 	st.RefreshTokenExpiry = parse(tokens["refresh_token_expiry"])
 	now := time.Now()
-	st.NeedsAuth = tokens["refresh_token"] == "" || (!st.RefreshTokenExpiry.IsZero() && st.RefreshTokenExpiry.Before(now.Add(24*time.Hour)))
+	st.NeedsAuth = tokens["refresh_token"] == "" ||
+		st.RefreshTokenExpiry.IsZero() ||
+		st.RefreshTokenExpiry.Before(now.Add(24*time.Hour))
 	return st
 }
 
@@ -142,11 +151,12 @@ func (s *sdkSource) ListChats(ctx context.Context, since time.Time) ([]Chat, err
 	if err != nil {
 		return nil, err
 	}
+	client, _, _ := s.snapshot()
 	var start int64
 	if !since.IsZero() {
 		start = since.UnixMicro()
 	}
-	res, err := s.client.FetchChatList(ctx, tok, 0, "", start, 0)
+	res, err := client.FetchChatList(ctx, tok, 0, "", start, 0)
 	if err != nil {
 		return nil, wrap("chats/fetch", err)
 	}
@@ -176,10 +186,11 @@ func (s *sdkSource) MessagesSince(ctx context.Context, chat Chat, since time.Tim
 	if !chat.IsGroup {
 		staffID, groupID = chat.ID, ""
 	}
+	client, _, meName := s.snapshot()
 	var out []Message
 	version := "0"
 	for page := 0; page < 5; page++ {
-		res, err := s.client.FetchChatMessages(ctx, tok, 100, version, staffID, groupID, start, 0, "")
+		res, err := client.FetchChatMessages(ctx, tok, 100, version, staffID, groupID, start, 0, "")
 		if err != nil {
 			return nil, wrap("messages/fetch", err)
 		}
@@ -188,8 +199,12 @@ func (s *sdkSource) MessagesSince(ctx context.Context, chat Chat, since time.Tim
 		}
 		data, _ := res.RawResponse["data"].(map[string]any)
 		list, _ := data["messageList"].([]any)
-		for _, item := range list {
-			out = append(out, s.expand(chat, item)...)
+		for i, item := range list {
+			expanded, err := s.expand(chat, meName, item, i)
+			if err != nil {
+				return nil, wrap("messages/fetch", err)
+			}
+			out = append(out, expanded...)
 		}
 		if !res.HasMore || res.LastVersion == "" {
 			break
@@ -200,11 +215,16 @@ func (s *sdkSource) MessagesSince(ctx context.Context, chat Chat, since time.Tim
 }
 
 func (s *sdkSource) SendText(ctx context.Context, chatID, text string, isGroup bool) (string, error) {
+	_, staff, _ := s.snapshot()
+	if staff == "" {
+		return "", errIdentityUninitialized()
+	}
 	tok, err := s.userToken(ctx)
 	if err != nil {
 		return "", err
 	}
-	res, err := s.client.SendText(ctx, chatID, text, "", "", "", false, nil, nil, isGroup, tok, s.staffID, "")
+	client, staff, _ := s.snapshot()
+	res, err := client.SendText(ctx, chatID, text, "", "", "", false, nil, nil, isGroup, tok, staff, "")
 	if err != nil {
 		return "", wrap("messages/create", err)
 	}
@@ -215,18 +235,23 @@ func (s *sdkSource) SendText(ctx context.Context, chatID, text string, isGroup b
 }
 
 func (s *sdkSource) Revoke(ctx context.Context, msgID string, isGroup bool) error {
+	_, staff, _ := s.snapshot()
+	if staff == "" {
+		return errIdentityUninitialized()
+	}
 	// 确认用户授权可用（必要时从凭证库重建 client）；SDK 的 revoke 自身
 	// 只带 app_token，不接收 user_token 参数。
 	if _, err := s.userToken(ctx); err != nil {
 		return err
 	}
+	client, staff, _ := s.snapshot()
 	// v0.18.0 的 revoke 只接受 staff/group/notification/account/bot 字面量，
 	// 不接受旧版的 "1"/"2"。
 	chatType := "staff"
 	if isGroup {
 		chatType = "group"
 	}
-	res, err := s.client.RevokeMessage(ctx, []string{msgID}, chatType, s.staffID, nil)
+	res, err := client.RevokeMessage(ctx, []string{msgID}, chatType, staff, nil)
 	if err != nil {
 		return wrap("messages/revoke", err)
 	}
@@ -236,18 +261,39 @@ func (s *sdkSource) Revoke(ctx context.Context, msgID string, isGroup bool) erro
 	return nil
 }
 
+func errIdentityUninitialized() error {
+	return bizerr.NewBizErrorWithStatus(40101, 401, "身份未初始化，请重新授权或等待同步")
+}
+
 // userToken 取用户 token；AuthError 时重建 client（重读凭证库）重试一次——
 // 兼容用户同时用 lansenger CLI 重新授权的情况。
+// 只有 *lansenger.AuthError（或空 token 无错误）才归为 401；其余 SDK 错误
+// （网络/API/配置）一律脱敏包装为 502，不得伪装成授权失效。
 func (s *sdkSource) userToken(ctx context.Context) (string, error) {
-	tok, err := s.client.GetUserToken(ctx)
+	client, _, _ := s.snapshot()
+	tok, err := client.GetUserToken(ctx)
 	if err == nil && tok != "" {
 		return tok, nil
 	}
-	if (err == nil || isAuthError(err)) && s.store != nil {
-		if nc, nerr := lansenger.NewClientFromStore(s.store); nerr == nil {
-			if tok2, err2 := nc.GetUserToken(ctx); err2 == nil && tok2 != "" {
+	if err != nil && !isAuthError(err) {
+		return "", wrap("user_token", err)
+	}
+	if s.store != nil {
+		nc, nerr := lansenger.NewClientFromStore(s.store)
+		if nerr != nil {
+			if !isAuthError(nerr) {
+				return "", wrap("user_token", nerr)
+			}
+		} else {
+			tok2, err2 := nc.GetUserToken(ctx)
+			if err2 == nil && tok2 != "" {
+				s.mu.Lock()
 				s.client = nc
+				s.mu.Unlock()
 				return tok2, nil
+			}
+			if err2 != nil && !isAuthError(err2) {
+				return "", wrap("user_token", err2)
 			}
 		}
 	}
@@ -259,12 +305,22 @@ func isAuthError(err error) bool {
 	return errors.As(err, &ae)
 }
 
-func (s *sdkSource) expand(chat Chat, outer any) []Message {
-	m, _ := outer.(map[string]any)
-	if m == nil {
-		return nil
+// expand 展开一条外层消息条目。SDK 两种形状都出现过：聚合/普通列表用
+// messageInfos 数组，部分网关用单数 messageInfo 对象——两者都必须识别，
+// 形状缺失时返回错误而不是静默丢消息。只有 text 类型才提取 content.text。
+func (s *sdkSource) expand(chat Chat, meName string, outer any, idx int) ([]Message, error) {
+	m, ok := outer.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("消息条目 #%d 不是 JSON 对象", idx)
 	}
-	infos, _ := m["messageInfos"].([]any)
+	infos, ok := m["messageInfos"].([]any)
+	if !ok {
+		single, ok := m["messageInfo"].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("消息条目 #%d 缺少 messageInfo/messageInfos", idx)
+		}
+		infos = []any{single}
+	}
 	agg := toInt(m["msgAggType"]) != 0
 	out := make([]Message, 0, len(infos))
 	for _, raw := range infos {
@@ -276,8 +332,10 @@ func (s *sdkSource) expand(chat Chat, outer any) []Message {
 		sender := str(info["sender"])
 		typ := str(info["messageType"])
 		text := ""
-		if c, ok := info["content"].(map[string]any); ok {
-			text, _ = c["text"].(string)
+		if typ == "text" {
+			if c, ok := info["content"].(map[string]any); ok {
+				text, _ = c["text"].(string)
+			}
 		}
 		text = truncateRunes(text, maxTextRunes)
 		t, _ := time.ParseInLocation("2006-01-02 15:04:05", send, time.Local)
@@ -287,14 +345,14 @@ func (s *sdkSource) expand(chat Chat, outer any) []Message {
 			ChatName:   chat.Name,
 			IsGroup:    chat.IsGroup,
 			Sender:     sender,
-			SenderIsMe: s.meName != "" && sender == s.meName,
+			SenderIsMe: meName != "" && sender == meName,
 			SendTime:   t,
 			Type:       typ,
 			Text:       text,
 			Aggregated: agg,
 		})
 	}
-	return out
+	return out, nil
 }
 
 func messageKey(chatID, send, sender, text string) string {
