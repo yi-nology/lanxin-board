@@ -49,11 +49,11 @@ type MeInfo struct {
 }
 
 type AuthStatus struct {
-	StaffID            string
-	Name               string
-	UserTokenExpiry    time.Time
-	RefreshTokenExpiry time.Time
-	NeedsAuth          bool
+	StaffID            string    `json:"staff_id"`
+	Name               string    `json:"name"`
+	UserTokenExpiry    time.Time `json:"user_token_expiry"`
+	RefreshTokenExpiry time.Time `json:"refresh_token_expiry"`
+	NeedsAuth          bool      `json:"needs_auth"`
 }
 
 type Source interface {

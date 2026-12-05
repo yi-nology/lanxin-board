@@ -15,38 +15,38 @@ const (
 )
 
 type Message struct {
-	Key        string    `gorm:"column:key;primaryKey;size:64"`
-	ChatID     string    `gorm:"column:chat_id;size:128;not null"`
-	ChatName   string    `gorm:"column:chat_name;size:256"`
-	IsGroup    bool      `gorm:"column:is_group"`
-	Sender     string    `gorm:"column:sender;size:128"`
-	SenderIsMe bool      `gorm:"column:sender_is_me"`
-	SendTime   time.Time `gorm:"column:send_time;index"`
-	Type       string    `gorm:"column:type;size:32"`
-	Text       string    `gorm:"column:text"`
-	Aggregated bool      `gorm:"column:aggregated"`
-	CreatedAt  time.Time `gorm:"column:created_at"`
+	Key        string    `gorm:"column:key;primaryKey;size:64" json:"key"`
+	ChatID     string    `gorm:"column:chat_id;size:128;not null" json:"chat_id"`
+	ChatName   string    `gorm:"column:chat_name;size:256" json:"chat_name"`
+	IsGroup    bool      `gorm:"column:is_group" json:"is_group"`
+	Sender     string    `gorm:"column:sender;size:128" json:"sender"`
+	SenderIsMe bool      `gorm:"column:sender_is_me" json:"sender_is_me"`
+	SendTime   time.Time `gorm:"column:send_time;index" json:"send_time"`
+	Type       string    `gorm:"column:type;size:32" json:"type"`
+	Text       string    `gorm:"column:text" json:"text"`
+	Aggregated bool      `gorm:"column:aggregated" json:"aggregated"`
+	CreatedAt  time.Time `gorm:"column:created_at" json:"-"`
 }
 
 func (Message) TableName() string { return "messages" }
 
 type Item struct {
-	ID             string                      `gorm:"column:id;primaryKey;size:160"`
-	Kind           string                      `gorm:"column:kind;size:16;not null"`
-	ChatID         string                      `gorm:"column:chat_id;size:128"`
-	ChatName       string                      `gorm:"column:chat_name;size:256"`
-	IsGroup        bool                        `gorm:"column:is_group"`
-	Title          string                      `gorm:"column:title;size:512"`
-	Snippet        string                      `gorm:"column:snippet;size:512"`
-	Severity       string                      `gorm:"column:severity;size:16"`
-	CorrelationKey string                      `gorm:"column:correlation_key;size:128"`
-	Count          int                         `gorm:"column:count"`
-	FirstSeen      time.Time                   `gorm:"column:first_seen"`
-	LastSeen       time.Time                   `gorm:"column:last_seen;index"`
-	State          string                      `gorm:"column:state;size:16;index"`
-	StateReason    string                      `gorm:"column:state_reason;size:64"`
-	MsgKeys        datatypes.JSONSlice[string] `gorm:"column:msg_keys"`
-	UpdatedAt      time.Time                   `gorm:"column:updated_at"`
+	ID             string                      `gorm:"column:id;primaryKey;size:160" json:"id"`
+	Kind           string                      `gorm:"column:kind;size:16;not null" json:"kind"`
+	ChatID         string                      `gorm:"column:chat_id;size:128" json:"chat_id"`
+	ChatName       string                      `gorm:"column:chat_name;size:256" json:"chat_name"`
+	IsGroup        bool                        `gorm:"column:is_group" json:"is_group"`
+	Title          string                      `gorm:"column:title;size:512" json:"title"`
+	Snippet        string                      `gorm:"column:snippet;size:512" json:"snippet"`
+	Severity       string                      `gorm:"column:severity;size:16" json:"severity"`
+	CorrelationKey string                      `gorm:"column:correlation_key;size:128" json:"correlation_key"`
+	Count          int                         `gorm:"column:count" json:"count"`
+	FirstSeen      time.Time                   `gorm:"column:first_seen" json:"first_seen"`
+	LastSeen       time.Time                   `gorm:"column:last_seen;index" json:"last_seen"`
+	State          string                      `gorm:"column:state;size:16;index" json:"state"`
+	StateReason    string                      `gorm:"column:state_reason;size:64" json:"state_reason"`
+	MsgKeys        datatypes.JSONSlice[string] `gorm:"column:msg_keys" json:"msg_keys"`
+	UpdatedAt      time.Time                   `gorm:"column:updated_at" json:"updated_at"`
 }
 
 func (Item) TableName() string { return "items" }
