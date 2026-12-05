@@ -61,7 +61,34 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	return cli.ExitOK
 }
 
+// wantsHelp 报告参数中是否请求了帮助。cli.ParseFlags 对 -h/--help 返回
+// ExitOK（标准库已把 "Usage of ..." 写到 stderr），调用方若继续执行就会
+// 落到默认子命令；这里提前短路并打印真正的用法行。
+func wantsHelp(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "-h", "-help", "--help":
+			return true
+		}
+	}
+	return false
+}
+
+// remainingDays 把 refresh token 到期时间换算成剩余整天数（向下取整）；
+// 已过期或零值时间（无 token）返回 0。
+func remainingDays(expiry time.Time) int {
+	days := int(time.Until(expiry).Hours() / 24)
+	if days < 0 {
+		return 0
+	}
+	return days
+}
+
 func runAuth(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprintln(stdout, "用法: lanxin-board auth [login | code <CODE> | status]")
+		return cli.ExitOK
+	}
 	fs := cli.NewFlagSet("auth", stderr)
 	cfg, ok := loadCfg(stderr)
 	if !ok {
@@ -101,8 +128,8 @@ func runAuth(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return cli.ExitOK
 	case "status":
 		st := src.AuthStatus()
-		fmt.Fprintf(stdout, "staff=%s user_token_expiry=%s refresh_token_expiry=%s needs_auth=%v\n",
-			st.StaffID, st.UserTokenExpiry.Format(time.RFC3339), st.RefreshTokenExpiry.Format(time.RFC3339), st.NeedsAuth)
+		fmt.Fprintf(stdout, "staff=%s user_token_expiry=%s refresh_token_expiry=%s needs_auth=%v remaining_days=%d\n",
+			st.StaffID, st.UserTokenExpiry.Format(time.RFC3339), st.RefreshTokenExpiry.Format(time.RFC3339), st.NeedsAuth, remainingDays(st.RefreshTokenExpiry))
 		return cli.ExitOK
 	default:
 		fmt.Fprintln(stderr, "未知 auth 子命令:", sub)
@@ -111,6 +138,10 @@ func runAuth(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprintln(stdout, "用法: lanxin-board audit verify")
+		return cli.ExitOK
+	}
 	fs := cli.NewFlagSet("audit", stderr)
 	rest, code := cli.ParseFlags(fs, args)
 	if code != cli.ExitOK {
@@ -126,6 +157,11 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return cli.ExitError
 	}
 	p := filepath.Join(filepath.Dir(cfg.Store.DSN), "audit.jsonl")
+	// audit.New 只 O_CREATE 不建目录：全新环境下先建 0700 目录。
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		fmt.Fprintln(stderr, err)
+		return cli.ExitError
+	}
 	al, err := audit.New(p)
 	if err != nil {
 		fmt.Fprintln(stderr, err)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,6 +37,7 @@ import (
 	"lanxin-board/internal/syncer"
 )
 
+// Lock 是 daemon 的单实例 pid 锁；用 AcquireLock 获取、Release 释放。
 type Lock struct{ path string }
 
 // AcquireLock 以 O_EXCL 创建 pid 锁文件：同时只允许一个 daemon 实例。
@@ -83,10 +85,13 @@ func createLock(path string) (*Lock, error) {
 	}
 	_, werr := fmt.Fprintf(f, "%d\n", os.Getpid())
 	cerr := f.Close()
-	if werr != nil {
-		return nil, werr
-	}
-	if cerr != nil {
+	if werr != nil || cerr != nil {
+		// 写/关失败会留下不可解析的半截锁文件（永久阻塞后续启动），
+		// best-effort 删除后再返回错误。
+		_ = os.Remove(path)
+		if werr != nil {
+			return nil, werr
+		}
 		return nil, cerr
 	}
 	return &Lock{path: path}, nil
@@ -139,17 +144,59 @@ func (l *Lock) Release() {
 }
 
 // EnsureToken 读取 board-token；缺失/为空时生成 32 字节随机 hex 并落盘。
-// 已存在的 token 保持稳定（重启后同一看板 URL 仍然有效）。
+// 已存在的 token 保持稳定（重启后同一看板 URL 仍然有效）；返回前 TrimSpace，
+// 手工编辑留下的尾随换行不会破坏 URL 中的 token 匹配。两条路径都强制 0600：
+// os.WriteFile 只对新建文件应用 perm，已存在的文件必须显式 chmod。
 func EnsureToken(path string) (string, error) {
-	if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
-		_ = os.Chmod(path, 0o600)
-		return string(b), nil
+	if b, err := os.ReadFile(path); err == nil {
+		// 只含空白的内容等同空文件：返回空 token 会让 k= 的空值比较通过，
+		// 必须走重新生成路径。
+		if tok := strings.TrimSpace(string(b)); tok != "" {
+			if cerr := os.Chmod(path, 0o600); cerr != nil {
+				return "", cerr
+			}
+			return tok, nil
+		}
 	}
-	tok := uidgen.RandomHex(32)
+	tok, err := uidgen.RandomHexE(32)
+	if err != nil {
+		return "", err
+	}
 	if err := os.WriteFile(path, []byte(tok), 0o600); err != nil {
 		return "", err
 	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return "", err
+	}
 	return tok, nil
+}
+
+// validateStoreDSN 校验 store.dsn 是绝对路径且不含查询参数。daemon 以
+// Dir(Dir(DSN)) 放 board-token、Dir(DSN) 放 daemon.lock/audit.jsonl；相对
+// 路径会让这些文件悄悄落到 CWD，带 ? 的 DSN 还会破坏 sqlite 文件路径语义。
+func validateStoreDSN(dsn string) error {
+	if dsn == "" {
+		return fmt.Errorf("store.dsn 不能为空")
+	}
+	if strings.Contains(dsn, "?") {
+		return fmt.Errorf("store.dsn 不支持查询参数（%q），请使用纯文件路径", dsn)
+	}
+	if !filepath.IsAbs(dsn) {
+		return fmt.Errorf("store.dsn 必须是绝对路径（当前 %q）", dsn)
+	}
+	return nil
+}
+
+// bindListener 在启动 HTTP 服务前显式绑定监听地址。oekit/hertz 把监听失败
+// （如端口被占用）转成 app.RequestShutdown（取消 ctx），bootstrap.Run 仍返回
+// nil ⇒ CLI 以 0 退出，启动失败会被误报为成功；先 net.Listen 才能给出可操作
+// 的错误和真实端口。
+func bindListener(addr string) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("无法监听 %s（端口可能被占用，请修改 server.listen）: %w", addr, err)
+	}
+	return ln, nil
 }
 
 // ensureDir 创建目录（0700）。已存在的目录不改权限：DSN 可配置到任意路径，
@@ -160,6 +207,9 @@ func ensureDir(dir string) error { return os.MkdirAll(dir, 0o700) }
 // bootstrap 收到 SIGINT/SIGTERM（优雅关停）或启动失败。
 func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Writer) error {
 	logx.UseSlog("lanxin-board")
+	if err := validateStoreDSN(cfg.Store.DSN); err != nil {
+		return err
+	}
 	baseDir := filepath.Dir(cfg.Store.DSN)
 	tokenDir := filepath.Dir(baseDir)
 	if err := ensureDir(baseDir); err != nil {
@@ -184,10 +234,10 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 		gormx.NewDefaultLogger(gormx.WithRedactColumns("text", "snippet", "title", "content")),
 	))
 	if err != nil {
-		return err
+		return fmt.Errorf("打开数据库失败（若文件损坏，删除 %s 后重启）: %w", cfg.Store.DSN, err)
 	}
 	if err := st.Migrate(ctx); err != nil {
-		return err
+		return fmt.Errorf("数据库迁移失败（若文件损坏，删除 %s 后重建）: %w", cfg.Store.DSN, err)
 	}
 	src, err := lanxinsource.New(cfg.Lanxin)
 	if err != nil {
@@ -211,7 +261,18 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 	syn := syncer.New(src, st, eng, hub, cfg.Sync)
 	svc := service.New(service.Deps{Store: st, Syncer: syn, Hub: hub, Audit: auditLog, Lanxin: src, Cfg: cfg})
 
-	fmt.Fprintf(stdout, "看板地址: http://%s/#k=%s\n", cfg.Server.Listen, token)
+	// 先绑定端口再打印 URL：端口冲突必须在启动阶段以可操作错误失败，而不是
+	// 被 oekit/hertz 转成 RequestShutdown 后让 boot.Run 返回 nil（exit 0）。
+	ln, err := bindListener(cfg.Server.Listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	// 实际监听地址可能与配置不同（如 :0 取随机端口）：URL 与 httpapi 的 Host
+	// 白名单都必须用 ln.Addr()，否则打印的端口错误且 Host 校验会拒绝请求。
+	effectiveListen := ln.Addr().String()
+
+	fmt.Fprintf(stdout, "看板地址: http://%s/#k=%s\n", effectiveListen, token)
 
 	boot, err := bootstrap.New(
 		bootstrap.WithServiceName("lanxin-board"),
@@ -227,13 +288,15 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 		reauth := func(context.Context) error {
 			return lanxinsource.LoginLocalCallback(appCtx, cfg.Lanxin, io.Discard)
 		}
-		api := httpapi.New(svc, token, hub, version, cfg.Server.Listen, reauth)
+		api := httpapi.New(svc, token, hub, version, effectiveListen, reauth)
 
 		a.AddResource("store", func(context.Context) error { return st.Close(context.Background()) })
 		a.AddResource("audit", func(context.Context) error { return auditLog.Close() })
 		a.AddResource("sse-hub", func(context.Context) error { hub.Close(); return nil })
 
-		h := server.New(server.WithHostPorts(cfg.Server.Listen), server.WithExitWaitTime(5*time.Second))
+		// 监听器已在启动阶段绑定；WithListener 同时把 Options.Addr 设为
+		// ln.Addr()，oekit/hertz 的就绪探活据此拨号。
+		h := server.New(server.WithListener(ln), server.WithExitWaitTime(5*time.Second))
 		hlog.SetLogger(ohertz.NewLogger(logx.NewSlogLogger("lanxin-board-http")))
 		h.Use(mw.DefaultMiddleware(mw.StackConfig{SkipPaths: []string{"/api/events"}})...)
 		health.RegisterHealthRoutes(h)

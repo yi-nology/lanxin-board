@@ -1,0 +1,62 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/oekit/pkg/cli"
+)
+
+// TestAuthHelpShortCircuitsToUsage 钉住 review F：cli.ParseFlags 对帮助返回
+// ExitOK 且标准库已打印 "Usage of auth:"，旧实现会继续执行默认的 status；
+// 现在应打印真正的用法行并以 0 退出，且不读配置/授权库。
+func TestAuthHelpShortCircuitsToUsage(t *testing.T) {
+	for _, arg := range []string{"--help", "-h", "-help"} {
+		var out, errb bytes.Buffer
+		code := runAuth(context.Background(), []string{arg}, &out, &errb)
+		if code != cli.ExitOK {
+			t.Fatalf("auth %s: exit=%d, want %d", arg, code, cli.ExitOK)
+		}
+		if !strings.Contains(out.String(), "用法: lanxin-board auth") {
+			t.Fatalf("auth %s stdout=%q", arg, out.String())
+		}
+		if errb.Len() != 0 {
+			t.Fatalf("auth %s stderr=%q, want empty", arg, errb.String())
+		}
+	}
+}
+
+func TestAuditHelpShortCircuitsToUsage(t *testing.T) {
+	for _, arg := range []string{"--help", "-h"} {
+		var out, errb bytes.Buffer
+		code := runAudit(context.Background(), []string{arg}, &out, &errb)
+		if code != cli.ExitOK {
+			t.Fatalf("audit %s: exit=%d, want %d", arg, code, cli.ExitOK)
+		}
+		if !strings.Contains(out.String(), "用法: lanxin-board audit verify") {
+			t.Fatalf("audit %s stdout=%q", arg, out.String())
+		}
+		if errb.Len() != 0 {
+			t.Fatalf("audit %s stderr=%q, want empty", arg, errb.String())
+		}
+	}
+}
+
+func TestRemainingDays(t *testing.T) {
+	if got := remainingDays(time.Time{}); got != 0 {
+		t.Fatalf("零值时间 remainingDays=%d, want 0", got)
+	}
+	if got := remainingDays(time.Now().Add(-time.Hour)); got != 0 {
+		t.Fatalf("已过期 remainingDays=%d, want 0", got)
+	}
+	if got := remainingDays(time.Now().Add(36 * time.Hour)); got != 1 {
+		t.Fatalf("36h remainingDays=%d, want 1", got)
+	}
+	// 留出执行耗时余量，避免 72h 恰好落在浮点边界上（71.9999h/24 取整为 2）。
+	if got := remainingDays(time.Now().Add(73 * time.Hour)); got != 3 {
+		t.Fatalf("73h remainingDays=%d, want 3", got)
+	}
+}
