@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/oekit/logx"
+	bizerr "github.com/oekit/pkg/errors"
 
 	"lanxin-board/internal/appconf"
 	"lanxin-board/internal/events"
@@ -26,13 +27,14 @@ func TestMain(m *testing.M) {
 }
 
 type fakeSrc struct {
-	mu        sync.Mutex
-	chats     []lanxinsource.Chat
-	msgs      map[string][]lanxinsource.Message
-	fail      map[string]bool
-	listErr   error
-	listSince []time.Time
-	msgSince  []time.Time
+	mu             sync.Mutex
+	chats          []lanxinsource.Chat
+	msgs           map[string][]lanxinsource.Message
+	fail           map[string]bool
+	listErr        error
+	listSince      []time.Time
+	msgSince       []time.Time
+	msgSinceByChat map[string][]time.Time
 }
 
 func (f *fakeSrc) Me(context.Context) (lanxinsource.MeInfo, error) {
@@ -51,6 +53,10 @@ func (f *fakeSrc) ListChats(_ context.Context, since time.Time) ([]lanxinsource.
 func (f *fakeSrc) MessagesSince(_ context.Context, c lanxinsource.Chat, since time.Time) ([]lanxinsource.Message, error) {
 	f.mu.Lock()
 	f.msgSince = append(f.msgSince, since)
+	if f.msgSinceByChat == nil {
+		f.msgSinceByChat = map[string][]time.Time{}
+	}
+	f.msgSinceByChat[c.ID] = append(f.msgSinceByChat[c.ID], since)
 	f.mu.Unlock()
 	if f.fail[c.ID] {
 		return nil, context.DeadlineExceeded
@@ -65,6 +71,13 @@ func (f *fakeSrc) windows() (list, msgs []time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]time.Time(nil), f.listSince...), append([]time.Time(nil), f.msgSince...)
+}
+
+// sinceByChat 返回某个会话每次被拉取时传入的 since（按调用顺序）。
+func (f *fakeSrc) sinceByChat(chatID string) []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.msgSinceByChat[chatID]...)
 }
 
 func newStore(t *testing.T) *store.Store {
@@ -280,6 +293,97 @@ func TestTickWindowUsesCursorOverlap(t *testing.T) {
 	}
 	if !got.After(cursor) || time.Since(got) > 5*time.Second {
 		t.Fatalf("cursor not advanced to tick start: %v", got)
+	}
+}
+
+// TestTickRetriesFailedChatWithEarlierWindow 覆盖「游标前移后失败会话的
+// 超 overlap 缺口」：失败时记下窗口，下轮即使该会话已不在活跃列表，也要用
+// 更早的 since 补拉一次，成功后清除重试记录。
+func TestTickRetriesFailedChatWithEarlierWindow(t *testing.T) {
+	now := time.Now()
+	oldSend := now.Add(-10 * time.Minute) // 远早于 90s overlap
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{
+			{ID: "g1", Name: "a", IsGroup: true},
+			{ID: "g2", Name: "b", IsGroup: true},
+		},
+		msgs: map[string][]lanxinsource.Message{
+			"g1": {{
+				Key: "old1", ChatID: "g1", ChatName: "a", IsGroup: true,
+				Sender: "流水线通知", SendTime: oldSend, Type: "text", Text: "❌ 失败 pipelines/77",
+			}},
+			"g2": {{
+				Key: "k2", ChatID: "g2", ChatName: "b", IsGroup: true,
+				Sender: "流水线通知", SendTime: now, Type: "text", Text: "✅ success pipelines/1",
+			}},
+		},
+		fail: map[string]bool{"g1": true},
+	}
+	s, st := newSyncer(t, src)
+	ctx := context.Background()
+	first, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatalf("partial failure must not fail tick: %v", err)
+	}
+	if first.Errors != 1 || first.Messages != 1 {
+		t.Fatalf("first tick=%+v", first)
+	}
+	firstWindow := s.lastWindowStart
+	retrySince, ok := s.retry["g1"]
+	if !ok || !retrySince.Equal(firstWindow) {
+		t.Fatalf("retry[g1]=%v ok=%v, want window %v", retrySince, ok, firstWindow)
+	}
+
+	// g1 恢复；模拟它因期间无新消息而掉出活跃窗口（重试集合必须显式并入）。
+	src.chats = []lanxinsource.Chat{{ID: "g2", Name: "b", IsGroup: true}}
+	src.fail = nil
+	second, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Errors != 0 || second.Messages != 1 {
+		t.Fatalf("second tick=%+v", second)
+	}
+	if len(s.retry) != 0 {
+		t.Fatalf("retry set not cleared after success: %v", s.retry)
+	}
+	if !firstWindow.Before(s.lastWindowStart) {
+		t.Fatalf("tick 2 window did not advance: first=%v second=%v", firstWindow, s.lastWindowStart)
+	}
+	calls := src.sinceByChat("g1")
+	if len(calls) != 2 || !calls[1].Equal(firstWindow) {
+		t.Fatalf("g1 fetch since calls=%v, want second=%v", calls, firstWindow)
+	}
+	var n int64
+	st.DB().Table("messages").Where("key = ?", "old1").Count(&n)
+	if n != 1 {
+		t.Fatalf("old message rows=%d, want exactly 1", n)
+	}
+}
+
+// TestTickAllChatsFailedReturnsBizError 固定「全部会话失败」的错误契约。
+func TestTickAllChatsFailedReturnsBizError(t *testing.T) {
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{{ID: "g1", Name: "a", IsGroup: true}},
+		fail:  map[string]bool{"g1": true},
+	}
+	s, _ := newSyncer(t, src)
+	res, err := s.Tick(context.Background(), time.Time{})
+	if err == nil {
+		t.Fatal("want biz error when all chats fail")
+	}
+	be, ok := bizerr.AsBizError(err)
+	if !ok {
+		t.Fatalf("error type = %T, want *BizError", err)
+	}
+	if be.BizCode != 50201 || be.HTTPCode != 502 {
+		t.Fatalf("bizCode=%d httpCode=%d, want 50201/502", be.BizCode, be.HTTPCode)
+	}
+	if res.Errors != 1 {
+		t.Fatalf("tick=%+v", res)
+	}
+	if _, ok := s.retry["g1"]; !ok {
+		t.Fatal("failed chat not recorded for retry")
 	}
 }
 

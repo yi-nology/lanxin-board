@@ -9,6 +9,7 @@ import (
 
 	"github.com/oekit/concurrency/syncx"
 	"github.com/oekit/logx"
+	bizerr "github.com/oekit/pkg/errors"
 
 	"lanxin-board/internal/appconf"
 	"lanxin-board/internal/events"
@@ -33,7 +34,8 @@ type TickResult struct {
 }
 
 // Syncer 按全局时间游标做增量同步。单轮内部对会话并发拉取，但 Tick 本身
-// 不是并发安全的：由周期循环/手动刷新在进程内串行调用。
+// 不是并发安全的：必须由调用方（周期循环/手动刷新）用进程内 mutex/单飞
+// 串行化，见 Tick 文档。
 type Syncer struct {
 	src    lanxinsource.Source
 	st     *store.Store
@@ -42,21 +44,86 @@ type Syncer struct {
 	cfg    appconf.Sync
 	logger logx.Logger
 
+	// retry 记录拉取失败的会话及其实拉窗口起点（chatID → since）。游标每轮
+	// 照常前移，若失败会话的缺口超过 overlap，仅靠 cursor 窗口会永久丢失；
+	// 下轮用记录下的更早 since 显式补拉，成功后删除。
+	//
+	// 仅存内存、不持久化：进程重启由 bootstrap_days 回看兜底（游标落后超过
+	// 上限时退化为一次 Bootstrap），因此无需落库。
+	retry map[string]time.Time
+	// chatMeta 缓存最近一次 ListChats 见过的会话元信息。失败会话下一轮可能
+	// 已不在活跃窗口（无新消息），补拉时仍需正确的 Name/IsGroup 才能区分
+	// 群聊/私聊（MessagesSince 的 staff/group 路由与 RefreshPending 都依赖）。
+	chatMeta map[string]lanxinsource.Chat
+
 	// lastWindowStart 是本轮消息窗口起点（cursor-overlap，受 bootstrap 下限
 	// 约束），仅供测试断言窗口裁剪；生产逻辑只写不读。
 	lastWindowStart time.Time
 }
 
 func New(src lanxinsource.Source, st *store.Store, eng *rules.Engine, hub *events.Hub, cfg appconf.Sync) *Syncer {
-	return &Syncer{src: src, st: st, eng: eng, hub: hub, cfg: cfg, logger: logx.WithService("syncer")}
+	return &Syncer{
+		src: src, st: st, eng: eng, hub: hub, cfg: cfg, logger: logx.WithService("syncer"),
+		retry:    map[string]time.Time{},
+		chatMeta: map[string]lanxinsource.Chat{},
+	}
+}
+
+// fetchJob 是一次会话消息拉取：活跃会话用本轮窗口；上轮失败的会话可能用
+// 记录下的更早窗口补拉。
+type fetchJob struct {
+	chat  lanxinsource.Chat
+	since time.Time
+}
+
+// buildPlan 合并「本轮活跃会话」与「上轮失败、尚未补上的会话」：同一会话只
+// 拉一次并取更早的 since，避免前移后的游标窗口跳过失败缺口。重试会话可能
+// 已不在活跃列表里（期间无新消息），因此要显式并入。
+func (s *Syncer) buildPlan(chats []lanxinsource.Chat, windowStart time.Time) []fetchJob {
+	plan := make([]fetchJob, 0, len(chats)+len(s.retry))
+	active := make(map[string]struct{}, len(chats))
+	for _, c := range chats {
+		active[c.ID] = struct{}{}
+		since := windowStart
+		if rs, ok := s.retry[c.ID]; ok && rs.Before(since) {
+			since = rs
+		}
+		plan = append(plan, fetchJob{chat: c, since: since})
+	}
+	for id, rs := range s.retry {
+		if _, ok := active[id]; ok {
+			continue
+		}
+		c, ok := s.chatMeta[id]
+		if !ok {
+			// 同进程内必先 ListChats 再失败才会登记 retry，元信息理应已缓存；
+			// 缺失时按 ID 尽力补拉并告警（无法区分群聊/私聊）。
+			c = lanxinsource.Chat{ID: id}
+			s.logger.Warn("重试会话缺少元信息", "chat", id)
+		}
+		plan = append(plan, fetchJob{chat: c, since: rs})
+	}
+	return plan
+}
+
+// recordRetry 记录失败会话的补拉起点；同一会话多次失败保留最早的 since。
+func (s *Syncer) recordRetry(chatID string, since time.Time) {
+	if cur, ok := s.retry[chatID]; ok && !since.Before(cur) {
+		return
+	}
+	s.retry[chatID] = since
 }
 
 // Tick 执行一轮增量同步：读游标 → 裁剪 bootstrap 窗口 → 列活跃会话 →
 // 受限并发拉新消息 → 按 Message.Key 去重入库 → 规则/待回复/过期 →
 // 持久化游标 → 有变化时发一条 state 事件。
 //
+// 调用方必须串行调用 Tick（进程内 mutex/单飞）：游标推进与内存 retry 集合
+// 都不是并发安全的，并发 Tick 会互相覆盖窗口并可能重复处理消息。
+//
 // overrideSince 非零时代替存储游标（手动刷新/重建）；仍受 bootstrap_days
-// 上限约束。单个会话拉取失败只计入 Errors 并继续；全部会话失败时返回错误。
+// 上限约束。单个会话拉取失败只计入 Errors 并在内存 retry 集合中记下其窗口，
+// 下轮用更早窗口补拉；全部会话失败时返回 502 BizError。
 func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult, error) {
 	now := time.Now()
 	since := overrideSince
@@ -78,9 +145,15 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 	if err != nil {
 		return TickResult{}, err
 	}
+	// 活跃会话的元信息先入缓存：失败会话下轮可能已不在活跃窗口，补拉时
+	// 仍需 Name/IsGroup（群聊/私聊路由）。
+	for _, c := range chats {
+		s.chatMeta[c.ID] = c
+	}
+	plan := s.buildPlan(chats, windowStart)
 
-	slots := syncx.FanInLimitCtx(ctx, len(chats), s.cfg.Concurrency, func(ctx context.Context, i int) ([]lanxinsource.Message, error) {
-		return s.src.MessagesSince(ctx, chats[i], windowStart)
+	slots := syncx.FanInLimitCtx(ctx, len(plan), s.cfg.Concurrency, func(ctx context.Context, i int) ([]lanxinsource.Message, error) {
+		return s.src.MessagesSince(ctx, plan[i].chat, plan[i].since)
 	})
 
 	seen := make(map[string]struct{})
@@ -88,11 +161,14 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 	newest := make(map[string]lanxinsource.Message)
 	errs := 0
 	for i, slot := range slots {
+		job := plan[i]
 		if slot.Err != nil {
 			errs++
-			s.logger.Error("拉取会话失败", "chat", chats[i].Name, logx.ErrKey, slot.Err)
+			s.recordRetry(job.chat.ID, job.since)
+			s.logger.Error("拉取会话失败", "chat", job.chat.Name, logx.ErrKey, slot.Err)
 			continue
 		}
+		delete(s.retry, job.chat.ID)
 		for _, m := range slot.Val {
 			if _, ok := seen[m.Key]; ok {
 				continue
@@ -125,7 +201,8 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 		}
 		changed = append(changed, ids...)
 	}
-	for _, chat := range chats {
+	for _, job := range plan {
+		chat := job.chat
 		if chat.IsGroup {
 			continue
 		}
@@ -154,8 +231,8 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 		payload, _ := json.Marshal(map[string]any{"at": now.Format(time.RFC3339), "messages": res.Messages, "itemChanges": res.ItemChanges})
 		s.hub.Emit("state", string(payload))
 	}
-	if len(chats) > 0 && errs == len(chats) {
-		return res, fmt.Errorf("全部 %d 个会话拉取失败", errs)
+	if len(plan) > 0 && errs == len(plan) {
+		return res, bizerr.NewBizErrorWithStatus(50201, 502, fmt.Sprintf("全部 %d 个会话拉取失败", errs))
 	}
 	return res, nil
 }
