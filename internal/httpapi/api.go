@@ -1,0 +1,260 @@
+// Package httpapi 本地 HTTP API：board-token + Host/Origin 校验，Hertz 路由，
+// SSE 推送，go:embed 静态页。
+package httpapi
+
+import (
+	"context"
+	"crypto/subtle"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+
+	app "github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
+	async "github.com/oekit/concurrency/async"
+	ohertzsse "github.com/oekit/hertz/sse"
+	"github.com/oekit/hertz/validatorh"
+	mw "github.com/oekit/middleware"
+	oekit "github.com/oekit/oekit"
+
+	"lanxin-board/internal/events"
+	"lanxin-board/internal/service"
+	"lanxin-board/web"
+)
+
+// ReauthFunc 触发一次交互式重授权（本机弹浏览器 → local-callback → 写回 token）。
+// 注入而非包内实现：daemon 装配 authx/lanxinsource 流程，测试传假实现。
+type ReauthFunc func(context.Context) error
+
+type API struct {
+	svc     *service.Service
+	token   string
+	hub     *events.Hub
+	version string
+	allowed map[string]struct{}
+	reauth  ReauthFunc
+}
+
+// New 构造 API。listen 为实际监听地址（含端口）；Host 白名单在它之上补
+// 127.0.0.1/localhost 的同端口别名。reauth 可为 nil（未装配时仅上报未启动）。
+func New(svc *service.Service, token string, hub *events.Hub, version, listen string, reauth ReauthFunc) *API {
+	allowed := map[string]struct{}{}
+	add := func(h string) {
+		if h != "" {
+			allowed[strings.ToLower(h)] = struct{}{}
+		}
+	}
+	add(listen)
+	if host, port, err := net.SplitHostPort(listen); err == nil {
+		add(host)
+		add(net.JoinHostPort("127.0.0.1", port))
+		add(net.JoinHostPort("localhost", port))
+	}
+	return &API{svc: svc, token: token, hub: hub, version: version, allowed: allowed, reauth: reauth}
+}
+
+func (a *API) Register(h *server.Hertz) {
+	api := h.Group("/api", a.authMW())
+	api.GET("/state", a.getState)
+	api.GET("/items", a.getItems)
+	api.GET("/activity", a.getActivity)
+	api.GET("/health", a.getHealth)
+	api.GET("/auth/status", a.getAuthStatus)
+	api.POST("/auth/reauthorize", a.postReauthorize)
+	api.POST("/items/:id/dismiss", a.itemAction("dismiss"))
+	api.POST("/items/:id/done", a.itemAction("done"))
+	api.POST("/items/:id/reopen", a.itemAction("reopen"))
+	api.POST("/reply", a.postReply)
+	api.POST("/revoke", a.postRevoke)
+	api.POST("/scan", a.postScan)
+	api.GET("/events", ohertzsse.NewResponder(a.hub, a.hub.Replay).Serve)
+
+	h.GET("/", a.staticFile("index.html", "text/html; charset=utf-8"))
+	h.GET("/app.js", a.staticFile("app.js", "text/javascript; charset=utf-8"))
+	h.GET("/style.css", a.staticFile("style.css", "text/css; charset=utf-8"))
+}
+
+func (a *API) staticFile(name, contentType string) app.HandlerFunc {
+	return func(_ context.Context, c *app.RequestContext) {
+		b, err := web.Read(name)
+		if err != nil {
+			c.AbortWithStatusJSON(404, map[string]any{"code": 404, "message": "not found"})
+			return
+		}
+		c.Data(200, contentType, b)
+	}
+}
+
+func (a *API) authMW() app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		// Host 取实际请求头（DNS rebinding 的攻击面），不回退到 URI 的派生值。
+		host := string(c.Request.Header.Peek("Host"))
+		if host == "" {
+			host = string(c.Host())
+		}
+		if !hostAllowed(host, a.allowed) {
+			abortJSON(c, 403, "host not allowed")
+			return
+		}
+		if origin := string(c.Request.Header.Peek("Origin")); origin != "" && !originAllowed(origin, a.allowed) {
+			abortJSON(c, 403, "origin not allowed")
+			return
+		}
+		tok := string(c.Request.Header.Peek("X-Board-Token"))
+		if tok == "" {
+			tok = c.Query("k")
+		}
+		if subtle.ConstantTimeCompare([]byte(tok), []byte(a.token)) != 1 {
+			abortJSON(c, 401, "unauthorized")
+			return
+		}
+		c.Next(ctx)
+	}
+}
+
+func abortJSON(c *app.RequestContext, code int, msg string) {
+	c.AbortWithStatusJSON(code, map[string]any{"code": code, "message": msg})
+}
+
+// hostAllowed：允许配置的 host:port 或裸主机名（loopback 部署）。
+// 空 Host 一律拒绝——HTTP/1.1 请求必带 Host，缺失不是合法浏览器请求。
+func hostAllowed(host string, allowed map[string]struct{}) bool {
+	h := strings.ToLower(host)
+	if h == "" {
+		return false
+	}
+	if _, ok := allowed[h]; ok {
+		return true
+	}
+	if hostname, _, err := net.SplitHostPort(h); err == nil {
+		_, ok := allowed[hostname]
+		return ok
+	}
+	return false
+}
+
+// originAllowed：Origin 的主机必须落在允许集合（跨源请求 fail-closed）。
+func originAllowed(origin string, allowed map[string]struct{}) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return hostAllowed(u.Host, allowed)
+}
+
+func (a *API) getState(ctx context.Context, c *app.RequestContext) {
+	st, err := a.svc.State(ctx)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, st)
+}
+
+func (a *API) getItems(ctx context.Context, c *app.RequestContext) {
+	items, err := a.svc.Items(ctx, c.Query("kind"), c.Query("state"))
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, items)
+}
+
+func (a *API) getActivity(ctx context.Context, c *app.RequestContext) {
+	days := 2
+	if v := c.Query("days"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			days = n
+		}
+	}
+	msgs, err := a.svc.Activity(ctx, days)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, msgs)
+}
+
+func (a *API) getHealth(_ context.Context, c *app.RequestContext) {
+	versions := oekit.Versions()
+	mw.SuccessResp(c, map[string]any{
+		"version":        a.version,
+		"oekit_modules":  len(versions),
+		"oekit_versions": versions,
+		"auth":           a.svc.AuthStatus(),
+		"sync":           a.svc.SyncStatus(),
+	})
+}
+
+func (a *API) getAuthStatus(_ context.Context, c *app.RequestContext) {
+	mw.SuccessResp(c, a.svc.AuthStatus())
+}
+
+// postReauthorize 在后台启动交互式重授权并立即返回；浏览器流程可能持续数
+// 分钟，不能占用请求。nil 回调（未装配）时明确返回 started=false。
+func (a *API) postReauthorize(_ context.Context, c *app.RequestContext) {
+	if a.reauth == nil {
+		mw.SuccessResp(c, map[string]bool{"started": false})
+		return
+	}
+	reauth := a.reauth
+	async.GoSafe(func() { _ = reauth(context.Background()) })
+	mw.SuccessResp(c, map[string]bool{"started": true})
+}
+
+func (a *API) itemAction(action string) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		if err := a.svc.ItemAction(ctx, c.Param("id"), action); err != nil {
+			mw.Fail(ctx, c, err)
+			return
+		}
+		mw.SuccessResp(c, map[string]bool{"ok": true})
+	}
+}
+
+func (a *API) postReply(ctx context.Context, c *app.RequestContext) {
+	var req service.ReplyReq
+	if err := validatorh.BindJSON(c, &req); err != nil {
+		mw.ErrorResp(c, 400, err.Error())
+		return
+	}
+	msgID, err := a.svc.Reply(ctx, req)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, map[string]string{"msgID": msgID})
+}
+
+func (a *API) postRevoke(ctx context.Context, c *app.RequestContext) {
+	var req service.RevokeReq
+	if err := validatorh.BindJSON(c, &req); err != nil {
+		mw.ErrorResp(c, 400, err.Error())
+		return
+	}
+	if err := a.svc.Revoke(ctx, req); err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, map[string]bool{"ok": true})
+}
+
+func (a *API) postScan(ctx context.Context, c *app.RequestContext) {
+	var req struct {
+		FullDays int `json:"fullDays"`
+	}
+	if err := validatorh.BindJSON(c, &req); err != nil {
+		mw.ErrorResp(c, 400, err.Error())
+		return
+	}
+	res, err := a.svc.Scan(ctx, req.FullDays)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, map[string]int{
+		"messages": res.Messages, "chatsActive": res.ChatsActive,
+		"errors": res.Errors, "itemChanges": res.ItemChanges,
+	})
+}
