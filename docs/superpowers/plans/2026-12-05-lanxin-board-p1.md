@@ -4368,3 +4368,15 @@ git commit -m "docs: P1 README + 实网关验收记录"
 - **`UpsertItem` 使用 `Save`**：整行覆盖写，理论上可能与并发的用户操作（dismiss/done）发生罕见的丢失更新；P1 以单进程串行规则处理为主，未改为按字段更新/乐观锁。
 - **审计链未加密钥且 ChatName 不在 canonical**：哈希链可检测行内篡改与断链，但攻击者若重算整条链则无法发现（无 HMAC/外部锚）；`ChatName` 未纳入 canonical（加入会使既有审计链全部失效），因此修改历史行的 `chat_name` 不改变校验结果——这是有意保留的兼容性取舍。
 - **LLM 分诊/MCP 属于 P2/P3**：当前代码不含 LLM 与 MCP（见 README「P1 范围 / P2 计划」）。
+
+### 最终审查修复与复验（2026-12-06）
+
+整分支最终审查（36c6fd6..0873148）指出 2 个 Critical 与若干 Important，均已修复并复验：
+
+- **C1 消息顺序**：SDK 按最新在前返回，原实现按该顺序跑规则，导致 @我 的“已回复”判定与告警合并反转（真实库 14/19 已 resolved 的 mention 由更早消息解决；合并告警 `first_seen > last_seen`）。修复：syncer 每会话按 `SendTime` 稳定升序后处理；规则对本人消息加 `!m.SendTime.Before(it.LastSeen)` 守卫；告警 `FirstSeen=min/LastSeen=max`，仅最新消息更新 Snippet；commit 74e160c。
+- **C2 私聊发送通道**：原 `SendText` 走私聊机器人通道（`/v1/bot/messages/create`），不是本人代发。修复：私聊改 `SendUserMessage`（`/v1/messages/chat/create`），群聊改 `SendGroupMessage`（`/v1/messages/group/create`，`msgData.content`、`senderId=本人`）；空 msgID 不再提供撤回；撤回仍用 staff/group + senderId；fake-gateway 测了路径/请求体/失败/撤回；commit 74e160c。
+- **Important 批次**（commit 5bf9591）：`pending.max_age` 生效；SQL 日志增补 `chat_name/sender/chat_id` 脱敏；`COUNT(*)` 真实计数；dismiss/done 审计补会话字段、reauthorize 审计、Append 失败记日志；CLI 凭证恢复/合并与扫描/重授权后备份；空 token fail-closed、`?k` 仅 SSE、完整 Origin 比对、`X-Frame-Options`/CSP；GoSafe；`daemon --help`；审计尾部换行；SendTime/分页 WARN。
+- **UI 批次**（commit 688cc08）：刷新保留回复草稿；150ms 去抖；SSE 重连 800ms 回放窗口内不逐事件刷新，仅一次合并刷新。
+- **Follow-up**（commit 4ddfb08）：凭证 token 集按单元恢复（有 nested 不补 flat）；告警 done 仅被“不早于 last_seen”的新消息重开。
+
+复验（全新 DB，真实网关只读）：`first_seen > last_seen` = 0；mention resolved/new 与“其后是否有本人消息”完全一致（0 反例）；API Counts == SQL COUNT（356/7，另一轮 332/7）；安静窗口 manual scan `code:0`；`/api/state?k=` 401、`/api/events?k=` 200、`GET /` 200 且带 `X-Frame-Options: DENY` 与 `frame-ancestors 'none'`；`credential-backup.json` 0600；无 ERROR 日志。`go build/vet/gofmt`、`go test ./...`、`go test -race ./...`、`node --test web/app_test.mjs`（6/6）全绿。验收用 `~/.lanxin-board/data/board.db` 已用修复后代码重建（435 条目，上述不变量为 0），审计链保留（`checked=2`），token 未变。验收第 3–5 项（真实发消息/手机确认回复与撤回）仍待用户执行。
