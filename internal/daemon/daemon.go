@@ -247,7 +247,7 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 	if err != nil {
 		return fmt.Errorf("读取本人身份失败（先运行 lanxin-board auth login）: %w", err)
 	}
-	eng, err := rules.Default(me.Name)
+	eng, err := rules.Load(filepath.Join(tokenDir, "rules.yaml"), me.Name)
 	if err != nil {
 		return err
 	}

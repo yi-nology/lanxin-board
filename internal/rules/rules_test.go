@@ -3,6 +3,8 @@ package rules
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -241,11 +243,236 @@ func TestAlertFallbackUsesMessageID(t *testing.T) {
 	if !ok {
 		t.Fatalf("fallback id %q missing, items=%v", id, st.items)
 	}
-	if it.Kind != "alert" || it.CorrelationKey != "" {
+	if it.Kind != "alert" {
 		t.Fatalf("item=%+v", it)
+	}
+	// 无流水线关联键时使用内容哈希作为归并键，供窗口内重复归并。
+	if want := "hash:" + contentHash(m.Text); it.CorrelationKey != want {
+		t.Fatalf("correlation_key=%q want=%q", it.CorrelationKey, want)
 	}
 	if len(st.items) != 1 {
 		t.Fatalf("unexpected extra items: %v", st.items)
+	}
+}
+
+// alertMsg 构造一条 key/时间可控的群聊消息，供内容哈希归并窗口测试使用。
+func alertMsg(key, sender, text string, at time.Time) store.Message {
+	return store.Message{
+		Key: key, ChatID: "g1", ChatName: "g1", IsGroup: true,
+		Sender: sender, Text: text, Type: "text", SendTime: at,
+	}
+}
+
+func TestAlertContentHashDedupeWithinWindow(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 5, 14, 0, 0, 0, time.Local)
+
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m1", "流水线通知", "❌ 失败 pod", base)); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.items) != 1 {
+		t.Fatalf("items=%v", st.items)
+	}
+	var firstID string
+	for id := range st.items {
+		firstID = id
+	}
+	// 5 分钟后同一内容、不同消息 key → 归并到同一条目，仅计数。
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m2", "流水线通知", "❌ 失败 pod", base.Add(5*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.items) != 1 {
+		t.Fatalf("duplicate created a new item: %v", st.items)
+	}
+	it, ok := st.items[firstID]
+	if !ok {
+		t.Fatalf("first item %q disappeared: %v", firstID, st.items)
+	}
+	if it.Count != 2 {
+		t.Fatalf("count=%d", it.Count)
+	}
+	if want := "hash:" + contentHash("❌ 失败 pod"); it.CorrelationKey != want {
+		t.Fatalf("correlation_key=%q want=%q", it.CorrelationKey, want)
+	}
+	if !it.LastSeen.Equal(base.Add(5 * time.Minute)) {
+		t.Fatalf("last_seen=%v", it.LastSeen)
+	}
+	if len(it.MsgKeys) != 2 {
+		t.Fatalf("msg_keys=%v", it.MsgKeys)
+	}
+}
+
+func TestAlertContentHashOutsideWindowCreatesNewItem(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 5, 14, 0, 0, 0, time.Local)
+
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m1", "流水线通知", "❌ 失败 pod", base)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m2", "流水线通知", "❌ 失败 pod", base.Add(11*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.items) != 2 {
+		t.Fatalf("want 2 items (outside 10m window), got %d: %v", len(st.items), st.items)
+	}
+	for id, it := range st.items {
+		if it.Count != 1 {
+			t.Fatalf("%s count=%d", id, it.Count)
+		}
+	}
+	if _, ok := st.items["alert:msg:m2"]; !ok {
+		t.Fatalf("second item should use its message key: %v", st.items)
+	}
+}
+
+func TestAlertContentHashIgnoresWhitespace(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 5, 14, 0, 0, 0, time.Local)
+
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m1", "流水线通知", "❌ 失败  pod", base)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m2", "流水线通知", "❌ 失败\npod", base.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.items) != 1 {
+		t.Fatalf("whitespace variants should merge: %v", st.items)
+	}
+	for id, it := range st.items {
+		if it.Count != 2 {
+			t.Fatalf("%s count=%d", id, it.Count)
+		}
+	}
+}
+
+func TestPipelineAlertsKeepPipelineCorrelation(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 5, 14, 0, 0, 0, time.Local)
+
+	text := "❌ 失败 pipelines/42"
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m1", "流水线通知", text, base)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m2", "流水线通知", text, base.Add(5*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.items) != 1 {
+		t.Fatalf("items=%v", st.items)
+	}
+	it := st.items["alert:pipeline:42"]
+	if it.CorrelationKey != "pipeline:42" || it.Count != 2 {
+		t.Fatalf("item=%+v", it)
+	}
+}
+
+func TestNonAlertDoesNotTouchHashItems(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 5, 14, 0, 0, 0, time.Local)
+
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m1", "流水线通知", "❌ 失败 pod", base)); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := e.HandleMessage(ctx, st, alertMsg("m2", "李山峰", "今晚吃什么", base.Add(time.Minute)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 0 {
+		t.Fatalf("changed=%v", changed)
+	}
+	if len(st.items) != 1 {
+		t.Fatalf("non-alert created/merged items: %v", st.items)
+	}
+	for id, it := range st.items {
+		if it.Count != 1 {
+			t.Fatalf("%s count=%d", id, it.Count)
+		}
+	}
+}
+
+func TestLoadMissingFileUsesDefaults(t *testing.T) {
+	e, err := Load(filepath.Join(t.TempDir(), "rules.yaml"), "张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newFake()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 5, 14, 0, 0, 0, time.Local)
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m1", "流水线通知", "❌ 失败 pipelines/9", base)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.items["alert:pipeline:9"]; !ok {
+		t.Fatalf("default pipeline rule missing: %v", st.items)
+	}
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m2", "流水线通知", "✅ success pipelines/9", base.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.items["alert:pipeline:9"].State; got != store.StateResolved {
+		t.Fatalf("default resolve rule missing: state=%s", got)
+	}
+}
+
+func TestLoadUserFileOverridesWholeList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	if err := os.WriteFile(path, []byte("alert_patterns: [\"自定义告警\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := Load(path, "张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 5, 14, 0, 0, 0, time.Local)
+	ctx := context.Background()
+
+	st := newFake()
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m1", "路人", "自定义告警 磁盘满", base)); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.items) != 1 {
+		t.Fatalf("custom alert pattern not applied: %v", st.items)
+	}
+	// 整值覆盖：默认的「失败」不再命中告警。
+	if _, err := e.HandleMessage(ctx, st, alertMsg("m2", "路人", "❌ 失败 部署", base.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.items) != 1 {
+		t.Fatalf("default alert pattern should be overridden: %v", st.items)
+	}
+
+	// 未出现的键保留默认：流水线关联与化解规则仍生效。
+	st2 := newFake()
+	if _, err := e.HandleMessage(ctx, st2, alertMsg("b1", "流水线通知", "❌ 失败 pipelines/7", base)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.HandleMessage(ctx, st2, alertMsg("b2", "流水线通知", "✅ success pipelines/7", base.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	it, ok := st2.items["alert:pipeline:7"]
+	if !ok || it.State != store.StateResolved {
+		t.Fatalf("default correlation/resolve not kept: %+v", st2.items)
+	}
+}
+
+func TestLoadRejectsUnknownKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	if err := os.WriteFile(path, []byte("alert_patterns: [\"x\"]\nunknown_key: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(path, "张易")
+	if err == nil {
+		t.Fatal("expected error for unknown key")
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Fatalf("error should name path %q: %v", path, err)
 	}
 }
 

@@ -33,6 +33,8 @@ LANXIN_BOARD_CONFIG=/path/to/config.yaml ./lanxin-board daemon
 
 默认读取 `~/.lanxin-board/config.yaml`；文件不存在时全部使用默认值（`server.listen=127.0.0.1:8787`、`sync.interval=120s`、`sync.bootstrap_days=7`、`store.retention_days=30`、`pending.max_age=72h`）。用 `LANXIN_BOARD_CONFIG` 指定其他配置文件；`server.listen` 与 `sync.interval` 还可用 `LANXIN_BOARD_LISTEN`、`LANXIN_BOARD_SYNC_INTERVAL` 覆盖。配置为严格模式：未知键会拒绝启动。
 
+规则可由 `~/.lanxin-board/rules.yaml`（可选）覆盖内嵌的 `rules.default.yaml`：未出现的键沿用默认值，出现的键按整值覆盖（例如 `alert_patterns` 整体替换，不与默认列表合并）；同样为严格模式，未知键会拒绝启动。
+
 ## 数据与安全
 
 - 数据在 `~/.lanxin-board/`（0700）：SQLite `data/board.db`、审计链 `data/audit.jsonl`、看板 token `board-token`、单实例锁 `data/daemon.lock`；数据库/审计/token 均 0600。

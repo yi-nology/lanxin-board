@@ -4,8 +4,11 @@ package rules
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -20,6 +23,9 @@ var defaultYAML []byte
 
 // maxAlertMsgKeys 是告警条目保留的最近消息 key 上限。
 const maxAlertMsgKeys = 20
+
+// alertHashMergeWindow 是「同内容哈希」告警的归并窗口：窗口内重复只计数。
+const alertHashMergeWindow = 10 * time.Minute
 
 // Config 是规则集配置，YAML 键见 rules.default.yaml。
 //
@@ -64,15 +70,46 @@ type Engine struct {
 	linkRe    *regexp.Regexp
 }
 
-// Default 用内嵌的 rules.default.yaml 构建引擎。
-func Default(meName string) (*Engine, error) {
+// defaultConfig 解码内嵌 rules.default.yaml 并补齐 struct tag 默认值。
+func defaultConfig() (Config, error) {
 	var cfg Config
 	// Unmarshal 已按 ApplyEnv → FillDefaults → ValidateTags 接线 struct tag。
 	if err := oekitconfig.Unmarshal(defaultYAML, &cfg); err != nil {
-		return nil, fmt.Errorf("解析默认规则: %w", err)
+		return cfg, fmt.Errorf("解析默认规则: %w", err)
 	}
 	if err := oekitconfig.FillDefaults(&cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+// Default 用内嵌的 rules.default.yaml 构建引擎。
+func Default(meName string) (*Engine, error) {
+	cfg, err := defaultConfig()
+	if err != nil {
 		return nil, err
+	}
+	return New(cfg, meName)
+}
+
+// Load 从 path 加载用户规则覆盖内嵌默认规则。
+//
+// path 为空或文件不存在时与 Default 完全一致。文件存在时先以内嵌默认配置为
+// 基础，再把用户文件覆盖到同一 Config 上（严格模式：未知键拒载）；未出现的
+// 键保留默认值，出现的键按整值覆盖（切片整体替换，不与默认合并）。
+func Load(path, meName string) (*Engine, error) {
+	cfg, err := defaultConfig()
+	if err != nil {
+		return nil, err
+	}
+	if path != "" {
+		if _, statErr := os.Stat(path); statErr != nil {
+			if !os.IsNotExist(statErr) {
+				return nil, fmt.Errorf("读取规则文件 %s: %w", path, statErr)
+			}
+		} else if loadErr := oekitconfig.LoadFile(path, &cfg, oekitconfig.WithStrict()); loadErr != nil {
+			return nil, fmt.Errorf("加载规则文件 %s: %w", path, loadErr)
+		}
 	}
 	return New(cfg, meName)
 }
@@ -173,7 +210,10 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 	resolveOnly := resolveMatch && !alertByText
 
 	if e.isAlert(m) && !resolveOnly {
-		id, corr := e.alertID(m)
+		id, corr, err := e.alertTarget(ctx, st, m)
+		if err != nil {
+			return nil, err
+		}
 		cur, err := st.GetItem(ctx, id)
 		if err != nil {
 			return nil, err
@@ -298,11 +338,42 @@ func (e *Engine) isAlert(m store.Message) bool {
 	return e.alertRe != nil && e.alertRe.MatchString(m.Text)
 }
 
-func (e *Engine) alertID(m store.Message) (string, string) {
+// alertTarget 计算告警条目的 ID 与归并键。
+//
+// 有流水线关联键时按 pipeline:<id> 归并且不做内容去重（同一流水线的不同
+// 阶段消息仍各自计数）。没有关联键时按内容哈希去重：只在本会话 open 告警
+// 中查找同一 hash 且 LastSeen 落在窗口内的条目，命中则复用其 ID/归并键，
+// 让既有 upsert 路径只增加 Count；窗口用消息时间差的绝对值，乱序翻页
+// （旧消息晚到）仍能归并，超过窗口的旧条目不再合并。
+func (e *Engine) alertTarget(ctx context.Context, st ItemStore, m store.Message) (string, string, error) {
 	if corr := e.correlationKey(m.Text); corr != "" {
-		return "alert:" + corr, corr
+		return "alert:" + corr, corr, nil
 	}
-	return "alert:msg:" + m.Key, ""
+	corr := "hash:" + contentHash(m.Text)
+	items, err := st.OpenItemsForChatKinds(ctx, m.ChatID, []string{"alert"})
+	if err != nil {
+		return "", "", err
+	}
+	for _, it := range items {
+		if it.CorrelationKey != corr {
+			continue
+		}
+		diff := it.LastSeen.Sub(m.SendTime)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff <= alertHashMergeWindow {
+			return it.ID, it.CorrelationKey, nil
+		}
+	}
+	return "alert:msg:" + m.Key, corr, nil
+}
+
+// contentHash 返回归一化文本（空白折叠）的 SHA-256 前 8 字节 hex。
+func contentHash(text string) string {
+	norm := strings.Join(strings.Fields(text), " ")
+	sum := sha256.Sum256([]byte(norm))
+	return hex.EncodeToString(sum[:8])
 }
 
 func (e *Engine) correlationKey(text string) string {
