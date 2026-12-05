@@ -93,15 +93,43 @@ func newStore(t *testing.T) *store.Store {
 	return st
 }
 
-func newSyncer(t *testing.T, src *fakeSrc) (*Syncer, *store.Store) {
+func newSyncerWith(t *testing.T, src *fakeSrc, eng RuleEngine) (*Syncer, *store.Store) {
 	t.Helper()
 	st := newStore(t)
+	cfg := appconf.Sync{Interval: 2 * time.Minute, Overlap: 90 * time.Second, Concurrency: 4, BootstrapDays: 7}
+	return New(src, st, eng, events.New(), cfg), st
+}
+
+func newSyncer(t *testing.T, src *fakeSrc) (*Syncer, *store.Store) {
+	t.Helper()
 	eng, err := rules.Default("张易")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := appconf.Sync{Interval: 2 * time.Minute, Overlap: 90 * time.Second, Concurrency: 4, BootstrapDays: 7}
-	return New(src, st, eng, events.New(), cfg), st
+	return newSyncerWith(t, src, eng)
+}
+
+// flakyRules 让指定 key 的 HandleMessage 失败一次，用于验证规则失败重放。
+type flakyRules struct {
+	inner   RuleEngine
+	failKey string
+	failed  bool
+}
+
+func (f *flakyRules) HandleMessage(ctx context.Context, st rules.ItemStore, m store.Message) ([]string, error) {
+	if m.Key == f.failKey && !f.failed {
+		f.failed = true
+		return nil, errors.New("rules boom")
+	}
+	return f.inner.HandleMessage(ctx, st, m)
+}
+
+func (f *flakyRules) RefreshPending(ctx context.Context, st rules.ItemStore, chatID, chatName string, last store.Message, now time.Time) ([]string, error) {
+	return f.inner.RefreshPending(ctx, st, chatID, chatName, last, now)
+}
+
+func (f *flakyRules) ExpirePending(ctx context.Context, st rules.ItemStore, now time.Time) ([]string, error) {
+	return f.inner.ExpirePending(ctx, st, now)
 }
 
 func TestTickInsertsDedupesAndAdvancesCursor(t *testing.T) {
@@ -330,8 +358,16 @@ func TestTickRetriesFailedChatWithEarlierWindow(t *testing.T) {
 	}
 	firstWindow := s.lastWindowStart
 	retrySince, ok := s.retry["g1"]
-	if !ok || !retrySince.Equal(firstWindow) {
-		t.Fatalf("retry[g1]=%v ok=%v, want window %v", retrySince, ok, firstWindow)
+	if !ok {
+		t.Fatal("failed chat not recorded for retry")
+	}
+	// M4：重试起点被夹到 bootstrap 下限（now-bootstrap_days），不会比失败
+	// 窗口更早（overlap 边距可被上限裁掉），也不会无限增长。
+	if retrySince.Before(firstWindow) {
+		t.Fatalf("retry since %v older than failed window %v", retrySince, firstWindow)
+	}
+	if age := time.Since(retrySince); age > 7*24*time.Hour+time.Minute {
+		t.Fatalf("retry since not clamped to bootstrap: age=%v", age)
 	}
 
 	// g1 恢复；模拟它因期间无新消息而掉出活跃窗口（重试集合必须显式并入）。
@@ -347,12 +383,23 @@ func TestTickRetriesFailedChatWithEarlierWindow(t *testing.T) {
 	if len(s.retry) != 0 {
 		t.Fatalf("retry set not cleared after success: %v", s.retry)
 	}
-	if !firstWindow.Before(s.lastWindowStart) {
-		t.Fatalf("tick 2 window did not advance: first=%v second=%v", firstWindow, s.lastWindowStart)
+	if !retrySince.Before(s.lastWindowStart) {
+		t.Fatalf("tick 2 window %v did not advance past retry since %v", s.lastWindowStart, retrySince)
 	}
 	calls := src.sinceByChat("g1")
-	if len(calls) != 2 || !calls[1].Equal(firstWindow) {
-		t.Fatalf("g1 fetch since calls=%v, want second=%v", calls, firstWindow)
+	if len(calls) != 2 {
+		t.Fatalf("g1 fetch since calls=%v, want 2 calls", calls)
+	}
+	// 第 2 次拉取用重试窗口（≈bootstrap 下限），比 tick 2 常规窗口更早；
+	// 组 plan 时按当前 floor 再夹一次，因此允许比记录值晚几毫秒。
+	if calls[1].Before(retrySince) {
+		t.Fatalf("retry fetch since %v earlier than recorded %v", calls[1], retrySince)
+	}
+	if !calls[1].Before(s.lastWindowStart) {
+		t.Fatalf("retry fetch since %v not earlier than tick 2 window %v", calls[1], s.lastWindowStart)
+	}
+	if age := time.Since(calls[1]); age > 7*24*time.Hour+time.Minute {
+		t.Fatalf("retry window not capped to bootstrap: age=%v", age)
 	}
 	var n int64
 	st.DB().Table("messages").Where("key = ?", "old1").Count(&n)
@@ -395,5 +442,150 @@ func TestTickReturnsErrorWhenListChatsFails(t *testing.T) {
 	}
 	if v, _ := st.MetaGet(context.Background(), MetaCursor); v != "" {
 		t.Fatalf("cursor moved on ListChats failure: %q", v)
+	}
+}
+
+// TestTickReplaysMessagesWhoseRulesFailed 覆盖「规则失败不拖累同批消息」：
+// 第 1 条 HandleMessage 失败后其余消息继续处理，失败消息入库但规则未生效；
+// 下一轮即使没有新消息，也要从内存重放集补齐规则，且条目不重复。
+func TestTickReplaysMessagesWhoseRulesFailed(t *testing.T) {
+	now := time.Now()
+	msg := func(key, text string) lanxinsource.Message {
+		return lanxinsource.Message{
+			Key: key, ChatID: "g1", ChatName: "告警群", IsGroup: true,
+			Sender: "流水线通知", SendTime: now.Add(-time.Minute), Type: "text", Text: text,
+		}
+	}
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{{ID: "g1", Name: "告警群", IsGroup: true}},
+		msgs: map[string][]lanxinsource.Message{"g1": {
+			msg("a1", "❌ 失败 pipelines/11"),
+			msg("a2", "❌ 失败 pipelines/22"),
+		}},
+	}
+	eng, err := rules.Default("张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, st := newSyncerWith(t, src, &flakyRules{inner: eng, failKey: "a1"})
+	ctx := context.Background()
+
+	first, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Messages != 2 || first.Errors != 1 {
+		t.Fatalf("first tick=%+v", first)
+	}
+	if it, _ := st.GetItem(ctx, "alert:pipeline:22"); it == nil {
+		t.Fatal("second message of the batch was not processed")
+	}
+	if it, _ := st.GetItem(ctx, "alert:pipeline:11"); it != nil {
+		t.Fatal("failed message rules applied unexpectedly")
+	}
+	if _, ok := s.pendingRules["a1"]; !ok {
+		t.Fatal("failed message not recorded for replay")
+	}
+
+	second, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Messages != 0 || second.Errors != 0 || second.ItemChanges != 1 {
+		t.Fatalf("second tick=%+v", second)
+	}
+	if len(s.pendingRules) != 0 {
+		t.Fatalf("pending rules not cleared: %v", s.pendingRules)
+	}
+	for _, id := range []string{"alert:pipeline:11", "alert:pipeline:22"} {
+		it, err := st.GetItem(ctx, id)
+		if err != nil || it == nil {
+			t.Fatalf("%s missing: %v", id, err)
+		}
+		if it.Count != 1 {
+			t.Fatalf("%s count=%d, want 1", id, it.Count)
+		}
+	}
+}
+
+// TestTickPrivateChatCreatesPending 覆盖私聊 RefreshPending 路径。
+func TestTickPrivateChatCreatesPending(t *testing.T) {
+	now := time.Now()
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{{ID: "p1", Name: "同事", IsGroup: false}},
+		msgs: map[string][]lanxinsource.Message{"p1": {{
+			Key: "pk1", ChatID: "p1", ChatName: "同事", IsGroup: false,
+			Sender: "同事", SendTime: now.Add(-time.Minute), Type: "text",
+			Text: "这个需求什么时候能给",
+		}}},
+	}
+	s, st := newSyncer(t, src)
+	ctx := context.Background()
+	res, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ItemChanges != 1 {
+		t.Fatalf("tick=%+v", res)
+	}
+	it, err := st.GetItem(ctx, "pending:pk1")
+	if err != nil || it == nil {
+		t.Fatalf("pending item missing: %v", err)
+	}
+	if it.Kind != "pending" || it.State != store.StateNew {
+		t.Fatalf("item kind=%q state=%q, want pending/new", it.Kind, it.State)
+	}
+}
+
+// TestTickExpiresPendingWithNoActiveChats 覆盖「零活跃会话也会跑过期清扫」。
+func TestTickExpiresPendingWithNoActiveChats(t *testing.T) {
+	s, st := newSyncer(t, &fakeSrc{msgs: map[string][]lanxinsource.Message{}})
+	ctx := context.Background()
+	old := time.Now().Add(-80 * time.Hour) // 超过默认 max_age 72h
+	it := store.Item{
+		ID: "pending:old1", Kind: "pending", ChatID: "p1", ChatName: "同事",
+		Title: "同事", Snippet: "hi", Severity: "normal", Count: 1,
+		FirstSeen: old, LastSeen: old, State: store.StateNew, MsgKeys: []string{"old1"},
+	}
+	if err := st.UpsertItem(ctx, it); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ChatsActive != 0 || res.ItemChanges != 1 {
+		t.Fatalf("tick=%+v", res)
+	}
+	got, err := st.GetItem(ctx, "pending:old1")
+	if err != nil || got == nil {
+		t.Fatalf("item missing: %v", err)
+	}
+	if got.State != store.StateExpired {
+		t.Fatalf("state=%q, want expired", got.State)
+	}
+}
+
+// TestRetrySinceClampedToBootstrapFloor 固定重试窗口的 bootstrap 下限。
+func TestRetrySinceClampedToBootstrapFloor(t *testing.T) {
+	s, _ := newSyncer(t, &fakeSrc{msgs: map[string][]lanxinsource.Message{}})
+	now := time.Now()
+	floor := now.Add(-7 * 24 * time.Hour)
+	old := now.Add(-30 * 24 * time.Hour)
+	s.recordRetry("g1", old, floor)
+	if got := s.retry["g1"]; !got.Equal(floor) {
+		t.Fatalf("retry since=%v, want floor %v", got, floor)
+	}
+	// 更早的失败不会把已记录的起点改得更早（保持下限内最早）。
+	s.recordRetry("g1", now.Add(-40*24*time.Hour), floor)
+	if got := s.retry["g1"]; !got.Equal(floor) {
+		t.Fatalf("retry since after older failure=%v, want floor %v", got, floor)
+	}
+	// 历史遗留的超限条目在组 plan 时也要被夹到当前 floor。
+	delete(s.retry, "g1")
+	s.retry["g2"] = old
+	plan := s.buildPlan(nil, now.Add(-90*time.Second), floor)
+	if len(plan) != 1 || !plan[0].since.Equal(floor) {
+		t.Fatalf("plan=%+v, want g2 since=%v", plan, floor)
 	}
 }
