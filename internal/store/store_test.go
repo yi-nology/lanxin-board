@@ -80,6 +80,84 @@ func TestItemLifecycle(t *testing.T) {
 	}
 }
 
+func TestOpenItemsForChatKinds(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	seed := []Item{
+		{ID: "pending:c1:new", Kind: "pending", ChatID: "c1", State: StateNew, FirstSeen: now, LastSeen: now},
+		{ID: "mention:c1:new", Kind: "mention", ChatID: "c1", State: StateNew, FirstSeen: now, LastSeen: now},
+		{ID: "alert:c1:new", Kind: "alert", ChatID: "c1", State: StateNew, FirstSeen: now, LastSeen: now},
+		{ID: "pending:c1:done", Kind: "pending", ChatID: "c1", State: StateDone, FirstSeen: now, LastSeen: now},
+		{ID: "pending:c2:new", Kind: "pending", ChatID: "c2", State: StateNew, FirstSeen: now, LastSeen: now},
+		{ID: "mention:c2:new", Kind: "mention", ChatID: "c2", State: StateNew, FirstSeen: now, LastSeen: now},
+	}
+	for _, it := range seed {
+		if err := st.UpsertItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.OpenItemsForChatKinds(ctx, "c1", []string{"pending", "mention"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[string]bool, len(got))
+	for _, it := range got {
+		ids[it.ID] = true
+	}
+	if len(got) != 2 || !ids["pending:c1:new"] || !ids["mention:c1:new"] {
+		t.Fatalf("got %d rows: %+v", len(got), got)
+	}
+}
+
+func TestListPendingBefore(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	cutoff := now.Add(-time.Hour)
+	seed := []Item{
+		{ID: "pending:old1", Kind: "pending", ChatID: "c1", State: StateNew,
+			FirstSeen: now.Add(-4 * time.Hour), LastSeen: now.Add(-3 * time.Hour)},
+		{ID: "pending:old2", Kind: "pending", ChatID: "c1", State: StateNew,
+			FirstSeen: now.Add(-3 * time.Hour), LastSeen: now.Add(-2 * time.Hour)},
+		{ID: "pending:old3", Kind: "pending", ChatID: "c1", State: StateNew,
+			FirstSeen: now.Add(-2 * time.Hour), LastSeen: now.Add(-90 * time.Minute)},
+		{ID: "pending:fresh", Kind: "pending", ChatID: "c1", State: StateNew,
+			FirstSeen: now, LastSeen: now.Add(-30 * time.Minute)},
+		{ID: "alert:old", Kind: "alert", ChatID: "c1", State: StateNew,
+			FirstSeen: now.Add(-3 * time.Hour), LastSeen: now.Add(-2 * time.Hour)},
+		{ID: "pending:done", Kind: "pending", ChatID: "c1", State: StateDone,
+			FirstSeen: now.Add(-3 * time.Hour), LastSeen: now.Add(-2 * time.Hour)},
+	}
+	for _, it := range seed {
+		if err := st.UpsertItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.ListPendingBefore(ctx, cutoff, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("limit not honored: %d rows: %+v", len(got), got)
+	}
+	if got[0].ID != "pending:old1" || got[1].ID != "pending:old2" {
+		t.Fatalf("unexpected rows/order: %+v", got)
+	}
+	all, err := st.ListPendingBefore(ctx, cutoff, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("got %d rows: %+v", len(all), all)
+	}
+	for _, it := range all {
+		if it.Kind != "pending" || it.State != StateNew || !it.LastSeen.Before(cutoff) {
+			t.Fatalf("unexpected row: %+v", it)
+		}
+	}
+}
+
 func TestMetaAndPrune(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()
