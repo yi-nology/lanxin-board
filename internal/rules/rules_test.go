@@ -2,6 +2,8 @@ package rules
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +45,41 @@ func (f *fakeStore) SetItemState(_ context.Context, id, state, reason string, no
 	it.State, it.StateReason, it.UpdatedAt = state, reason, now
 	f.items[id] = it
 	return true, nil
+}
+
+func (f *fakeStore) OpenItemsForChatKinds(_ context.Context, chatID string, kinds []string) ([]store.Item, error) {
+	allowed := make(map[string]struct{}, len(kinds))
+	for _, k := range kinds {
+		allowed[k] = struct{}{}
+	}
+	var out []store.Item
+	for _, it := range f.items {
+		if it.ChatID != chatID || it.State != store.StateNew {
+			continue
+		}
+		if _, ok := allowed[it.Kind]; !ok {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+func (f *fakeStore) ListPendingBefore(_ context.Context, before time.Time, limit int) ([]store.Item, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	var out []store.Item
+	for _, it := range f.items {
+		if it.Kind == "pending" && it.State == store.StateNew && it.LastSeen.Before(before) {
+			out = append(out, it)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].LastSeen.Before(out[j].LastSeen) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func testEngine(t *testing.T) *Engine {
@@ -189,5 +226,258 @@ func TestSnippetHeadline(t *testing.T) {
 		if strings.Contains(it.Snippet, "\n\n\n") || len([]rune(it.Snippet)) > 220 {
 			t.Fatalf("snippet not normalized: %q", it.Snippet)
 		}
+	}
+}
+
+func TestAlertFallbackUsesMessageID(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	m := msg("g1", true, false, "流水线通知", "❌ 部署失败，请查看")
+	if _, err := e.HandleMessage(context.Background(), st, m); err != nil {
+		t.Fatal(err)
+	}
+	id := "alert:msg:" + m.Key
+	it, ok := st.items[id]
+	if !ok {
+		t.Fatalf("fallback id %q missing, items=%v", id, st.items)
+	}
+	if it.Kind != "alert" || it.CorrelationKey != "" {
+		t.Fatalf("item=%+v", it)
+	}
+	if len(st.items) != 1 {
+		t.Fatalf("unexpected extra items: %v", st.items)
+	}
+}
+
+func TestSuccessNoticeNeverCreatesAlert(t *testing.T) {
+	e := testEngine(t)
+	ctx := context.Background()
+	// 告警机器人发出的纯成功通知（无关联 id / 有关联 id 但无既有告警）
+	// 都不得创建条目，也不得计数。
+	for _, text := range []string{"✅ success 全部完成", "✅ success pipelines/99999"} {
+		st := newFake()
+		if _, err := e.HandleMessage(ctx, st, msg("g1", true, false, "流水线通知", text)); err != nil {
+			t.Fatal(err)
+		}
+		if len(st.items) != 0 {
+			t.Fatalf("text=%q created items: %v", text, st.items)
+		}
+	}
+}
+
+func TestSuccessNoticeDoesNotBumpExistingAlert(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	for _, text := range []string{"❌ 失败 pipelines/28363", "❌ 又失败 pipelines/28363"} {
+		if _, err := e.HandleMessage(ctx, st, msg("g1", true, false, "流水线通知", text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.HandleMessage(ctx, st, msg("g1", true, false, "流水线通知", "✅ success pipelines/28363")); err != nil {
+		t.Fatal(err)
+	}
+	it := st.items["alert:pipeline:28363"]
+	if it.Count != 2 {
+		t.Fatalf("success bumped count: %d", it.Count)
+	}
+	if len(it.MsgKeys) != 2 {
+		t.Fatalf("success appended msg key: %d", len(it.MsgKeys))
+	}
+	if it.State != store.StateResolved {
+		t.Fatalf("state=%s", it.State)
+	}
+}
+
+func TestAlertBumpPreservesTitleAndCapsKeys(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	first := "❌ 失败 pipelines/28363"
+	if _, err := e.HandleMessage(ctx, st, msg("g1", true, false, "流水线通知", first)); err != nil {
+		t.Fatal(err)
+	}
+	firstTitle := st.items["alert:pipeline:28363"].Title
+	if firstTitle == "" {
+		t.Fatal("empty title")
+	}
+	for i := 0; i < 24; i++ {
+		text := fmt.Sprintf("❌ 又失败 pipelines/28363 #%d", i)
+		if _, err := e.HandleMessage(ctx, st, msg("g1", true, false, "流水线通知", text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	it := st.items["alert:pipeline:28363"]
+	if it.Title != firstTitle {
+		t.Fatalf("title changed: %q -> %q", firstTitle, it.Title)
+	}
+	if it.Count != 25 {
+		t.Fatalf("count=%d", it.Count)
+	}
+	if len(it.MsgKeys) != maxAlertMsgKeys {
+		t.Fatalf("msg_keys len=%d", len(it.MsgKeys))
+	}
+	wantLast := "k-" + fmt.Sprintf("❌ 又失败 pipelines/28363 #%d", 23)
+	if it.MsgKeys[len(it.MsgKeys)-1] != wantLast {
+		t.Fatalf("last key=%q want=%q", it.MsgKeys[len(it.MsgKeys)-1], wantLast)
+	}
+	if !strings.Contains(it.Snippet, "#23") {
+		t.Fatalf("snippet not updated: %q", it.Snippet)
+	}
+}
+
+func TestReplySweepOnlySameChatOpenKinds(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.Local)
+	st.items["mention:p1"] = store.Item{ID: "mention:p1", Kind: "mention", ChatID: "p1", State: store.StateNew, LastSeen: now}
+	st.items["pending:p1"] = store.Item{ID: "pending:p1", Kind: "pending", ChatID: "p1", State: store.StateNew, LastSeen: now}
+	st.items["mention:p2"] = store.Item{ID: "mention:p2", Kind: "mention", ChatID: "p2", State: store.StateNew, LastSeen: now}
+	st.items["pending:p2"] = store.Item{ID: "pending:p2", Kind: "pending", ChatID: "p2", State: store.StateNew, LastSeen: now}
+	st.items["alert:p1"] = store.Item{ID: "alert:p1", Kind: "alert", ChatID: "p1", State: store.StateNew, LastSeen: now}
+	// 其他会话大量 new 条目不得挤掉 p1 的目标（旧实现先 limit 500 再过滤）。
+	for i := 0; i < 600; i++ {
+		id := fmt.Sprintf("mention:other-%d", i)
+		st.items[id] = store.Item{ID: id, Kind: "mention", ChatID: "other", State: store.StateNew, LastSeen: now}
+	}
+	m := msg("p1", false, true, "张易", "已回复")
+	if _, err := e.HandleMessage(context.Background(), st, m); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.items["mention:p1"].State; got != store.StateResolved {
+		t.Fatalf("p1 mention state=%s", got)
+	}
+	if got := st.items["pending:p1"].State; got != store.StateDone {
+		t.Fatalf("p1 pending state=%s", got)
+	}
+	for _, id := range []string{"mention:p2", "pending:p2", "alert:p1"} {
+		if got := st.items[id].State; got != store.StateNew {
+			t.Fatalf("%s state=%s", id, got)
+		}
+	}
+}
+
+func TestExpirePendingDrainsBacklog(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.Local)
+	for i := 0; i < 600; i++ {
+		id := fmt.Sprintf("pending:old-%d", i)
+		st.items[id] = store.Item{ID: id, Kind: "pending", ChatID: "p1", State: store.StateNew,
+			LastSeen: now.Add(-100 * time.Hour)}
+	}
+	fresh := "pending:fresh"
+	st.items[fresh] = store.Item{ID: fresh, Kind: "pending", ChatID: "p1", State: store.StateNew, LastSeen: now}
+	staleAlert := "alert:old"
+	st.items[staleAlert] = store.Item{ID: staleAlert, Kind: "alert", ChatID: "p1", State: store.StateNew,
+		LastSeen: now.Add(-100 * time.Hour)}
+	changed, err := e.ExpirePending(context.Background(), st, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 600 {
+		t.Fatalf("changed=%d", len(changed))
+	}
+	for i := 0; i < 600; i++ {
+		if got := st.items[fmt.Sprintf("pending:old-%d", i)].State; got != store.StateExpired {
+			t.Fatalf("pending old-%d state=%s", i, got)
+		}
+	}
+	if got := st.items[fresh].State; got != store.StateNew {
+		t.Fatalf("fresh state=%s", got)
+	}
+	if got := st.items[staleAlert].State; got != store.StateNew {
+		t.Fatalf("alert state=%s", got)
+	}
+}
+
+func TestRefreshPendingIdempotentAndTerminalStates(t *testing.T) {
+	e := testEngine(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.Local)
+	m := msg("p1", false, false, "王杰东", "这个怎么处理")
+	m.SendTime = now.Add(-time.Hour)
+
+	st := newFake()
+	changed, err := e.RefreshPending(ctx, st, "p1", "王杰东", m, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 1 || changed[0] != "pending:"+m.Key {
+		t.Fatalf("changed=%v", changed)
+	}
+	created := st.items["pending:"+m.Key]
+	changed, err = e.RefreshPending(ctx, st, "p1", "王杰东", m, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 0 {
+		t.Fatalf("second refresh changed=%v", changed)
+	}
+	if got := st.items["pending:"+m.Key]; got.State != created.State || !got.LastSeen.Equal(created.LastSeen) {
+		t.Fatalf("item mutated: %+v vs %+v", got, created)
+	}
+
+	// 既有终态条目不复活、不返回 ID。
+	for _, state := range []string{store.StateDone, store.StateDismissed, store.StateResolved, store.StateExpired} {
+		st := newFake()
+		id := "pending:" + m.Key
+		st.items[id] = store.Item{ID: id, Kind: "pending", ChatID: "p1", State: state, LastSeen: m.SendTime}
+		changed, err := e.RefreshPending(ctx, st, "p1", "王杰东", m, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(changed) != 0 {
+			t.Fatalf("state=%s changed=%v", state, changed)
+		}
+		if got := st.items[id].State; got != state {
+			t.Fatalf("state=%s mutated to %s", state, got)
+		}
+	}
+}
+
+func TestMentionBoundaryUsesCJKPunctuation(t *testing.T) {
+	e := testEngine(t)
+	ctx := context.Background()
+	for _, text := range []string{"@张易\u3000你好", "@张易；你好", "@张易.你好"} {
+		st := newFake()
+		if _, err := e.HandleMessage(ctx, st, msg("g1", true, false, "李山峰", text)); err != nil {
+			t.Fatal(err)
+		}
+		if len(st.items) != 1 {
+			t.Fatalf("text=%q items=%d", text, len(st.items))
+		}
+	}
+}
+
+func TestNewRejectsCorrelationPatternWithoutCaptureGroup(t *testing.T) {
+	_, err := New(Config{CorrelationPatterns: []string{`pipelines/\d+`}}, "张易")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "捕获组") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestHeadlineFallsBackWhenFirstLineBlank(t *testing.T) {
+	if got := headline("\n\n❌  失败\n更多"); got != "❌ 失败 更多" {
+		t.Fatalf("headline=%q", got)
+	}
+}
+
+func TestRefreshPendingSkipsNonText(t *testing.T) {
+	e := testEngine(t)
+	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.Local)
+	st := newFake()
+	m := msg("p1", false, false, "王杰东", "图片")
+	m.Type = "image"
+	m.SendTime = now.Add(-time.Hour)
+	changed, err := e.RefreshPending(context.Background(), st, "p1", "王杰东", m, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 0 || len(st.items) != 0 {
+		t.Fatalf("changed=%v items=%v", changed, st.items)
 	}
 }

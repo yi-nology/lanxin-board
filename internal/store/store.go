@@ -126,6 +126,32 @@ func (s *Store) OpenItemsForChat(ctx context.Context, chatID string) ([]Item, er
 	return items, err
 }
 
+// OpenItemsForChatKinds 返回某会话下指定 kind 的全部 new 条目（无 limit）。
+// 过滤在 SQL 内完成，避免先截断再按 chat 过滤导致旧条目饿死。
+func (s *Store) OpenItemsForChatKinds(ctx context.Context, chatID string, kinds []string) ([]Item, error) {
+	if len(kinds) == 0 {
+		return nil, nil
+	}
+	var items []Item
+	err := s.db.WithContext(ctx).
+		Where("chat_id = ? AND state = ? AND kind IN ?", chatID, StateNew, kinds).
+		Order("last_seen DESC").Find(&items).Error
+	return items, err
+}
+
+// ListPendingBefore 返回 last_seen 早于 before 的 new 待回复条目（最旧优先）。
+// 时效条件在 SQL 内完成；limit 只限制单批，调用方可分批排空。
+func (s *Store) ListPendingBefore(ctx context.Context, before time.Time, limit int) ([]Item, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	var items []Item
+	err := s.db.WithContext(ctx).
+		Where("kind = ? AND state = ? AND last_seen < ?", "pending", StateNew, before).
+		Order("last_seen ASC").Limit(limit).Find(&items).Error
+	return items, err
+}
+
 func (s *Store) SetItemState(ctx context.Context, id, state, reason string, now time.Time) (bool, error) {
 	res := s.db.WithContext(ctx).Model(&Item{}).
 		Where("id = ? AND state <> ?", id, state).

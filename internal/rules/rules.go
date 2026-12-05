@@ -18,6 +18,9 @@ import (
 //go:embed rules.default.yaml
 var defaultYAML []byte
 
+// maxAlertMsgKeys 是告警条目保留的最近消息 key 上限。
+const maxAlertMsgKeys = 20
+
 // Config 是规则集配置，YAML 键见 rules.default.yaml。
 //
 // MaxAge 以 duration 字符串（如 "72h"）保存：YAML 的 max_age 值不能直接
@@ -36,11 +39,16 @@ type Config struct {
 }
 
 // ItemStore 是规则引擎需要的条目存储能力（internal/store.Store 已满足）。
+//
+// OpenItemsForChatKinds / ListPendingBefore 把「过滤」下推到存储层：这两条
+// 扫描路径不能先取前 N 条再在内存里过滤，否则积压超过 N 后旧条目永远轮不到。
 type ItemStore interface {
 	GetItem(ctx context.Context, id string) (*store.Item, error)
 	UpsertItem(ctx context.Context, it store.Item) error
 	ListItems(ctx context.Context, kind, state string, limit int) ([]store.Item, error)
 	SetItemState(ctx context.Context, id, state, reason string, now time.Time) (bool, error)
+	OpenItemsForChatKinds(ctx context.Context, chatID string, kinds []string) ([]store.Item, error)
+	ListPendingBefore(ctx context.Context, before time.Time, limit int) ([]store.Item, error)
 }
 
 // Engine 是编译好规则后的无状态（除配置外）规则引擎，可并发使用。
@@ -52,7 +60,7 @@ type Engine struct {
 	resolveRe *regexp.Regexp
 	mentionRe *regexp.Regexp
 	corrRes   []*regexp.Regexp
-	closeRes  []*regexp.Regexp
+	closeRe   *regexp.Regexp
 	linkRe    *regexp.Regexp
 }
 
@@ -100,7 +108,7 @@ func New(cfg Config, meName string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	mentionExpr := "@" + regexp.QuoteMeta(meName) + "($|[\\s，,。:：!！?？、])"
+	mentionExpr := "@" + regexp.QuoteMeta(meName) + "($|[\\s\\x{3000}，,。.；;:：!！?？、])"
 	if cfg.MentionPattern != "" {
 		mentionExpr = cfg.MentionPattern
 	}
@@ -115,7 +123,7 @@ func New(cfg Config, meName string) (*Engine, error) {
 		alertRe:   alertRe,
 		resolveRe: resolveRe,
 		mentionRe: mentionRe,
-		closeRes:  []*regexp.Regexp{closeRe},
+		closeRe:   closeRe,
 		linkRe:    regexp.MustCompile(`^https?://\S+$`),
 	}
 	for _, s := range cfg.AlertSenders {
@@ -126,6 +134,9 @@ func New(cfg Config, meName string) (*Engine, error) {
 		if err != nil {
 			return nil, fmt.Errorf("correlation pattern %q: %w", p, err)
 		}
+		if re.NumSubexp() < 1 {
+			return nil, fmt.Errorf("correlation pattern %q 必须包含至少一个捕获组", p)
+		}
 		e.corrRes = append(e.corrRes, re)
 	}
 	return e, nil
@@ -135,14 +146,11 @@ func New(cfg Config, meName string) (*Engine, error) {
 func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Message) ([]string, error) {
 	var changed []string
 	if m.SenderIsMe {
-		items, err := st.ListItems(ctx, "", store.StateNew, 500)
+		items, err := st.OpenItemsForChatKinds(ctx, m.ChatID, []string{"pending", "mention"})
 		if err != nil {
 			return nil, err
 		}
 		for _, it := range items {
-			if it.ChatID != m.ChatID {
-				continue
-			}
 			switch {
 			case it.Kind == "pending" && !m.IsGroup:
 				if ok, _ := st.SetItemState(ctx, it.ID, store.StateDone, "auto:replied", m.SendTime); ok {
@@ -157,7 +165,13 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 		return changed, nil
 	}
 
-	if e.isAlert(m) {
+	alertByText := e.alertRe != nil && e.alertRe.MatchString(m.Text)
+	resolveMatch := e.resolveRe != nil && e.resolveRe.MatchString(m.Text)
+	// 纯成功通知：即使发送者是告警机器人，也不得创建/计数告警；只尝试按
+	// correlation key 化解既有告警，然后结束。
+	resolveOnly := resolveMatch && !alertByText
+
+	if e.isAlert(m) && !resolveOnly {
 		id, corr := e.alertID(m)
 		cur, err := st.GetItem(ctx, id)
 		if err != nil {
@@ -170,9 +184,17 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 			State: store.StateNew, MsgKeys: []string{m.Key},
 		}
 		if cur != nil {
+			// 归并时保留首条消息的标题；Snippet/LastSeen 保持最新。
+			it.Title = cur.Title
 			it.Count = cur.Count + 1
 			it.FirstSeen = cur.FirstSeen
-			it.MsgKeys = append(cur.MsgKeys, m.Key)
+			keys := make([]string, 0, len(cur.MsgKeys)+1)
+			keys = append(keys, cur.MsgKeys...)
+			keys = append(keys, m.Key)
+			if len(keys) > maxAlertMsgKeys {
+				keys = keys[len(keys)-maxAlertMsgKeys:]
+			}
+			it.MsgKeys = keys
 			it.State, it.StateReason = cur.State, cur.StateReason
 			if cur.State == store.StateResolved || cur.State == store.StateDismissed {
 				it.State, it.StateReason = store.StateNew, "auto:reopened"
@@ -184,13 +206,16 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 		changed = append(changed, id)
 	}
 
-	if e.resolveRe != nil && e.resolveRe.MatchString(m.Text) {
+	if resolveMatch {
 		if corr := e.correlationKey(m.Text); corr != "" {
 			id := "alert:" + corr
 			if ok, err := st.SetItemState(ctx, id, store.StateResolved, "auto:resolved", m.SendTime); err == nil && ok {
 				changed = append(changed, id)
 			}
 		}
+	}
+	if resolveOnly {
+		return changed, nil
 	}
 
 	if m.IsGroup && e.mentionRe.MatchString(m.Text) {
@@ -209,9 +234,10 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 	return changed, nil
 }
 
-// RefreshPending 根据私聊最后一条消息生成/保持待回复条目。now 用于时效判定。
+// RefreshPending 根据私聊最后一条消息生成待回复条目。now 用于时效判定。
 func (e *Engine) RefreshPending(ctx context.Context, st ItemStore, chatID, chatName string, last store.Message, now time.Time) ([]string, error) {
-	if last.IsGroup || last.SenderIsMe || e.isClosedText(last.Text) {
+	if last.IsGroup || last.SenderIsMe ||
+		(last.Type != "" && last.Type != "text") || e.isClosedText(last.Text) {
 		return nil, nil
 	}
 	if now.Sub(last.SendTime) > e.maxAge {
@@ -222,7 +248,9 @@ func (e *Engine) RefreshPending(ctx context.Context, st ItemStore, chatID, chatN
 	if err != nil {
 		return nil, err
 	}
-	if cur != nil && (cur.State == store.StateDismissed || cur.State == store.StateDone) {
+	// 条目按消息 key 去重：已存在（无论 new/done/dismissed/resolved/expired）
+	// 一律不动，既不清空状态也不复活终态。
+	if cur != nil {
 		return nil, nil
 	}
 	it := store.Item{
@@ -238,17 +266,28 @@ func (e *Engine) RefreshPending(ctx context.Context, st ItemStore, chatID, chatN
 }
 
 // ExpirePending 把超过 max_age 仍未处理的待回复条目置为 expired。
+// 存储层按 last_seen < cutoff 过滤后再限制批量，引擎分批排空，积压不会饿死。
 func (e *Engine) ExpirePending(ctx context.Context, st ItemStore, now time.Time) ([]string, error) {
-	items, err := st.ListItems(ctx, "pending", store.StateNew, 500)
-	if err != nil {
-		return nil, err
-	}
+	cutoff := now.Add(-e.maxAge)
+	const batch = 500
 	var changed []string
-	for _, it := range items {
-		if now.Sub(it.LastSeen) > e.maxAge {
+	for {
+		items, err := st.ListPendingBefore(ctx, cutoff, batch)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			break
+		}
+		expired := 0
+		for _, it := range items {
 			if ok, _ := st.SetItemState(ctx, it.ID, store.StateExpired, "auto:expired", now); ok {
+				expired++
 				changed = append(changed, it.ID)
 			}
+		}
+		if len(items) < batch || expired == 0 {
+			break
 		}
 	}
 	return changed, nil
@@ -265,7 +304,7 @@ func (e *Engine) alertID(m store.Message) (string, string) {
 	if corr := e.correlationKey(m.Text); corr != "" {
 		return "alert:" + corr, corr
 	}
-	return "alert:" + m.ChatID + ":" + m.Key, ""
+	return "alert:msg:" + m.Key, ""
 }
 
 func (e *Engine) correlationKey(text string) string {
@@ -285,16 +324,14 @@ func (e *Engine) isClosedText(text string) bool {
 	if e.linkRe.MatchString(t) {
 		return true
 	}
-	for _, re := range e.closeRes {
-		if re != nil && re.MatchString(t) {
-			return true
-		}
-	}
-	return false
+	return e.closeRe != nil && e.closeRe.MatchString(t)
 }
 
 func headline(text string) string {
 	t := strings.TrimSpace(strings.SplitN(text, "\n", 2)[0])
+	if t == "" {
+		return snippet(text)
+	}
 	return snippetOf(t, 120)
 }
 
