@@ -30,7 +30,7 @@
 
 接口行为（lansenger-sdk-go v0.18.0 探针 + CLI 实测）：
 
-- `chats/fetch` 的 `startTime/endTime` 是**微秒**时间戳、服务端过滤，按“会话活跃时间”返回（24h 窗口 13 私聊/10 群；7d 30/28；全量 265/219）。它是“有新消息”的**超集**（30d 窗口多返回 3 个），对增量同步安全。
+- `chats/fetch` 的 `startTime/endTime` 是**微秒**时间戳、服务端过滤，按“会话活跃时间”返回（24h 窗口 13 私聊/10 群；7d 30/28；全量 265/219）。它是“有新消息”的**超集**（30d 窗口多返回 3 个），对增量同步安全。**空窗口怪癖**（2026-12-06 实测）：`[startTime,endTime)` 内没有任何活跃会话时返回 `success=false, errCode=63001`，error 含 `failed to fetch all chats`（形如 `未知错误||failed to fetch all chats||magic=<n> (errCode: 63001)`）；按“空窗口”处理且**不前移游标**。`messages/fetch` 无此怪癖：空/近期窗口返回 success + 0 条。
 - `messages/fetch` 的 `startTime/endTime` 同样是服务端过滤；`senderId` 可按 staffId 过滤发送人（实测可用）；每页最多 100，按时间降序；`hasMore + lastVersion`（`base_version`）翻页。
 - 单请求延迟约 100ms；此前“全量 2 分 14 秒”是 Python CLI 每次进程启动的开销，与本设计无关。
 - 消息**没有消息 ID**；发送人只有**显示名**；`msgAggType≠0` 的条目 `messageInfos` 含多条消息，SDK 的 `ChatMessageInfo` 只取第一条（`chats.go:96`），**必须自行解析 `RawResponse`**。
@@ -159,6 +159,7 @@ type Source interface {
 - 驱动：`concurrency/loop`（周期原语，忙时丢 tick、单轮 panic 收编），间隔默认 120s（配置 30s～10min）。
 - 全局游标 `cursor`（上次 tick 开始时间，存 SQLite meta 表），窗口 `[cursor-overlap, now]`，overlap 默认 90s；按 `Message.Key` 去重。
 - 每 tick：`ListChats(since=cursor-overlap)` → `concurrency/syncx.FanInLimit` 受限并发（worker=4）对每个活跃会话 `MessagesSince` → 新消息入库 → 交 rules → `cursor=tick 开始时间`。实测一轮 ≈ 1 次列表（62ms）+ N×135ms，N 通常 0～3。
+- **空窗口（errcode 63001）**：`chats/fetch` 在窗口内无活跃会话时返回 `errCode=63001`（error 含 `failed to fetch all chats`），按“无活跃会话”处理：本轮不报错，重试补拉、过期清扫、规则重放照常执行，但**不前移游标**。宁可让窗口变大（受 bootstrap_days 上限约束）也不冒误判跳过消息的风险。
 - 手动刷新与定时 tick 用进程内互斥（`sync.Mutex` + `TryLock`）合并，避免并发双扫（单 daemon 进程，无需分布式单飞）。
 - **Bootstrap（首次启动 / `--rebuild`）**：`ListChats(since=now-bootstrap_days)`（默认 7 天）→ FanInLimit 逐会话拉近 7 天消息建基线（124 会话 ÷ 并发 4 ≈ 10s 量级）。360 个空会话永不拉取。
 - **停机恢复**：游标落后多久补多久（时间窗语义天然精确）；停机 > bootstrap_days 则退化为一次 Bootstrap。`timertask/local` 的 CatchUp 语义用于 cron 类任务的补跑。

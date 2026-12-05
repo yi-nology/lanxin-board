@@ -5,6 +5,7 @@ package syncer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -155,7 +156,8 @@ func (s *Syncer) recordRetry(chatID string, since, floor time.Time) {
 // 处理消息。
 //
 // overrideSince 非零时代替存储游标（手动刷新/重建）；仍受 bootstrap_days
-// 上限约束。单个会话拉取失败只计入 Errors 并在内存 retry 集合中记下其窗口，
+// 上限约束。chats/fetch 的空窗口（errCode 63001）按无活跃会话处理，本轮
+// 不前移游标。单个会话拉取失败只计入 Errors 并在内存 retry 集合中记下其窗口，
 // 下轮用更早窗口补拉；单条消息的规则处理失败同样只计入 Errors 并进入内存
 // 重放集合，不中断本轮；全部会话失败时返回 502 BizError。中途出错返回已
 // 计算出的部分 TickResult。
@@ -178,8 +180,17 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 	s.lastWindowStart = windowStart
 
 	chats, err := s.src.ListChats(ctx, windowStart)
+	// 空窗口（chats/fetch 返回 errCode 63001，见 lanxinsource.ErrEmptyChatWindow）
+	// 不是故障：按「没有活跃会话」继续本轮——重试补拉、过期清扫、规则重放
+	// 照常执行。但本轮绝不前移游标：万一 63001 将来另有含义，不前移只会让
+	// 窗口变大（受 bootstrap_days 上限约束），不会跳过消息。
+	emptyWindow := false
 	if err != nil {
-		return TickResult{}, err
+		if !errors.Is(err, lanxinsource.ErrEmptyChatWindow) {
+			return TickResult{}, err
+		}
+		chats = nil
+		emptyWindow = true
 	}
 	// 活跃会话的元信息先入缓存：失败会话下轮可能已不在活跃窗口，补拉时
 	// 仍需 Name/IsGroup（群聊/私聊路由）。
@@ -292,9 +303,11 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 	}
 	changed = append(changed, expired...)
 
-	if err := s.st.MetaSet(ctx, MetaCursor, now.Format(time.RFC3339Nano)); err != nil {
-		res.ItemChanges = len(changed)
-		return res, err
+	if !emptyWindow {
+		if err := s.st.MetaSet(ctx, MetaCursor, now.Format(time.RFC3339Nano)); err != nil {
+			res.ItemChanges = len(changed)
+			return res, err
+		}
 	}
 
 	res.ItemChanges = len(changed)

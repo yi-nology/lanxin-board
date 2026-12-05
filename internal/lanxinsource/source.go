@@ -24,6 +24,23 @@ const maxTextRunes = 4000
 
 var secretRe = regexp.MustCompile(`(?i)(app_token|user_token|refresh_token|secret|code)=[^&\s"]+`)
 
+// ErrEmptyChatWindow 表示 chats/fetch 的请求窗口内没有任何活跃会话。
+//
+// 实测（2026-12-06，真实 CEC 网关）：[startTime,endTime) 内无活跃会话时，
+// chats/fetch 返回 success=false、errCode=63001，
+// error="未知错误||failed to fetch all chats||magic=<n> (errCode: 63001)"；
+// 窗口内只要有一条活跃会话就 success。这是「空结果」而不是故障，调用方应
+// 按空会话列表处理。messages/fetch 无此怪癖（空窗口返回 success + 0 条）。
+var ErrEmptyChatWindow = errors.New("chats/fetch 空窗口（errCode 63001）")
+
+// isEmptyChatWindow 判断响应是否为上述「窗口内无活跃会话」的专有形状。
+// 只认 errCode=63001 且 error 含 "failed to fetch all chats" 的组合，
+// 其他任何失败（包括信息不同的 63001）都必须继续按 502 上抛。
+func isEmptyChatWindow(res *lansenger.ChatListResult) bool {
+	return res != nil && !res.Success && res.ErrCode == 63001 &&
+		strings.Contains(res.Error, "failed to fetch all chats")
+}
+
 type Chat struct {
 	ID      string
 	Name    string
@@ -161,6 +178,9 @@ func (s *sdkSource) ListChats(ctx context.Context, since time.Time) ([]Chat, err
 		return nil, wrap("chats/fetch", err)
 	}
 	if !res.Success {
+		if isEmptyChatWindow(res) {
+			return nil, ErrEmptyChatWindow
+		}
 		return nil, wrapResult("chats/fetch", res.Error, res.ErrCode)
 	}
 	chats := make([]Chat, 0, len(res.StaffInfos)+len(res.GroupInfos))

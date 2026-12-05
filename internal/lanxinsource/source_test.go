@@ -2,6 +2,7 @@ package lanxinsource
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -302,4 +303,103 @@ func TestAuthStatusNeedsAuthRules(t *testing.T) {
 	if !missingToken.NeedsAuth {
 		t.Fatalf("empty refresh_token must need auth: %+v", missingToken)
 	}
+}
+
+// TestIsEmptyChatWindow 固定「空窗口」识别形状：只认 errCode=63001 且
+// error 含 "failed to fetch all chats" 的失败响应。
+func TestIsEmptyChatWindow(t *testing.T) {
+	cases := []struct {
+		name string
+		res  *lansenger.ChatListResult
+		want bool
+	}{
+		{
+			name: "实测空窗口形状",
+			res: &lansenger.ChatListResult{
+				Success: false,
+				ErrCode: 63001,
+				Error:   "未知错误||failed to fetch all chats||magic=42 (errCode: 63001)",
+			},
+			want: true,
+		},
+		{
+			name: "同信息不同错误码",
+			res: &lansenger.ChatListResult{
+				Success: false,
+				ErrCode: 63000,
+				Error:   "未知错误||failed to fetch all chats||magic=42 (errCode: 63000)",
+			},
+			want: false,
+		},
+		{
+			name: "同错误码不同信息",
+			res: &lansenger.ChatListResult{
+				Success: false,
+				ErrCode: 63001,
+				Error:   "权限不足 (errCode: 63001)",
+			},
+			want: false,
+		},
+		{
+			name: "成功但空列表不是错误",
+			res:  &lansenger.ChatListResult{Success: true},
+			want: false,
+		},
+		{
+			name: "nil 响应",
+			res:  nil,
+			want: false,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := isEmptyChatWindow(c.res); got != c.want {
+				t.Fatalf("isEmptyChatWindow(%+v) = %v, want %v", c.res, got, c.want)
+			}
+		})
+	}
+}
+
+// chatFetchGateway 返回固定的 chats/fetch 响应（含 app token 端点）。
+func chatFetchGateway(t *testing.T, chatBody string) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/apptoken/create", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"errCode":0,"data":{"appToken":"app-token","expiresIn":7200}}`)
+	})
+	mux.HandleFunc("/v1/chats/fetch", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, chatBody)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestListChatsEmptyWindowQuirkReturnsSentinel 覆盖真实网关的空窗口响应：
+// ListChats 返回 ErrEmptyChatWindow，而不是 502 BizError。
+func TestListChatsEmptyWindowQuirkReturnsSentinel(t *testing.T) {
+	srv := chatFetchGateway(t, `{"errCode":63001,"errMsg":"未知错误||failed to fetch all chats||magic=42 (errCode: 63001)"}`)
+	src := newTestSource(t, srv.URL)
+	chats, err := src.ListChats(context.Background(), time.Time{})
+	if len(chats) != 0 {
+		t.Fatalf("空窗口不得返回会话: %+v", chats)
+	}
+	if !errors.Is(err, ErrEmptyChatWindow) {
+		t.Fatalf("err = %v, want ErrEmptyChatWindow", err)
+	}
+	if _, ok := bizerr.AsBizError(err); ok {
+		t.Fatalf("空窗口不得映射为 BizError: %v", err)
+	}
+}
+
+// TestListChatsOther63001Is502 覆盖「信息不同的 63001」：仍按 502 上抛，
+// 不得被误判为空窗口。
+func TestListChatsOther63001Is502(t *testing.T) {
+	srv := chatFetchGateway(t, `{"errCode":63001,"errMsg":"权限不足 (errCode: 63001)"}`)
+	src := newTestSource(t, srv.URL)
+	_, err := src.ListChats(context.Background(), time.Time{})
+	if errors.Is(err, ErrEmptyChatWindow) {
+		t.Fatalf("非空窗口形状不得返回 sentinel: %v", err)
+	}
+	assertBizError(t, err, 50201, 502)
 }

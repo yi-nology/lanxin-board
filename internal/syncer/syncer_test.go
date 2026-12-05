@@ -32,6 +32,7 @@ type fakeSrc struct {
 	msgs           map[string][]lanxinsource.Message
 	fail           map[string]bool
 	listErr        error
+	listErrs       []error // 依次返回的一次性 ListChats 错误（先于 listErr）
 	listSince      []time.Time
 	msgSince       []time.Time
 	msgSinceByChat map[string][]time.Time
@@ -44,6 +45,12 @@ func (f *fakeSrc) AuthStatus() lanxinsource.AuthStatus { return lanxinsource.Aut
 func (f *fakeSrc) ListChats(_ context.Context, since time.Time) ([]lanxinsource.Chat, error) {
 	f.mu.Lock()
 	f.listSince = append(f.listSince, since)
+	if len(f.listErrs) > 0 {
+		err := f.listErrs[0]
+		f.listErrs = f.listErrs[1:]
+		f.mu.Unlock()
+		return nil, err
+	}
 	f.mu.Unlock()
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -587,5 +594,126 @@ func TestRetrySinceClampedToBootstrapFloor(t *testing.T) {
 	plan := s.buildPlan(nil, now.Add(-90*time.Second), floor)
 	if len(plan) != 1 || !plan[0].since.Equal(floor) {
 		t.Fatalf("plan=%+v, want g2 since=%v", plan, floor)
+	}
+}
+
+// TestTickEmptyChatWindowDoesNotAdvanceCursor 覆盖真实网关的空窗口怪癖：
+// chats/fetch 在窗口内无活跃会话时返回 errCode 63001（见
+// lanxinsource.ErrEmptyChatWindow）。Tick 必须按空结果继续本轮：不报错、
+// 不前移游标，上轮失败会话的补拉与过期清扫照常执行；下次有活跃会话时
+// 恢复正常拉取并推进游标。
+func TestTickEmptyChatWindowDoesNotAdvanceCursor(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	src := &fakeSrc{
+		chats: []lanxinsource.Chat{
+			{ID: "g1", Name: "告警群", IsGroup: true},
+			{ID: "g2", Name: "闲聊群", IsGroup: true},
+		},
+		msgs: map[string][]lanxinsource.Message{"g1": {{
+			Key: "k1", ChatID: "g1", ChatName: "告警群", IsGroup: true,
+			Sender: "流水线通知", SendTime: now.Add(-time.Minute), Type: "text",
+			Text: "❌ 失败 pipelines/999",
+		}}},
+	}
+	s, st := newSyncer(t, src)
+
+	// 第 1 轮：会话拉取失败 → 登记重试集合，游标前移。
+	src.fail = map[string]bool{"g1": true}
+	if _, err := s.Tick(ctx, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.retry["g1"]; !ok {
+		t.Fatal("failed chat not recorded for retry")
+	}
+	cursor1, err := st.MetaGet(ctx, MetaCursor)
+	if err != nil || cursor1 == "" {
+		t.Fatalf("cursor after first tick = %q, %v", cursor1, err)
+	}
+
+	// 过期条目：空窗口轮也必须照常清扫。
+	old := now.Add(-80 * time.Hour) // 超过默认 max_age 72h
+	it := store.Item{
+		ID: "pending:old1", Kind: "pending", ChatID: "p1", ChatName: "同事",
+		Title: "同事", Snippet: "hi", Severity: "normal", Count: 1,
+		FirstSeen: old, LastSeen: old, State: store.StateNew, MsgKeys: []string{"old1"},
+	}
+	if err := st.UpsertItem(ctx, it); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第 2 轮：空窗口。按空结果处理，不报错、不前移游标。
+	src.fail = nil
+	src.listErrs = []error{lanxinsource.ErrEmptyChatWindow}
+	res, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatalf("空窗口必须返回 nil 错误: %v", err)
+	}
+	if res.ChatsActive != 0 {
+		t.Fatalf("空窗口不得报告活跃会话: %+v", res)
+	}
+	cursor2, _ := st.MetaGet(ctx, MetaCursor)
+	if cursor2 != cursor1 {
+		t.Fatalf("空窗口前移了游标: %q -> %q", cursor1, cursor2)
+	}
+	// 过期清扫照常执行。
+	got, err := st.GetItem(ctx, "pending:old1")
+	if err != nil || got == nil {
+		t.Fatalf("item missing: %v", err)
+	}
+	if got.State != store.StateExpired {
+		t.Fatalf("state=%q, want expired", got.State)
+	}
+	// 上轮失败会话的重试补拍照常执行：消息入库、重试清除。
+	if len(s.retry) != 0 {
+		t.Fatalf("retry not applied during empty window: %v", s.retry)
+	}
+	var k1 int64
+	st.DB().Table("messages").Where("key = ?", "k1").Count(&k1)
+	if k1 != 1 {
+		t.Fatalf("retried message rows=%d, want 1", k1)
+	}
+
+	// 第 3 轮：窗口内恢复活跃会话 → 正常拉取并前移游标。
+	res3, err := s.Tick(ctx, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res3.ChatsActive != 2 {
+		t.Fatalf("third tick=%+v", res3)
+	}
+	cursor3, err := st.MetaGet(ctx, MetaCursor)
+	if err != nil || cursor3 == "" {
+		t.Fatalf("cursor after recovery = %q, %v", cursor3, err)
+	}
+	t1, err1 := time.Parse(time.RFC3339Nano, cursor1)
+	t3, err3 := time.Parse(time.RFC3339Nano, cursor3)
+	if err1 != nil || err3 != nil {
+		t.Fatalf("cursor parse: %v / %v", err1, err3)
+	}
+	if !t3.After(t1) {
+		t.Fatalf("cursor not advanced after recovery: %v -> %v", t1, t3)
+	}
+}
+
+// TestTickOtherListChatsErrorIs502 覆盖「信息不同的 63001」：不是空窗口，
+// syncer 必须立即上抛 502 且不前移游标。
+func TestTickOtherListChatsErrorIs502(t *testing.T) {
+	apiErr := bizerr.NewBizErrorWithStatus(50201, 502, "蓝信接口失败: chats/fetch (errCode=63001) 权限不足")
+	src := &fakeSrc{msgs: map[string][]lanxinsource.Message{}, listErrs: []error{apiErr}}
+	s, st := newSyncer(t, src)
+	res, err := s.Tick(context.Background(), time.Time{})
+	if err == nil {
+		t.Fatal("want error for non-empty-window 63001")
+	}
+	be, ok := bizerr.AsBizError(err)
+	if !ok || be.BizCode != 50201 || be.HTTPCode != 502 {
+		t.Fatalf("error = %v, want 50201/502 BizError", err)
+	}
+	if res.ChatsActive != 0 {
+		t.Fatalf("tick=%+v", res)
+	}
+	if v, _ := st.MetaGet(context.Background(), MetaCursor); v != "" {
+		t.Fatalf("cursor moved on ListChats failure: %q", v)
 	}
 }
