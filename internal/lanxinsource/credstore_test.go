@@ -24,6 +24,13 @@ const backupWithTokens = `{"profiles":{"default":{"app_id":"app-x","app_secret":
 	`"user_token_expiry":1700000000,"refresh_token_expiry":1800000000}},` +
 	`"active_profile":"default"}`
 
+// backupWithFlatTokens 是只带 flat token（无 user_tokens）的旧式合成备份。
+const backupWithFlatTokens = `{"profiles":{"default":{"app_id":"app-x","app_secret":"secret-y",` +
+	`"api_gateway_url":"https://gw.example/v1",` +
+	`"user_token":"ut-flat-old","refresh_token":"rt-flat-old","staff_id":"s-old",` +
+	`"user_token_expiry":1600000000,"refresh_token_expiry":1700000000}},` +
+	`"active_profile":"default"}`
+
 func writeSynthetic(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
@@ -168,9 +175,10 @@ func TestEnsureCredentialBackupWholeFileOnUnparseableState(t *testing.T) {
 	assertMode0600(t, statePath)
 }
 
-// TestEnsureCredentialBackupRestoresUserTokens：state 已有 app 凭证但 token
-// 缺失，备份带 token → 合并补齐 user_token/refresh_token/staff_id/
-// user_tokens/到期时间；app 凭证保持当前值不被备份覆盖。
+// TestEnsureCredentialBackupRestoresUserTokens：state 已有 app 凭证但完全
+// 没有 token，备份同时带 nested user_tokens 与 flat token → 按整套恢复，
+// 只恢复 nested；flat 字段保持缺失/为空（避免 SDK 优先 stale flat）；
+// app 凭证保持当前值不被备份覆盖。
 func TestEnsureCredentialBackupRestoresUserTokens(t *testing.T) {
 	dir := t.TempDir()
 	statePath := writeSynthetic(t, dir, "sdk_state.json",
@@ -193,15 +201,18 @@ func TestEnsureCredentialBackupRestoresUserTokens(t *testing.T) {
 	if !ok {
 		t.Fatal("merged state lost default profile")
 	}
-	if p["user_token"] != "ut-backup" || p["refresh_token"] != "rt-backup" || p["staff_id"] != "s-9" {
-		t.Fatalf("tokens not restored: user_token=%v refresh_token=%v staff_id=%v",
-			p["user_token"], p["refresh_token"], p["staff_id"])
-	}
-	if tokens, ok := p["user_tokens"].(map[string]any); !ok || len(tokens) == 0 {
+	tokens, ok := p["user_tokens"].(map[string]any)
+	if !ok || len(tokens) == 0 {
 		t.Fatalf("user_tokens not restored: %v", p["user_tokens"])
 	}
-	if p["user_token_expiry"] != float64(1700000000) || p["refresh_token_expiry"] != float64(1800000000) {
-		t.Fatalf("expiries not restored: %v/%v", p["user_token_expiry"], p["refresh_token_expiry"])
+	nested, _ := tokens["s-9"].(map[string]any)
+	if nested["user_token"] != "ut-backup" || nested["refresh_token"] != "rt-backup" {
+		t.Fatalf("nested tokens wrong: %v", tokens)
+	}
+	for _, k := range flatTokenFields {
+		if v, ok := p[k]; ok && !isMissingValue(v) {
+			t.Fatalf("flat token field %s must stay absent/empty after nested restore: %v", k, v)
+		}
 	}
 	// 当前已有 app 凭证不得被备份覆盖。
 	if p["app_id"] != "app-cur" || p["app_secret"] != "secret-cur" {
@@ -210,8 +221,9 @@ func TestEnsureCredentialBackupRestoresUserTokens(t *testing.T) {
 	assertMode0600(t, statePath)
 }
 
-// TestEnsureCredentialBackupKeepsCurrentTokens：当前 refresh_token 非空时不得
-// 被备份覆盖；其余缺失字段仍从备份补齐。
+// TestEnsureCredentialBackupKeepsCurrentTokens：当前只有 refresh_token（任一
+// token 素材）时，不得从备份补任何 token 字段——否则会拼出 flat 旧值 +
+// nested 新值的混合集合。app 凭证齐全时快速路径直接跳过合并。
 func TestEnsureCredentialBackupKeepsCurrentTokens(t *testing.T) {
 	dir := t.TempDir()
 	statePath := writeSynthetic(t, dir, "sdk_state.json",
@@ -223,20 +235,130 @@ func TestEnsureCredentialBackupKeepsCurrentTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if restored {
+		t.Fatal("profile with any token material must not receive backup tokens")
+	}
+	root, ok := readJSONObject(statePath)
+	if !ok {
+		t.Fatal("state is not valid JSON")
+	}
+	p, _ := profileObject(root, "default")
+	if p["refresh_token"] != "rt-current" {
+		t.Fatalf("current refresh_token overwritten: %v", p["refresh_token"])
+	}
+	for _, k := range []string{"user_token", "staff_id", "user_tokens"} {
+		if v, ok := p[k]; ok && !isMissingValue(v) {
+			t.Fatalf("token field %s must not be added from backup: %v", k, v)
+		}
+	}
+}
+
+// TestEnsureCredentialBackupUnitMergeKeepsNestedOverFlatBackup：当前 nested
+// token 齐全、备份是旧 flat 集合（app_secret 缺失触发合并）→ nested 保持不变，
+// flat 字段不补（避免 SDK 优先 stale flat）；app 凭证按原有规则成对恢复。
+func TestEnsureCredentialBackupUnitMergeKeepsNestedOverFlatBackup(t *testing.T) {
+	dir := t.TempDir()
+	statePath := writeSynthetic(t, dir, "sdk_state.json",
+		`{"profiles":{"default":{"app_id":"app-cur","app_secret":"",`+
+			`"user_tokens":{"s-fresh":{"user_token":"ut-fresh","refresh_token":"rt-fresh"}}}},`+
+			`"active_profile":"default"}`)
+	backupPath := writeSynthetic(t, dir, "credential-backup.json", backupWithFlatTokens)
+
+	restored, err := EnsureCredentialBackup(statePath, backupPath, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !restored {
-		t.Fatal("expected restored=true for missing user_token")
+		t.Fatal("expected restored=true for missing app secret")
 	}
 	root, ok := readJSONObject(statePath)
 	if !ok {
 		t.Fatal("merged state is not valid JSON")
 	}
 	p, _ := profileObject(root, "default")
-	if p["refresh_token"] != "rt-current" {
-		t.Fatalf("current refresh_token overwritten: %v", p["refresh_token"])
+	tokens, ok := p["user_tokens"].(map[string]any)
+	if !ok || len(tokens) != 1 {
+		t.Fatalf("current user_tokens changed: %v", p["user_tokens"])
 	}
-	if p["user_token"] != "ut-backup" || p["staff_id"] != "s-9" {
-		t.Fatalf("missing fields not restored: user_token=%v staff_id=%v",
-			p["user_token"], p["staff_id"])
+	nested, _ := tokens["s-fresh"].(map[string]any)
+	if nested["user_token"] != "ut-fresh" || nested["refresh_token"] != "rt-fresh" {
+		t.Fatalf("current nested tokens changed: %v", tokens)
+	}
+	for _, k := range flatTokenFields {
+		if v, ok := p[k]; ok && !isMissingValue(v) {
+			t.Fatalf("stale flat %s must not shadow nested tokens: %v", k, v)
+		}
+	}
+	if p["app_id"] != "app-x" || p["app_secret"] != "secret-y" {
+		t.Fatalf("app credentials not restored as before: %v/%v", p["app_id"], p["app_secret"])
+	}
+}
+
+// TestEnsureCredentialBackupUnitMergeRestoresFlatOnlyFallback：当前没有 token、
+// 备份只有 flat token → 恢复整套 flat 字段，不凭空造 nested。
+func TestEnsureCredentialBackupUnitMergeRestoresFlatOnlyFallback(t *testing.T) {
+	dir := t.TempDir()
+	statePath := writeSynthetic(t, dir, "sdk_state.json",
+		`{"profiles":{"default":{"app_id":"app-cur","app_secret":"secret-cur"}},`+
+			`"active_profile":"default"}`)
+	backupPath := writeSynthetic(t, dir, "credential-backup.json", backupWithFlatTokens)
+
+	restored, err := EnsureCredentialBackup(statePath, backupPath, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored {
+		t.Fatal("expected restored=true for missing tokens")
+	}
+	root, ok := readJSONObject(statePath)
+	if !ok {
+		t.Fatal("merged state is not valid JSON")
+	}
+	p, _ := profileObject(root, "default")
+	if p["user_token"] != "ut-flat-old" || p["refresh_token"] != "rt-flat-old" || p["staff_id"] != "s-old" {
+		t.Fatalf("flat token set not restored: user_token=%v refresh_token=%v staff_id=%v",
+			p["user_token"], p["refresh_token"], p["staff_id"])
+	}
+	if p["user_token_expiry"] != float64(1600000000) || p["refresh_token_expiry"] != float64(1700000000) {
+		t.Fatalf("flat expiries not restored: %v/%v", p["user_token_expiry"], p["refresh_token_expiry"])
+	}
+	if _, ok := p["user_tokens"]; ok {
+		t.Fatalf("nested user_tokens must not be invented: %v", p["user_tokens"])
+	}
+}
+
+// TestEnsureCredentialBackupUnitMergeKeepsFlatOverNestedBackup：当前 flat 对
+// 齐全、备份是旧 nested 集合（app_secret 缺失触发合并）→ flat 保持不变，
+// 不新增 nested；app 凭证按原有规则成对恢复。
+func TestEnsureCredentialBackupUnitMergeKeepsFlatOverNestedBackup(t *testing.T) {
+	dir := t.TempDir()
+	statePath := writeSynthetic(t, dir, "sdk_state.json",
+		`{"profiles":{"default":{"app_id":"app-cur","app_secret":"",`+
+			`"user_token":"ut-flat-fresh","refresh_token":"rt-flat-fresh","staff_id":"s-fresh"}},`+
+			`"active_profile":"default"}`)
+	backupPath := writeSynthetic(t, dir, "credential-backup.json", backupWithTokens)
+
+	restored, err := EnsureCredentialBackup(statePath, backupPath, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored {
+		t.Fatal("expected restored=true for missing app secret")
+	}
+	root, ok := readJSONObject(statePath)
+	if !ok {
+		t.Fatal("merged state is not valid JSON")
+	}
+	p, _ := profileObject(root, "default")
+	if p["user_token"] != "ut-flat-fresh" || p["refresh_token"] != "rt-flat-fresh" || p["staff_id"] != "s-fresh" {
+		t.Fatalf("current flat tokens changed: user_token=%v refresh_token=%v staff_id=%v",
+			p["user_token"], p["refresh_token"], p["staff_id"])
+	}
+	if _, ok := p["user_tokens"]; ok {
+		t.Fatalf("stale nested user_tokens must not be added: %v", p["user_tokens"])
+	}
+	if p["app_id"] != "app-x" || p["app_secret"] != "secret-y" {
+		t.Fatalf("app credentials not restored as before: %v/%v", p["app_id"], p["app_secret"])
 	}
 }
 

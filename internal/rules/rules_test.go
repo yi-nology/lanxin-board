@@ -918,3 +918,46 @@ func TestAlertDoneReopensOnNewMessage(t *testing.T) {
 		t.Fatalf("count=%d, want 2", it.Count)
 	}
 }
+
+// TestAlertDoneIgnoresOlderReopenMessage：已处理（done）的告警收到经重试/
+// 补拉窗口晚到的更旧同流水线消息时保持 done，不得被打回 new；只有不早于
+// 已见最新消息（LastSeen）的新告警才重开。
+func TestAlertDoneIgnoresOlderReopenMessage(t *testing.T) {
+	e := testEngine(t)
+	st := newFake()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 5, 14, 0, 0, 0, time.Local)
+	const id = "alert:pipeline:557"
+
+	if _, err := e.HandleMessage(ctx, st, alertMsg("b1", "流水线通知", "❌ 失败 pipelines/557", base)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.SetItemState(ctx, id, store.StateDone, "user:done", base); err != nil || !ok {
+		t.Fatalf("mark done ok=%v err=%v", ok, err)
+	}
+	// 更旧的消息晚到：保持 done，但仍计数（不丢消息）。
+	if _, err := e.HandleMessage(ctx, st, alertMsg("b0", "流水线通知", "❌ 旧失败 pipelines/557", base.Add(-time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	it := st.items[id]
+	if it.State != store.StateDone || it.StateReason != "user:done" {
+		t.Fatalf("older message reopened alert: state=%q reason=%q, want done/user:done", it.State, it.StateReason)
+	}
+	if it.Count != 2 {
+		t.Fatalf("count=%d, want 2 (older message still merged)", it.Count)
+	}
+	if !it.LastSeen.Equal(base) {
+		t.Fatalf("last_seen=%v, want %v", it.LastSeen, base)
+	}
+	// 新消息 → 重开为 new/auto:reopened。
+	if _, err := e.HandleMessage(ctx, st, alertMsg("b2", "流水线通知", "❌ 又失败 pipelines/557", base.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	it = st.items[id]
+	if it.State != store.StateNew || it.StateReason != "auto:reopened" {
+		t.Fatalf("newer message did not reopen: state=%q reason=%q", it.State, it.StateReason)
+	}
+	if it.Count != 3 {
+		t.Fatalf("count=%d, want 3", it.Count)
+	}
+}

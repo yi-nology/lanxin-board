@@ -4359,7 +4359,11 @@ git commit -m "docs: P1 README + 实网关验收记录"
 
 - **同步重试/退避/熔断缺失**：一 tick 内会话拉取失败只记录并下一轮补拉，没有指数退避或熔断；连续 3 个 tick 失败将 `health=error` 的阈值逻辑（spec §7.1/§9）未实现。
 - **重试/待处理规则仅存内存**：`syncer.retry` 与 `pendingRules` 不落库；游标回退保证「失败缺口」在重启后仍会重拉，但「消息已入库、规则尚未生效」的状态在崩溃时丢失（重启后不会自动重放）。
-- **单会话分页上限只告警**：`MessagesSince` 每会话每轮最多 5 页（500 条），达到上限时仅 WARN；超出部分依赖下一轮游标窗口补回，不扩页、不报错。
+- **凭证 token 集混合（已在 final review follow-up 修复）**：`credstore.mergeFromBackup` 改为按「整套 token」恢复：当前 profile 已有任一 token 素材（非空 `user_tokens`、`user_token` 或 `refresh_token`）时不再从备份补任何 token 字段；完全没有 token 时才整套恢复（优先 nested `user_tokens`，否则 flat 字段）。避免 SDK `LoadUserToken("")` 优先 stale flat 值而遮蔽 fresh nested 值。
+- **持续失败会话的游标回退与窗口增长**：单会话持续失败时内存 `retry` 保留首次失败窗口起点；每 tick 游标回退到最早重试起点（再受 `bootstrap_days` 下限夹取），下一 tick 的 `MessagesSince` 重新拉取 `now-since` 整窗，窗口随失败时长增长直到 bootstrap 下限。P1.1 应持久化 retry 状态或为重试窗口设年龄上限。
+- **既有验收数据不做回溯修复**：本次 follow-up 只影响新写入/新合并的数据；修复前已生成的状态（如已处理告警被晚到旧消息误重开、已混写的凭证集合）不会被回溯修正，需要时手工处理并重新验收。
+- **审计 Append 中途短写**：`audit.Append` 只检查 `Write` 的 error，未显式校验返回的写入字节数；若底层 writer 出现 `n<len` 且 `err=nil` 的短写，可能留下半行。当前使用 `os.File`（短写会返回错误）风险低，P1.1 补显式短写检测。
+- **单会话分页上限 500 条且无 per-chat 游标**：`MessagesSince` 每会话每轮最多 5 页（500 条），达到上限仅 WARN；成功拉取的会话照常前移全局游标，该窗口超出的更旧消息不会在后续窗口补回（spec 接受；无 per-chat 游标，无法按会话续拉）。
 - **告警条目不随 age 过期，条目列表仍封顶 500**：只有待回复条目按 `max_age` 过期，未处理的告警/mention 会一直保留；`/api/state` 的 Items 仍是最近 500 条页面切片（本次修复后 Counts 已是全量真实值）。
 - **`UpsertItem` 使用 `Save`**：整行覆盖写，理论上可能与并发的用户操作（dismiss/done）发生罕见的丢失更新；P1 以单进程串行规则处理为主，未改为按字段更新/乐观锁。
 - **审计链未加密钥且 ChatName 不在 canonical**：哈希链可检测行内篡改与断链，但攻击者若重算整条链则无法发现（无 HMAC/外部锚）；`ChatName` 未纳入 canonical（加入会使既有审计链全部失效），因此修改历史行的 `chat_name` 不改变校验结果——这是有意保留的兼容性取舍。

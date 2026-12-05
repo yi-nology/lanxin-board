@@ -236,9 +236,10 @@ func (s *sdkSource) MessagesSince(ctx context.Context, chat Chat, since time.Tim
 		version = res.LastVersion
 	}
 	if truncated {
-		// 单会话单轮上限 5 页（500 条）：超过只告警不扩展接口；下一轮游标
-		// 窗口会把剩余消息补回来。只带会话 ID，不带消息内容。
-		logx.WithService("lanxinsource").Warn("单会话消息分页达到上限，本批可能截断",
+		// 单会话单轮上限 5 页（500 条）：达到上限时本批被截断，只告警不扩展
+		// 接口。成功拉取的会话会照常前移游标，因此本窗口内超出的更旧消息
+		// 不会在后续窗口补回（spec 接受该截断）。只带会话 ID，不带消息内容。
+		logx.WithService("lanxinsource").Warn("单会话消息分页达到上限，本批已截断（超出部分不补拉）",
 			"chat", chat.ID, "limit", maxPages*100)
 	}
 	return out, nil

@@ -271,11 +271,16 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 				keys = keys[len(keys)-maxAlertMsgKeys:]
 			}
 			it.MsgKeys = keys
-			// 已化解/已忽略/已处理的告警收到新告警消息时重新打开。
+			// 已化解/已忽略/已处理的告警收到同流水线的新告警消息时重新打开。
+			// 只有不早于该条目已见最新消息（cur.LastSeen）的消息才可重开：
+			// 重试/补拉窗口可能晚到更旧的消息，不能把已处理告警打回 new。
+			// Count/FirstSeen/LastSeen/摘要仍按上面的 min/max/newest 规则归并。
 			it.State, it.StateReason = cur.State, cur.StateReason
 			switch cur.State {
 			case store.StateResolved, store.StateDismissed, store.StateDone:
-				it.State, it.StateReason = store.StateNew, "auto:reopened"
+				if !m.SendTime.Before(cur.LastSeen) {
+					it.State, it.StateReason = store.StateNew, "auto:reopened"
+				}
 			}
 		}
 		if err := st.UpsertItem(ctx, it); err != nil {

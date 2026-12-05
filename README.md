@@ -35,7 +35,7 @@ LANXIN_BOARD_CONFIG=/path/to/config.yaml ./lanxin-board daemon
 
 规则可由 `~/.lanxin-board/rules.yaml`（可选）覆盖内嵌的 `rules.default.yaml`：未出现的键沿用默认值，出现的键按整值覆盖（例如 `alert_patterns` 整体替换，不与默认列表合并）；同样为严格模式，未知键会拒绝启动。
 
-待回复时效的优先级：`config.yaml` 的 `pending.max_age`（非零时）优先；`rules.yaml` 的 `max_age` 是回退（两者都没配时为默认 72h）。
+待回复时效由 `config.yaml` 的 `pending.max_age` 决定：它有 72h 默认值且范围限定为 1h–720h（0 会被拒绝），daemon 启动时总是用它覆盖规则引擎的时效，因此 `rules.yaml` 的 `max_age` 在 daemon 下恒被覆盖、不生效（只有直接调用规则引擎 `rules.Load` 且不传 `max_age` 时才作为回退）。
 
 ## 数据与安全
 

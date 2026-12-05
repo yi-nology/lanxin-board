@@ -41,12 +41,15 @@ func StatePath(configured string) (string, error) {
 //   - 备份缺失/不可解析/profile 缺少 app 凭证 → 不报错、不动作（让正常的
 //     SDK 初始化报告真正的问题；绝不用坏状态覆盖好备份）；
 //   - state 缺失/不可解析 → 用备份原始字节整文件恢复（原子写 0600）；
-//   - state 可解析且 app 凭证齐全、用户 token 字段也齐全 → 不动作；
+//   - state 可解析且 app 凭证齐全、用户 token 已有素材 → 不动作；
 //   - state 可解析但存在缺口 → 合并恢复（不整文件替换）：app 凭证成对补齐，
-//     api_gateway_url/passport_url/redirect_uri/encoding_key 与用户 token
-//     字段（user_token/refresh_token/staff_id/user_tokens/到期时间）只在当前
-//     缺失/为空时从备份补齐；当前非空值（含当前 profile 的其余字段、
-//     active_profile、其他 profile）绝不覆盖。
+//     api_gateway_url/passport_url/redirect_uri/encoding_key 只在当前缺失/
+//     为空时从备份补齐；当前非空值（含当前 profile 的其余字段、
+//     active_profile、其他 profile）绝不覆盖；
+//   - 用户 token 以「整套」为单位恢复：当前 profile 已有任一 token 素材
+//     （flat user_token/refresh_token 或非空 user_tokens）时完全不从备份
+//     补 token 字段；当前完全没有 token 时才整套恢复备份（优先 nested
+//     user_tokens，否则 flat 字段）。
 func EnsureCredentialBackup(statePath, backupPath, profile string) (bool, error) {
 	if profile == "" {
 		profile = defaultCredentialProfile
@@ -179,21 +182,34 @@ func anyProfileHasAppCredentials(root map[string]any) bool {
 	return false
 }
 
-// userTokenFields 是合并恢复时允许从备份补齐的用户 token 字段。任一项
-// 当前缺失/为空才补；当前非空值绝不覆盖（备份可能是更旧的授权状态）。
-var userTokenFields = []string{
+// flatTokenFields 是 flat 形式的用户 token 字段（SDK 的 legacy 布局）。
+// 恢复时整组一起补，不逐字段拼装，避免 flat/nested 混合。
+var flatTokenFields = []string{
 	"user_token", "refresh_token", "staff_id",
-	"user_tokens", "user_token_expiry", "refresh_token_expiry",
+	"user_token_expiry", "refresh_token_expiry",
 }
 
-// hasMissingUserFields 判断 profile 是否存在可由备份补齐的用户 token 缺口。
-func hasMissingUserFields(p map[string]any) bool {
-	for _, k := range userTokenFields {
-		if isMissingValue(p[k]) {
-			return true
-		}
+// hasAnyTokenMaterial 判断 profile 是否已有任何用户 token 素材：非空
+// user_tokens 对象、非空 flat user_token 或非空 refresh_token 均算。
+//
+// SDK 的 LoadUserToken("") 在 flat user_token+staff_id 非空时优先取 flat，
+// 即使 nested user_tokens 更新；因此合并恢复必须按「整套 token」判断，
+// 不能逐字段补齐（那会拼出 stale flat + fresh nested 的混合集合）。
+func hasAnyTokenMaterial(p map[string]any) bool {
+	if p == nil {
+		return false
 	}
-	return false
+	if tokens, ok := p["user_tokens"].(map[string]any); ok && len(tokens) > 0 {
+		return true
+	}
+	return nonEmptyString(p["user_token"]) || nonEmptyString(p["refresh_token"])
+}
+
+// hasMissingUserFields 判断 profile 是否完全没有任何用户 token 素材，即
+// 可由备份整套恢复。只有「一点 token 都没有」才算缺口；已有部分 token
+// 的 profile 不会从备份补任何 token 字段（见 mergeFromBackup）。
+func hasMissingUserFields(p map[string]any) bool {
+	return !hasAnyTokenMaterial(p)
 }
 
 // isMissingValue 判断凭证字段是否「缺失/为空」：nil、空串、空对象/数组、
@@ -221,8 +237,9 @@ func isMissingValue(v any) bool {
 }
 
 // mergeFromBackup 在 stateRoot 上就地合并 backupProfile：app 凭证成对补齐、
-// 端点/编码与用户 token 字段仅在当前缺失时补。changed 表示是否真的补了
-// 值（没有可补项时不写盘）。返回 ok=false 表示 state 结构无法安全合并。
+// 端点/编码仅在当前缺失时补；用户 token 按整套恢复（当前已有任一 token
+// 素材时不补任何 token 字段）。changed 表示是否真的补了值（没有可补项时
+// 不写盘）。返回 ok=false 表示 state 结构无法安全合并。
 func mergeFromBackup(stateRoot, backupProfile map[string]any, profile string) (map[string]any, bool, bool) {
 	profiles, ok := stateRoot["profiles"].(map[string]any)
 	if !ok {
@@ -257,17 +274,25 @@ func mergeFromBackup(stateRoot, backupProfile map[string]any, profile string) (m
 			changed = true
 		}
 	}
-	// 用户 token 字段：只补缺口，不覆盖当前非空值。备份正文可能因 SDK 非
-	// 原子写而缺少 token，此时 isMissingValue(backup) 为真，跳过。
-	for _, k := range userTokenFields {
-		if !isMissingValue(p[k]) {
-			continue
+	// 用户 token 以「整套」为单位恢复：
+	//   - 当前已有任一 token 素材 → 不从备份补任何 token 字段（备份可能
+	//     是更旧的授权状态；混合集合会让 SDK 优先 stale flat 值）；
+	//   - 当前完全没有 token 素材 → 备份有非空 nested user_tokens 时只恢复
+	//     nested（flat 字段保持缺失/为空，SDK 才会用 nested）；否则备份有
+	//     非空 flat user_token 时恢复整套 flat 字段。
+	if !hasAnyTokenMaterial(p) {
+		if tokens, ok := backupProfile["user_tokens"].(map[string]any); ok && len(tokens) > 0 {
+			p["user_tokens"] = backupProfile["user_tokens"]
+			changed = true
+		} else if nonEmptyString(backupProfile["user_token"]) {
+			for _, k := range flatTokenFields {
+				if isMissingValue(backupProfile[k]) {
+					continue
+				}
+				p[k] = backupProfile[k]
+				changed = true
+			}
 		}
-		if isMissingValue(backupProfile[k]) {
-			continue
-		}
-		p[k] = backupProfile[k]
-		changed = true
 	}
 	return stateRoot, changed, true
 }
