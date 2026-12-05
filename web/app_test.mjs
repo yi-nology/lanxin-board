@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo } from './app.js';
+import { splitLinks, timeAgo, syncErrorText } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -20,6 +20,15 @@ test('timeAgo buckets', () => {
   assert.equal(timeAgo('2026-12-05T15:30:00Z', now), '30 分钟前');
   assert.equal(timeAgo('2026-12-05T10:00:00Z', now), '6 小时前');
   assert.equal(timeAgo('2026-12-03T16:00:00Z', now), '2 天前');
+});
+
+// 同步失败横幅：空/空白不显示；有错误时保留原文并加固定前缀。
+test('syncErrorText prefixes real errors only', () => {
+  assert.equal(syncErrorText(''), '');
+  assert.equal(syncErrorText(undefined), '');
+  assert.equal(syncErrorText(null), '');
+  assert.equal(syncErrorText('   '), '');
+  assert.equal(syncErrorText(' 网关超时 '), '同步失败：网关超时');
 });
 
 // 回归护栏：服务端 hub.Emit("state", …) 写出命名事件，onmessage 收不到；

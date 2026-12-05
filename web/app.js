@@ -27,6 +27,14 @@ export function timeAgo(iso, now = Date.now()) {
   return `${Math.floor(hours / 24)} 天前`;
 }
 
+// 同步失败横幅文案：空/空白输入不显示；其余只拼接前缀，保留原文（仅 trim）。
+export function syncErrorText(lastErr) {
+  if (!lastErr) return '';
+  const text = String(lastErr).trim();
+  if (!text) return '';
+  return `同步失败：${text}`;
+}
+
 function token() {
   const fromHash = new URLSearchParams(location.hash.slice(1)).get('k');
   if (fromHash) {
@@ -287,6 +295,10 @@ function render() {
   } else {
     banner.classList.add('hidden');
   }
+  const syncBanner = document.getElementById('sync-banner');
+  const syncText = syncErrorText(state.sync && state.sync.lastErr);
+  syncBanner.textContent = syncText;
+  syncBanner.classList.toggle('hidden', !syncText);
 }
 
 function setStatus(text) {

@@ -239,6 +239,19 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("数据库迁移失败（若文件损坏，删除 %s 后重建）: %w", cfg.Store.DSN, err)
 	}
+	// 凭证库不是原子写：SDK/CLI 中途退出可能留下空文件。启动时若 app 凭证
+	// 缺失则从 0600 备份恢复；恢复失败只告警，让后续 SDK 初始化报告真正原因。
+	statePath, err := lanxinsource.StatePath(cfg.Lanxin.StatePath)
+	if err != nil {
+		return fmt.Errorf("确定蓝信凭证库路径失败: %w", err)
+	}
+	backupPath := filepath.Join(tokenDir, "credential-backup.json")
+	restored, err := lanxinsource.EnsureCredentialBackup(statePath, backupPath, cfg.Lanxin.Profile)
+	if err != nil {
+		logx.WithService("daemon").Warn("凭证备份恢复失败", logx.ErrKey, err)
+	} else if restored {
+		logx.WithService("daemon").Warn("凭证缺失，已从备份恢复")
+	}
 	src, err := lanxinsource.New(cfg.Lanxin)
 	if err != nil {
 		return err
@@ -246,6 +259,10 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 	me, err := src.Me(ctx)
 	if err != nil {
 		return fmt.Errorf("读取本人身份失败（先运行 lanxin-board auth login）: %w", err)
+	}
+	// 成功读取（含 SDK 刷新后的 token）后备份原文；失败不影响启动。
+	if err := lanxinsource.BackupCredentials(statePath, backupPath); err != nil {
+		logx.WithService("daemon").Warn("凭证备份写入失败", logx.ErrKey, err)
 	}
 	eng, err := rules.Load(filepath.Join(tokenDir, "rules.yaml"), me.Name)
 	if err != nil {

@@ -37,7 +37,8 @@ LANXIN_BOARD_CONFIG=/path/to/config.yaml ./lanxin-board daemon
 
 ## 数据与安全
 
-- 数据在 `~/.lanxin-board/`（0700）：SQLite `data/board.db`、审计链 `data/audit.jsonl`、看板 token `board-token`、单实例锁 `data/daemon.lock`；数据库/审计/token 均 0600。
+- 数据在 `~/.lanxin-board/`（0700）：SQLite `data/board.db`、审计链 `data/audit.jsonl`、看板 token `board-token`、单实例锁 `data/daemon.lock`、凭证备份 `credential-backup.json`；数据库/审计/token 均 0600。
+- `credential-backup.json`（0600）：蓝信 app 凭证备份；app 凭证缺失时启动自动恢复。
 - 消息默认保留 30 天，daemon 每日 03:30 清理（改 `store.retention_days` 调整）。
 - 本地 API 需要 board token（请求头 `X-Board-Token`；页面 URL 的 `#k` 自动带入，SSE 用 `k` 查询参数）；所有 `/api/*` 请求校验 Host，带 Origin 的请求还要求同源，跨源与 DNS rebinding 请求被拒绝。
 - 默认只监听 `127.0.0.1:8787`（`server.listen` 可改，但不要暴露到局域网/公网）。
