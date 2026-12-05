@@ -4329,3 +4329,26 @@ git commit -m "docs: P1 README + 实网关验收记录"
 - Spec 覆盖：§7.1→Task 2；§7.2→Task 8；§7.3→Task 4；§7.4→Task 5；§7.6→Task 10/11；§7.8→Task 3/12；§7.9→Task 7；§9 错误处理→Task 2/9/10；§11 测试→各 Task 测试；§12 P1 范围→全部。LLM（§7.5）、MCP（§7.7）属 P2/P3，不在本计划。
 - 无占位步骤；每个 Task 的测试与实现均为可编译代码（个别类型字段名标注了「以 SDK 导出面为准」的编译期校正点，不改变断言）。
 - 类型一致性：`Message.Key/ChatID/SenderIsMe/...` 在 Task 2/4/8 一致；`Item.State` 常量统一用 `store.StateXxx`；`service.Lanxin` 与 `lanxinsource.Source` 的方法签名一致；`events.Hub` 同时满足 `pkg/sse.Source` 与 `ReplayFunc`。
+
+---
+
+## 验收记录（2026-12-06，实网关）
+
+环境：macOS arm64、go1.27.4、CEC 私有化蓝信、真实账号。运行数据只落 `~/.lanxin-board/`，仓库无真实消息；发送类验收未代用户执行。
+
+| # | 验收项 | 结果 | 证据/说明 |
+|---|---|---|---|
+| 1 | `auth status` 显示 refresh 到期 | ✅ | `refresh_token_expiry=2027-01-04T13:19:37+08:00`、`remaining_days=29` |
+| 2 | 首次启动 bootstrap 7 天基线 ≤60s；`/api/health` code 0 | ✅ | 基线 03:26:25→03:26:32（约 6.5s，2177 条消息/438 条目）；health `code:0` |
+| 3 | 桌面端发消息 → 2 分钟内进「动态」、SSE 秒级推送 | ⏳ 待用户确认 | 未代用户发送真实消息；SSE 通道已用条目状态变更实测（命名事件 replay + live） |
+| 4 | 私聊快捷回复 → 手机收到、条目 done、`audit verify` OK | ⏳ 待用户确认 | 未发送真实消息（避免未授权外发）；发送/撤回审计路径由单测覆盖，条目 dismiss/reopen 实测审计 `checked=2 ok=true` |
+| 5 | 2 分钟内撤回 → 手机消息消失、审计多一条 revoke | ⏳ 待用户确认 | 同上 |
+| 6 | `kill -TERM` 重启 → 从游标补齐、无重复条目 | ✅ | token 稳定、计数不变；空窗口修复后 manual scan `code:0`、无 lastErr、游标不前移（宁扩窗不跳消息） |
+| 7 | `grep` 无 token/secret 泄漏；权限 0700/0600 | ✅ | board dir/log 无 `user_token=…` 等命中；`~/.lanxin-board` 0700、db/audit/token/backup 0600 |
+| 8 | `sync.interval=5s` 被 range 拒绝 | ✅ | exit 1：`value 5s out of range [30s,10m]`；相对 DSN 亦 exit 1 |
+
+补充实测与修复：
+- **AF1**：`chats/fetch` 在窗口内无活跃会话时返回 `errCode 63001`（空 2/5/10/30 分钟窗口必现；含消息窗口正常；`messages/fetch` 不受影响）。已按「空窗口」处理且不前移游标（commit 40746aa）；修复后安静时段 tick/manual scan 均 `code:0`。
+- **AF2**：补齐 spec §7.4 的内容哈希 10 分钟去重（无 pipeline 键告警）与 `~/.lanxin-board/rules.yaml` 覆盖（commit 2472588，26/26 规则测试）。
+- **AF3**：凭证备份 `~/.lanxin-board/credential-backup.json`（0600，启动时 app 凭证缺失自动恢复/合并，commit 0b670f4）；页面新增同步失败横幅。
+- **观察 O1**：`需要我关注` 375 条中 370 条来自【观测-告警】自动化群。按 spec 只对含 `pipelines/(\d+)` 的告警归并，通用告警按消息建条目且无 pipeline 键难以被 ✅ 自动化解。建议 P2 LLM 分诊或为告警群增加规则（P1 不改语义）。
