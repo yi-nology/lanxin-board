@@ -31,7 +31,7 @@ function token() {
   const fromHash = new URLSearchParams(location.hash.slice(1)).get('k');
   if (fromHash) {
     localStorage.setItem(TOKEN_KEY, fromHash);
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + location.search);
     return fromHash;
   }
   return localStorage.getItem(TOKEN_KEY) || '';
@@ -59,8 +59,8 @@ const el = (tag, cls, text) => {
   return n;
 };
 
-// Go 侧 store.Item / AuthStatus 未加 json tag 时按字段名输出（PascalCase），
-// 计划里的前端用 snake_case；两种形态都读，避免依赖后端序列化细节。
+// 服务端 store.Item/AuthStatus 已有 snake_case json tag；这里的双形态读取是
+// 防御性兼容（旧构建/其他消费者可能仍输出 PascalCase），以 snake_case 优先。
 function pick(obj, keys) {
   if (!obj || typeof obj !== 'object') return undefined;
   for (const k of keys) {
@@ -243,9 +243,11 @@ function appendCard(parent, item, opts = {}) {
     actions.appendChild(send);
   }
   const dismiss = el('button', null, '忽略');
-  dismiss.onclick = () => api(`/api/items/${encodeURIComponent(item.id)}/dismiss`, { method: 'POST', body: '{}' }).catch(e => alert(e.message));
+  dismiss.onclick = () => api(`/api/items/${encodeURIComponent(item.id)}/dismiss`, { method: 'POST', body: '{}' })
+    .then(() => refresh()).catch(e => alert(e.message));
   const done = el('button', null, '已处理');
-  done.onclick = () => api(`/api/items/${encodeURIComponent(item.id)}/done`, { method: 'POST', body: '{}' }).catch(e => alert(e.message));
+  done.onclick = () => api(`/api/items/${encodeURIComponent(item.id)}/done`, { method: 'POST', body: '{}' })
+    .then(() => refresh()).catch(e => alert(e.message));
   actions.appendChild(dismiss);
   actions.appendChild(done);
   card.appendChild(actions);
@@ -309,7 +311,10 @@ async function loadActivity() {
 
 function connectSSE() {
   const es = new EventSource(`/api/events?k=${encodeURIComponent(token())}`);
-  es.onmessage = () => refresh();
+  // 事件名与 internal/events 的 hub.Emit("state", …) 绑定：服务端写出
+  // `event: state`，浏览器只把无事件名的帧派发给 onmessage。
+  es.addEventListener('state', () => refresh());
+  es.onmessage = () => refresh(); // fallback：兼容无 event 名的帧
   es.onerror = () => {
     es.close();
     setTimeout(connectSSE, 5000);

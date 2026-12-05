@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { splitLinks, timeAgo } from './app.js';
 
 test('splitLinks marks http links only', () => {
@@ -19,4 +20,12 @@ test('timeAgo buckets', () => {
   assert.equal(timeAgo('2026-12-05T15:30:00Z', now), '30 分钟前');
   assert.equal(timeAgo('2026-12-05T10:00:00Z', now), '6 小时前');
   assert.equal(timeAgo('2026-12-03T16:00:00Z', now), '2 天前');
+});
+
+// 回归护栏：服务端 hub.Emit("state", …) 写出命名事件，onmessage 收不到；
+// 源码必须显式订阅 'state'，且注释把事件名钉在服务端发射点上。
+test('app.js subscribes to the named state SSE event', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes("addEventListener('state'"), "missing es.addEventListener('state', ...)");
+  assert.ok(src.includes('hub.Emit("state"'), 'missing comment pinning hub.Emit("state", ...)');
 });
