@@ -3,10 +3,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -35,12 +39,46 @@ import (
 type Lock struct{ path string }
 
 // AcquireLock 以 O_EXCL 创建 pid 锁文件：同时只允许一个 daemon 实例。
+// 非干净退出（SIGKILL/崩溃/重启）留下的陈旧锁会被回收：锁文件里的 pid
+// 已不存在时删除并重试 O_EXCL 恰好一次；pid 可解析且进程存活（含 EPERM，
+// 无权发信号也视为存活）或 pid 不可解析时保持「已有 daemon 在运行」错误。
 func AcquireLock(path string) (*Lock, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	l, err := createLock(path)
+	if err == nil {
+		return l, nil
+	}
+	if !os.IsExist(err) {
+		return nil, err
+	}
+	pid, perr := readLockPID(path)
+	if perr != nil {
+		return nil, fmt.Errorf("已有 daemon 在运行（锁文件 %s）", path)
+	}
+	if processAlive(pid) {
+		return nil, fmt.Errorf("已有 daemon 在运行（锁文件 %s，pid=%d）", path, pid)
+	}
+	// 删除前重读一遍，缩小「读 pid → remove」之间被新持有者替换的窗口；
+	// 内容已变化时不再删除别人的新锁。
+	if cur, rerr := readLockPID(path); rerr != nil || cur != pid {
+		return nil, fmt.Errorf("已有 daemon 在运行（锁文件 %s）", path)
+	}
+	if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
+		return nil, fmt.Errorf("清理陈旧锁 %s 失败: %w", path, rmErr)
+	}
+	l, err = createLock(path)
 	if err != nil {
 		if os.IsExist(err) {
 			return nil, fmt.Errorf("已有 daemon 在运行（锁文件 %s）", path)
 		}
+		return nil, err
+	}
+	return l, nil
+}
+
+// createLock 执行一次 O_EXCL 创建并写入当前 pid。
+func createLock(path string) (*Lock, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
 		return nil, err
 	}
 	_, werr := fmt.Fprintf(f, "%d\n", os.Getpid())
@@ -54,7 +92,51 @@ func AcquireLock(path string) (*Lock, error) {
 	return &Lock{path: path}, nil
 }
 
-func (l *Lock) Release() { _ = os.Remove(l.path) }
+// readLockPID 读取锁文件中的 pid；缺失、非数字或 <=0 均视为不可解析
+// （<=0 尤其危险：syscall.Kill(0, ...) 会向整个进程组发信号）。
+func readLockPID(path string) (int, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return 0, fmt.Errorf("锁文件 %s 中的 pid 非法", path)
+	}
+	return pid, nil
+}
+
+// processAlive 用 signal 0 探测进程是否存在。EPERM（进程存在但无权发信号）
+// 视为存活；ESRCH/os.ErrProcessDone 视为已退出；其他错误保守视为存活。
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return true
+	}
+	err := syscall.Kill(pid, 0)
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, syscall.EPERM):
+		return true
+	case errors.Is(err, syscall.ESRCH), errors.Is(err, os.ErrProcessDone):
+		return false
+	default:
+		return true
+	}
+}
+
+// Release 仅在锁文件仍属于本进程（pid == os.Getpid()）时删除，避免陈旧锁
+// 回收竞态下删掉另一个进程刚建立的新锁。
+func (l *Lock) Release() {
+	if l == nil {
+		return
+	}
+	pid, err := readLockPID(l.path)
+	if err != nil || pid != os.Getpid() {
+		return
+	}
+	_ = os.Remove(l.path)
+}
 
 // EnsureToken 读取 board-token；缺失/为空时生成 32 字节随机 hex 并落盘。
 // 已存在的 token 保持稳定（重启后同一看板 URL 仍然有效）。
