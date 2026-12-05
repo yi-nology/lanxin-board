@@ -159,7 +159,7 @@ type Source interface {
 - 驱动：`concurrency/loop`（周期原语，忙时丢 tick、单轮 panic 收编），间隔默认 120s（配置 30s～10min）。
 - 全局游标 `cursor`（上次 tick 开始时间，存 SQLite meta 表），窗口 `[cursor-overlap, now]`，overlap 默认 90s；按 `Message.Key` 去重。
 - 每 tick：`ListChats(since=cursor-overlap)` → `concurrency/syncx.FanInLimit` 受限并发（worker=4）对每个活跃会话 `MessagesSince` → 新消息入库 → 交 rules → `cursor=tick 开始时间`。实测一轮 ≈ 1 次列表（62ms）+ N×135ms，N 通常 0～3。
-- 手动刷新与定时 tick 用 `concurrency/singleflight` 合并，避免并发双扫。
+- 手动刷新与定时 tick 用进程内互斥（`sync.Mutex` + `TryLock`）合并，避免并发双扫（单 daemon 进程，无需分布式单飞）。
 - **Bootstrap（首次启动 / `--rebuild`）**：`ListChats(since=now-bootstrap_days)`（默认 7 天）→ FanInLimit 逐会话拉近 7 天消息建基线（124 会话 ÷ 并发 4 ≈ 10s 量级）。360 个空会话永不拉取。
 - **停机恢复**：游标落后多久补多久（时间窗语义天然精确）；停机 > bootstrap_days 则退化为一次 Bootstrap。`timertask/local` 的 CatchUp 语义用于 cron 类任务的补跑。
 - 翻页上限：单会话单 tick 最多 5 页（500 条）；触顶记 warning、游标照常前移、超出部分丢弃（实测量级下视为异常场景，不做每会话游标）。
@@ -167,7 +167,7 @@ type Source interface {
 ### 7.3 store（gormx + SQLite）
 
 - 打开：`gormx/sqlitedrv.Open(dsn)`（纯 Go modernc 驱动，无 cgo）；库文件 `~/.lanxin-board/data/board.db`，打开后 chmod 0600；WAL + busy_timeout。
-- 建表/升级：`gormx/migrate` 裸 SQL 脚本（`RunContext`，V1__init.sql 起）。
+- 建表/升级：`gormx/migrate` 的 `SplitStatements` 执行内嵌裸 SQL 脚本（`V1__init.sql` 起，全部 `IF NOT EXISTS`，幂等；单副本 SQLite 无需咨询锁）。
 - 实体（文本主键，gormx crud 泛型 `[T, ID comparable]` 已支持 string PK）：
   - `messages`：key(PK)/chat_id/chat_name/is_group/sender/sender_is_me/send_time/type/text/aggregated/created_at；索引 (chat_id, send_time)、(send_time)
   - `items`：id(PK，`kind:correlationKey|msgKey`)/kind/chat_id/chat_name/is_group/title/snippet(≤200)/severity/correlation_key/count/first_seen/last_seen/state/state_reason/msg_keys(`gormx/datatypes.JSONSlice`)/llm_verdict/updated_at
@@ -216,7 +216,7 @@ type Source interface {
   - SSE 端点例外：EventSource 不能带头，token 经 query `?k=` 传递（仅 loopback，风险接受，文档注明）
 - 请求校验：`hertz/validatorh`（authx/validator）绑定请求结构体 tag。
 - 错误出口：handler 统一 `mw.Fail(ctx, c, err)` + `pkg/errors` BizError（NotFound/Forbidden/Internal 双轨码）。
-- 实时推送：`hertz/sse`（底层 `pkg/sse` 游标回放应答器：订阅先于回放去重、心跳注释帧、慢消费者断流自愈）+ `pkg/subhub` 事件分发；条目/状态变更即推。UI 断线自动重连（游标续传），SSE 不可用时回退 30s 轮询 `GET /api/state`。
+- 实时推送：`hertz/sse`（底层 `pkg/sse` 游标回放应答器：订阅先于回放去重、心跳注释帧、慢消费者断流自愈）；`internal/events` 的进程内 Hub 直接实现 `pkg/sse.Source`（频道订阅 + 环形回放窗口），条目/状态变更即推。UI 断线自动重连（游标续传），SSE 不可用时回退 30s 轮询 `GET /api/state`。
 
 API：
 
@@ -382,11 +382,11 @@ lanxin:   { state_path: "", profile: "default" }   # 空=SDK 默认 ~/.lansenger
 | 配置 | core/config | LoadFile + env overlay + strict + tag 校验 |
 | HTTP 服务 | hertz + middleware | RunServer/就绪探活/SSE/health/versionh；accesslog、recovery、mw.Fail |
 | 请求校验 | hertz/validatorh + authx/validator | 绑定 tag 校验 |
-| 实时推送 | hertz/sse + pkg/sse + pkg/subhub | 游标回放、心跳、慢消费者自愈 |
+| 实时推送 | hertz/sse + pkg/sse | 游标回放、心跳、慢消费者自愈（进程内 Hub 实现 Source） |
 | 存储 | gormx + gormx/sqlitedrv + crud + migrate + datatypes | 纯 Go SQLite、CRUD Service、SQL 迁移、JSON 列 |
 | 定时 | timertask/local + pkg/timex/cron | 保留期清理、每日日报（CatchUp 补跑） |
 | 周期循环 | concurrency/loop | tick（忙时丢 tick、panic 收编） |
-| 并发 | concurrency/async(GoSafe)、syncx.FanInLimit、singleflight、batch | 受限扇出、刷新合并、LLM 攒批 |
+| 并发 | concurrency/async(GoSafe)、syncx.FanInLimit、batch | 受限扇出、LLM 攒批（P2）；刷新合并用进程内互斥 |
 | 韧性 | concurrency/retry(+retry/httpx)、breaker、ratelimit | 退避重试、熔断、LLM 限速（可选） |
 | HTTP 客户端 | httpx | LLM 调用（熔断/重试/指标/SSRF SafeDial） |
 | SSRF | pkg/urlguard | LLM base_url 出站防护（域名豁免制） |
@@ -398,7 +398,7 @@ lanxin:   { state_path: "", profile: "default" }   # 空=SDK 默认 ~/.lansenger
 | 缓存 | pkg/cache | 日报缓存（SingleFlightCache + cachetest 契约测试） |
 | 审计 | pkg/auditchain | 发送/撤回/忽略动作哈希链 |
 | 时间 | pkg/timex(+Clock) | 时间段边界、可注入时钟（测试） |
-| JSONL | pkg/pack（JSONL 流式读写） | audit.jsonl 读写 |
+| 审计 JSONL | stdlib（bufio+encoding/json） | audit.jsonl 追加写（pkg/auditchain 只做哈希链内核，不做 IO） |
 | 版本对齐 | oekit(BOM) | /api/health 读 Versions()，整组锁版 |
 
 未采用（如实说明理由）：
@@ -408,6 +408,7 @@ lanxin:   { state_path: "", profile: "default" }   # 空=SDK 默认 ~/.lansenger
 - data 门面：直接 import 源仓，避免门面跟版漂移
 - workflow：同步流水线是线性流程，loop+FanInLimit 已覆盖，无 Switch/Parallel 编排需求
 - gormx/scoper、pkg/bloomx、pkg/resumable、pkg/tarx、pkg/webhook、pkg/distlock：无对应场景
+- pkg/subhub（回调式注册，不提供频道订阅；SSE 用 pkg/sse 的 Source/Hub 语义）、pkg/pack（zip 迁移包容器，不是 JSONL 文件库）
 - hertz/crudh：items API 是动作型（dismiss/done/reply）而非纯 CRUD，手写 handler + validatorh 更直接
 
 编码时遵守 oekit 各仓 AGENTS.md 使用规范：禁裸 `go func`（GoSafe）、组件 `Close(ctx) error`+sync.Once、bootstrap.Run 骨架、logx kv + ErrKey、BizError + mw.Fail、函数选项 `XxxOption` 命名、探测/治理/后台超时默认值档位。
