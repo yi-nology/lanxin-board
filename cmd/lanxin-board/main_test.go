@@ -29,6 +29,37 @@ func TestAuthHelpShortCircuitsToUsage(t *testing.T) {
 	}
 }
 
+// TestDaemonHelpShortCircuitsToUsage：daemon -h/--help 必须打印用法并以 0
+// 退出，且不得启动 daemon（不读配置、不建锁/数据库）。
+func TestDaemonHelpShortCircuitsToUsage(t *testing.T) {
+	for _, arg := range []string{"--help", "-h", "-help"} {
+		var out, errb bytes.Buffer
+		code := runDaemon(context.Background(), []string{arg}, &out, &errb)
+		if code != cli.ExitOK {
+			t.Fatalf("daemon %s: exit=%d, want %d", arg, code, cli.ExitOK)
+		}
+		if !strings.Contains(out.String(), "用法: lanxin-board daemon") {
+			t.Fatalf("daemon %s stdout=%q", arg, out.String())
+		}
+		if errb.Len() != 0 {
+			t.Fatalf("daemon %s stderr=%q, want empty", arg, errb.String())
+		}
+	}
+}
+
+// TestDaemonRejectsExtraArgs：daemon 不接受位置参数（否则很可能被误用为
+// 子命令），必须是用法错误而不是静默忽略或启动。
+func TestDaemonRejectsExtraArgs(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := runDaemon(context.Background(), []string{"extra"}, &out, &errb)
+	if code != cli.ExitUsage {
+		t.Fatalf("exit=%d, want %d", code, cli.ExitUsage)
+	}
+	if !strings.Contains(errb.String(), "用法: lanxin-board daemon") {
+		t.Fatalf("stderr=%q", errb.String())
+	}
+}
+
 func TestAuditHelpShortCircuitsToUsage(t *testing.T) {
 	for _, arg := range []string{"--help", "-h"} {
 		var out, errb bytes.Buffer

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"sync"
@@ -85,6 +86,12 @@ func (l *Log) resume() error {
 		return err
 	}
 	defer f.Close()
+	// 非空文件末行必须以 \n 结尾：O_APPEND 写会把下一条事件直接拼到残缺行
+	// 尾部（两行合一），整条链从该行起不可读。这里显式拒绝并给出修复路径，
+	// 不做静默拼接。
+	if err := requireTrailingNewline(f, l.path); err != nil {
+		return err
+	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	line := 0
@@ -100,6 +107,32 @@ func (l *Log) resume() error {
 		l.lastHash, l.lastID = ev.Hash, ev.ID
 	}
 	return sc.Err()
+}
+
+// requireTrailingNewline 检查非空文件最后一字节是否为 '\n'，检查后把读取
+// 位置复位到文件头。空文件视为合法（尚无任何行）。
+func requireTrailingNewline(f *os.File, path string) error {
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Size() == 0 {
+		return nil
+	}
+	if _, err := f.Seek(-1, io.SeekEnd); err != nil {
+		return err
+	}
+	var last [1]byte
+	if _, err := io.ReadFull(f, last[:]); err != nil {
+		return err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if last[0] != '\n' {
+		return fmt.Errorf("审计日志 %s 末行缺少换行符（可能上次写入被截断）；请补换行或删除残缺行后重启", path)
+	}
+	return nil
 }
 
 // validateRow 校验已解析行的链字段形状。合法 JSON 但不是审计行的内容

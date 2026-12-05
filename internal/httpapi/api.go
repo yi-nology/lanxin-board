@@ -33,28 +33,23 @@ type API struct {
 	hub     *events.Hub
 	version string
 	allowed map[string]struct{}
+	origins map[string]struct{}
 	reauth  ReauthFunc
 }
 
 // New 构造 API。listen 为实际监听地址（含端口）；Host 白名单在它之上补
 // 127.0.0.1/localhost 的同端口别名。reauth 可为 nil（未装配时仅上报未启动）。
 func New(svc *service.Service, token string, hub *events.Hub, version, listen string, reauth ReauthFunc) *API {
-	allowed := map[string]struct{}{}
-	add := func(h string) {
-		if h != "" {
-			allowed[strings.ToLower(h)] = struct{}{}
-		}
+	return &API{
+		svc: svc, token: token, hub: hub, version: version,
+		allowed: hostAllowlist(listen),
+		origins: originAllowlist(listen),
+		reauth:  reauth,
 	}
-	add(listen)
-	if host, port, err := net.SplitHostPort(listen); err == nil {
-		add(host)
-		add(net.JoinHostPort("127.0.0.1", port))
-		add(net.JoinHostPort("localhost", port))
-	}
-	return &API{svc: svc, token: token, hub: hub, version: version, allowed: allowed, reauth: reauth}
 }
 
 func (a *API) Register(h *server.Hertz) {
+	h.Use(a.securityHeaders())
 	api := h.Group("/api", a.authMW())
 	api.GET("/state", a.getState)
 	api.GET("/items", a.getItems)
@@ -86,8 +81,24 @@ func (a *API) staticFile(name, contentType string) app.HandlerFunc {
 	}
 }
 
+// securityHeaders 给所有响应加防点击劫持头。只设置响应头、不包装写流，
+// SSE（/api/events）不受影响。
+func (a *API) securityHeaders() app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		c.Response.Header.Set("X-Frame-Options", "DENY")
+		c.Response.Header.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		c.Next(ctx)
+	}
+}
+
 func (a *API) authMW() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
+		// 空 token 必须 fail closed：ConstantTimeCompare("", "") == 1，显式
+		// 拒绝才能避免「未配置 token = 全部放行」。
+		if a.token == "" {
+			abortJSON(c, 401, "unauthorized")
+			return
+		}
 		// Host 取实际请求头（DNS rebinding 的攻击面），不回退到 URI 的派生值。
 		host := string(c.Request.Header.Peek("Host"))
 		if host == "" {
@@ -97,12 +108,14 @@ func (a *API) authMW() app.HandlerFunc {
 			abortJSON(c, 403, "host not allowed")
 			return
 		}
-		if origin := string(c.Request.Header.Peek("Origin")); origin != "" && !originAllowed(origin, a.allowed) {
+		if origin := string(c.Request.Header.Peek("Origin")); origin != "" && !originAllowed(origin, a.origins) {
 			abortJSON(c, 403, "origin not allowed")
 			return
 		}
 		tok := string(c.Request.Header.Peek("X-Board-Token"))
-		if tok == "" {
+		// 浏览器 EventSource 不能自定义请求头，只有 SSE 端点接受 ?k=；
+		// 其他路由一律要求 X-Board-Token，避免 token 进入普通请求 URL/日志。
+		if tok == "" && string(c.Path()) == "/api/events" {
 			tok = c.Query("k")
 		}
 		if subtle.ConstantTimeCompare([]byte(tok), []byte(a.token)) != 1 {
@@ -115,6 +128,24 @@ func (a *API) authMW() app.HandlerFunc {
 
 func abortJSON(c *app.RequestContext, code int, msg string) {
 	c.AbortWithStatusJSON(code, map[string]any{"code": code, "message": msg})
+}
+
+// hostAllowlist 构造 Host 白名单：配置的 host:port 或裸主机名，外加同一
+// 端口的 loopback 别名（本地部署）。
+func hostAllowlist(listen string) map[string]struct{} {
+	allowed := map[string]struct{}{}
+	add := func(h string) {
+		if h != "" {
+			allowed[strings.ToLower(h)] = struct{}{}
+		}
+	}
+	add(listen)
+	if host, port, err := net.SplitHostPort(listen); err == nil {
+		add(host)
+		add(net.JoinHostPort("127.0.0.1", port))
+		add(net.JoinHostPort("localhost", port))
+	}
+	return allowed
 }
 
 // hostAllowed：允许配置的 host:port 或裸主机名（loopback 部署）。
@@ -134,13 +165,62 @@ func hostAllowed(host string, allowed map[string]struct{}) bool {
 	return false
 }
 
-// originAllowed：Origin 的主机必须落在允许集合（跨源请求 fail-closed）。
-func originAllowed(origin string, allowed map[string]struct{}) bool {
+// originAllowlist 构造完整 Origin 白名单（scheme://host:port）。服务本身只
+// 提供 plain HTTP；再补同一端口的 loopback 别名。只比较主机名会让
+// http://host:9999 冒充 http://host:8787 的页面通过，端口必须参与比较。
+func originAllowlist(listen string) map[string]struct{} {
+	origins := map[string]struct{}{}
+	add := func(origin string) {
+		if key, ok := normalizeOrigin(origin); ok {
+			origins[key] = struct{}{}
+		}
+	}
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		add("http://" + listen)
+		return origins
+	}
+	add("http://" + net.JoinHostPort(host, port))
+	add("http://127.0.0.1:" + port)
+	add("http://localhost:" + port)
+	return origins
+}
+
+// normalizeOrigin 把 Origin 归一为 scheme://host:port（缺省端口补齐）。
+// 浏览器发送的 Origin 只有 scheme://host[:port]，带路径/凭据的形态不是合法
+// Origin，一律拒绝。
+func normalizeOrigin(origin string) (string, bool) {
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil {
+		return "", false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	port := u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port), true
+}
+
+// originAllowed：Origin 的完整 scheme://host:port 必须落在允许集合
+// （跨源请求 fail-closed）；不同端口即不同源。
+func originAllowed(origin string, allowed map[string]struct{}) bool {
+	key, ok := normalizeOrigin(origin)
+	if !ok {
 		return false
 	}
-	return hostAllowed(u.Host, allowed)
+	_, ok = allowed[key]
+	return ok
 }
 
 func (a *API) getState(ctx context.Context, c *app.RequestContext) {

@@ -18,6 +18,7 @@ import (
 	hlog "github.com/cloudwego/hertz/pkg/common/hlog"
 	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/bootstrap"
+	async "github.com/oekit/concurrency/async"
 	"github.com/oekit/concurrency/loop"
 	"github.com/oekit/gormx"
 	ohertz "github.com/oekit/hertz"
@@ -36,6 +37,13 @@ import (
 	"lanxin-board/internal/store"
 	"lanxin-board/internal/syncer"
 )
+
+// sqlRedactColumns 是 SQL 日志列级脱敏清单：消息正文（text/snippet/title/
+// content）+ 会话名/发送者/会话 ID（chat_name/sender/chat_id）。隐私测试引用
+// 同一份清单，防止 daemon 与测试的脱敏列漂移。
+var sqlRedactColumns = []string{
+	"text", "snippet", "title", "content", "chat_name", "sender", "chat_id",
+}
 
 // Lock 是 daemon 的单实例 pid 锁；用 AcquireLock 获取、Release 释放。
 type Lock struct{ path string }
@@ -207,6 +215,11 @@ func ensureDir(dir string) error { return os.MkdirAll(dir, 0o700) }
 // bootstrap 收到 SIGINT/SIGTERM（优雅关停）或启动失败。
 func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Writer) error {
 	logx.UseSlog("lanxin-board")
+	// oekit/concurrency/async 的后台 goroutine panic 缺省走标准库 log；统一接到
+	// 结构化日志（GoSafe 已 recover，这里只决定汇出口，不改变恢复语义）。
+	async.SetPanicHandler(func(pctx context.Context, r any, stack []byte) {
+		logx.WithService("async").Error("后台任务 panic", logx.ErrKey, fmt.Sprintf("%v", r), "stack", string(stack))
+	})
 	if err := validateStoreDSN(cfg.Store.DSN); err != nil {
 		return err
 	}
@@ -229,9 +242,9 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 	}
 
 	// Carried-forward Task 4 privacy: gormx 默认 Info logger 打印完整绑定值，
-	// 消息正文（text/snippet/title/content）必须列级脱敏后才能开日志。
+	// 消息正文与会话元信息必须列级脱敏后才能开日志（见 sqlRedactColumns）。
 	st, err := store.OpenWithOptions(cfg.Store.DSN, gormx.WithLogger(
-		gormx.NewDefaultLogger(gormx.WithRedactColumns("text", "snippet", "title", "content")),
+		gormx.NewDefaultLogger(gormx.WithRedactColumns(sqlRedactColumns...)),
 	))
 	if err != nil {
 		return fmt.Errorf("打开数据库失败（若文件损坏，删除 %s 后重启）: %w", cfg.Store.DSN, err)
@@ -264,7 +277,9 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 	if err := lanxinsource.BackupCredentials(statePath, backupPath); err != nil {
 		logx.WithService("daemon").Warn("凭证备份写入失败", logx.ErrKey, err)
 	}
-	eng, err := rules.Load(filepath.Join(tokenDir, "rules.yaml"), me.Name)
+	// 待回复时效优先级：config.yaml 的 pending.max_age（非零）> rules.yaml
+	// 的 max_age > 内嵌默认 72h。LoadWithMaxAge 只覆盖引擎内值，不回写规则文件。
+	eng, err := rules.LoadWithMaxAge(filepath.Join(tokenDir, "rules.yaml"), me.Name, cfg.Pending.MaxAge)
 	if err != nil {
 		return err
 	}
@@ -303,7 +318,23 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 		// 输出丢弃——reauthorize 由 UI 触发，不应污染 stdout。
 		appCtx := a.Context()
 		reauth := func(context.Context) error {
-			return lanxinsource.LoginLocalCallback(appCtx, cfg.Lanxin, io.Discard)
+			err := lanxinsource.LoginLocalCallback(appCtx, cfg.Lanxin, io.Discard)
+			// 审计只记录动作与结果，绝不带 token/授权码。
+			ev := audit.Event{Actor: "user", Action: "reauthorize", Origin: "ui",
+				Result: "ok", Ts: time.Now().Format(time.RFC3339Nano)}
+			if err != nil {
+				ev.Result, ev.ErrCode = "error", 50201
+			}
+			if aerr := auditLog.Append(ev); aerr != nil {
+				logx.WithService("daemon").Warn("审计写入失败", logx.ErrKey, aerr)
+			}
+			if err == nil {
+				// 授权流程会重写凭证库；成功后立刻刷新备份（失败仅告警）。
+				if berr := lanxinsource.BackupCredentials(statePath, backupPath); berr != nil {
+					logx.WithService("daemon").Warn("凭证备份写入失败", logx.ErrKey, berr)
+				}
+			}
+			return err
 		}
 		api := httpapi.New(svc, token, hub, version, effectiveListen, reauth)
 
@@ -326,6 +357,12 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 		}, func(ctx context.Context) {
 			if _, err := svc.Scan(ctx, 0); err != nil {
 				logx.WithService("daemon").Error("tick 失败", logx.ErrKey, err)
+				return
+			}
+			// 同步成功后 SDK 可能已刷新 token：刷新备份（失败仅告警，不影响
+			// 同步结果）。
+			if berr := lanxinsource.BackupCredentials(statePath, backupPath); berr != nil {
+				logx.WithService("daemon").Warn("凭证备份写入失败", logx.ErrKey, berr)
 			}
 		})
 		a.AddResource("sync-loop", func(context.Context) error { loopHandle.Wait(); return nil })

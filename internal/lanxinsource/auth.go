@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/oekit/authx/uidgen"
+	async "github.com/oekit/concurrency/async"
 	bizerr "github.com/oekit/pkg/errors"
 
 	"lanxin-board/internal/appconf"
@@ -97,7 +98,10 @@ func LoginLocalCallback(ctx context.Context, cfg appconf.Lanxin, out io.Writer) 
 		return fmt.Errorf("监听 %s 失败（是否已有登录流程在跑）: %w", addr, err)
 	}
 	srv := &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(ln) }()
+	// 回调服务是本地短生命周期 goroutine：用 async.GoSafe 统一收编 panic
+	// （daemon 已把 async 的 panic 汇报接入 logx），避免裸 goroutine 打死进程
+	// 或静默崩溃。Serve 在 Shutdown 后返回 ErrServerClosed，按原语义忽略。
+	async.GoSafe(func() { _ = srv.Serve(ln) })
 	defer srv.Shutdown(context.Background())
 
 	select {

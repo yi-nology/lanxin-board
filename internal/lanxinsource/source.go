@@ -15,6 +15,7 @@ import (
 	"time"
 
 	lansenger "github.com/lansenger-pm/lansenger-sdk-go"
+	"github.com/oekit/logx"
 	bizerr "github.com/oekit/pkg/errors"
 
 	"lanxin-board/internal/appconf"
@@ -209,7 +210,9 @@ func (s *sdkSource) MessagesSince(ctx context.Context, chat Chat, since time.Tim
 	client, _, meName := s.snapshot()
 	var out []Message
 	version := "0"
-	for page := 0; page < 5; page++ {
+	const maxPages = 5
+	truncated := true
+	for page := 0; page < maxPages; page++ {
 		res, err := client.FetchChatMessages(ctx, tok, 100, version, staffID, groupID, start, 0, "")
 		if err != nil {
 			return nil, wrap("messages/fetch", err)
@@ -227,9 +230,16 @@ func (s *sdkSource) MessagesSince(ctx context.Context, chat Chat, since time.Tim
 			out = append(out, expanded...)
 		}
 		if !res.HasMore || res.LastVersion == "" {
+			truncated = false
 			break
 		}
 		version = res.LastVersion
+	}
+	if truncated {
+		// 单会话单轮上限 5 页（500 条）：超过只告警不扩展接口；下一轮游标
+		// 窗口会把剩余消息补回来。只带会话 ID，不带消息内容。
+		logx.WithService("lanxinsource").Warn("单会话消息分页达到上限，本批可能截断",
+			"chat", chat.ID, "limit", maxPages*100)
 	}
 	return out, nil
 }
@@ -389,7 +399,13 @@ func (s *sdkSource) expand(chat Chat, meName string, outer any, idx int) ([]Mess
 			}
 		}
 		text = truncateRunes(text, maxTextRunes)
-		t, _ := time.ParseInLocation("2006-01-02 15:04:05", send, time.Local)
+		t, terr := time.ParseInLocation("2006-01-02 15:04:05", send, time.Local)
+		if terr != nil {
+			// 时间解析失败保持零值（既有语义）；脱敏：只记录字段长度，不落
+			// 原始 sendTime 文本。
+			logx.WithService("lanxinsource").Warn("消息时间解析失败",
+				"chat", chat.ID, "field_len", len(send))
+		}
 		out = append(out, Message{
 			Key:        messageKey(chat.ID, send, sender, text),
 			ChatID:     chat.ID,

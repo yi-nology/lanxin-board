@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	app "github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
 
@@ -56,6 +57,11 @@ func newTestAPI(t *testing.T) (*API, *server.Hertz) {
 
 func newTestAPIWithReauth(t *testing.T, reauth func(context.Context) error) (*API, *server.Hertz) {
 	t.Helper()
+	return newTestAPIWithToken(t, testToken, reauth)
+}
+
+func newTestAPIWithToken(t *testing.T, token string, reauth func(context.Context) error) (*API, *server.Hertz) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +76,7 @@ func newTestAPIWithReauth(t *testing.T, reauth func(context.Context) error) (*AP
 	al, _ := audit.New(filepath.Join(t.TempDir(), "a.jsonl"))
 	svc := service.New(service.Deps{Store: st, Syncer: syn, Hub: hub, Audit: al,
 		Lanxin: nopLangxin{}, Cfg: &appconf.Config{}})
-	api := New(svc, testToken, hub, "test", testHost, reauth)
+	api := New(svc, token, hub, "test", testHost, reauth)
 	h := server.New()
 	api.Register(h)
 	return api, h
@@ -110,13 +116,29 @@ func TestAuthMatrix(t *testing.T) {
 	}
 }
 
-// TestTokenViaQuery 覆盖 EventSource 的鉴权路径：浏览器不能给 SSE 带自定义头，
-// token 只能经 ?k= 传递。
-func TestTokenViaQuery(t *testing.T) {
-	_, h := newTestAPI(t)
+// TestQueryTokenOnlyForEvents 覆盖 EventSource 的鉴权路径：浏览器不能给 SSE
+// 带自定义头，只有 /api/events 接受 ?k=；普通 API 必须用 X-Board-Token，
+// 避免 token 出现在普通请求 URL/日志/浏览器历史里。
+func TestQueryTokenOnlyForEvents(t *testing.T) {
+	api, h := newTestAPI(t)
 	w := doReq(h, http.MethodGet, "/api/state?k="+testToken, nil)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"code":0`) {
-		t.Fatalf("query token: code=%d body=%s", w.Code, w.Body.String())
+	if w.Code != 401 {
+		t.Fatalf("非 SSE 路由必须拒绝 query token: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// 真实 SSE 会阻塞到连接断开；用同一鉴权中间件 + 轻量替身路由验证
+	// /api/events?k= 能通过鉴权（不会被 401）。
+	mh := server.New()
+	mh.GET("/api/events", api.authMW(), func(_ context.Context, c *app.RequestContext) {
+		c.String(200, "sse-auth-ok")
+	})
+	w = doReq(mh, http.MethodGet, "/api/events?k="+testToken, nil)
+	if w.Code != 200 {
+		t.Fatalf("/api/events?k= 应通过鉴权: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doReq(mh, http.MethodGet, "/api/events?k=wrong", nil)
+	if w.Code != 401 {
+		t.Fatalf("错误 query token 必须 401: code=%d", w.Code)
 	}
 }
 
@@ -139,6 +161,13 @@ func TestAuthRejectsBadHostAndCrossOrigin(t *testing.T) {
 		ut.Header{Key: "X-Board-Token", Value: testToken})
 	if w.Code != 200 {
 		t.Fatalf("same origin: code=%d body=%s", w.Code, w.Body.String())
+	}
+	// 同主机不同端口 = 不同源：不得因主机名相同而放行。
+	w = doReq(h, http.MethodGet, "/api/state", nil,
+		ut.Header{Key: "Origin", Value: "http://example.com:9999"},
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 403 {
+		t.Fatalf("cross-port origin must be rejected: code=%d body=%s", w.Code, w.Body.String())
 	}
 }
 
@@ -164,24 +193,69 @@ func TestReplyRejectsNonJSONContentType(t *testing.T) {
 }
 
 func TestHostAndOriginGuards(t *testing.T) {
-	allowed := map[string]struct{}{"example.com": {}, "example.com:8787": {}}
-	if hostAllowed("evil.com", allowed) {
+	hosts := hostAllowlist(testHost)
+	if hostAllowed("evil.com", hosts) {
 		t.Fatal("evil host allowed")
 	}
-	if !hostAllowed("example.com:8787", allowed) {
+	if !hostAllowed("example.com:8787", hosts) {
 		t.Fatal("valid host rejected")
 	}
-	if originAllowed("http://evil.com", allowed) {
-		t.Fatal("evil origin allowed")
-	}
-	if !originAllowed("http://example.com", allowed) {
-		t.Fatal("same-origin rejected")
-	}
-	if hostAllowed("", allowed) {
+	if hostAllowed("", hosts) {
 		t.Fatal("empty host allowed")
 	}
-	if originAllowed("null", allowed) {
+
+	origins := originAllowlist(testHost)
+	if originAllowed("http://evil.com:8787", origins) {
+		t.Fatal("evil origin allowed")
+	}
+	if !originAllowed("http://example.com:8787", origins) {
+		t.Fatal("same origin rejected")
+	}
+	// 完整源比较：同主机不同端口必须拒绝。
+	if originAllowed("http://example.com:9999", origins) {
+		t.Fatal("cross-port origin allowed")
+	}
+	// 未写端口按 scheme 默认端口归一（80），不是本服务的 8787。
+	if originAllowed("http://example.com", origins) {
+		t.Fatal("default-port origin must not match a non-80 listener")
+	}
+	if !originAllowed("http://127.0.0.1:8787", origins) {
+		t.Fatal("loopback same-origin rejected")
+	}
+	if originAllowed("null", origins) {
 		t.Fatal("null origin allowed")
+	}
+	if originAllowed("http://example.com:8787/evil", origins) {
+		t.Fatal("origin with path allowed")
+	}
+}
+
+// TestEmptyConfiguredTokenRejectsEveryRequest 钉住 fail-closed：token 未配置
+// 时任何请求都必须 401（ConstantTimeCompare("","") == 1 不得成为放行条件）。
+func TestEmptyConfiguredTokenRejectsEveryRequest(t *testing.T) {
+	_, h := newTestAPIWithToken(t, "", nil)
+	for _, tok := range []string{"", "anything"} {
+		w := doReq(h, http.MethodGet, "/api/state", nil,
+			ut.Header{Key: "X-Board-Token", Value: tok})
+		if w.Code != 401 {
+			t.Fatalf("token=%q 空配置必须 401: code=%d body=%s", tok, w.Code, w.Body.String())
+		}
+	}
+}
+
+// TestPageSecurityHeaders 页面响应带防点击劫持头（同时保证中间件不破坏
+// 静态页/SSE）。
+func TestPageSecurityHeaders(t *testing.T) {
+	_, h := newTestAPI(t)
+	w := doReq(h, http.MethodGet, "/", nil)
+	if w.Code != 200 {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("X-Frame-Options=%q, want DENY", got)
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+		t.Fatalf("Content-Security-Policy=%q", got)
 	}
 }
 

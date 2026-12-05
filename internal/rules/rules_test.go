@@ -476,6 +476,61 @@ func TestLoadRejectsUnknownKey(t *testing.T) {
 	}
 }
 
+// TestLoadWithMaxAgePrecedence 固定待回复时效优先级：config.yaml 的
+// pending.max_age（非零）> rules.yaml max_age；零值表示未配置、回退规则文件。
+func TestLoadWithMaxAgePrecedence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	if err := os.WriteFile(path, []byte("max_age: 1h\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.Local)
+	m := msg("p1", false, false, "王杰东", "还在吗")
+	m.SendTime = now.Add(-2 * time.Hour)
+
+	// 非零 config 值覆盖规则文件：2 小时前的消息落在 10h 窗口内 → 生成条目。
+	e, err := LoadWithMaxAge(path, "张易", 10*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.maxAge != 10*time.Hour {
+		t.Fatalf("engine maxAge=%v, want 10h", e.maxAge)
+	}
+	st := newFake()
+	changed, err := e.RefreshPending(context.Background(), st, "p1", "王杰东", m, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 1 {
+		t.Fatalf("config max_age 未生效: changed=%v items=%v", changed, st.items)
+	}
+
+	// 零值回退到 rules.yaml 的 1h：2 小时前的消息已过期 → 不生成。
+	e2, err := LoadWithMaxAge(path, "张易", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2.maxAge != time.Hour {
+		t.Fatalf("zero config maxAge must fall back to rules.yaml 1h, got %v", e2.maxAge)
+	}
+	st2 := newFake()
+	changed, err = e2.RefreshPending(context.Background(), st2, "p1", "王杰东", m, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 0 || len(st2.items) != 0 {
+		t.Fatalf("rules.yaml fallback max_age 未生效: changed=%v items=%v", changed, st2.items)
+	}
+
+	// Load 保持原语义：只取 rules.yaml。
+	e3, err := Load(path, "张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e3.maxAge != time.Hour {
+		t.Fatalf("Load maxAge=%v, want 1h", e3.maxAge)
+	}
+}
+
 func TestSuccessNoticeNeverCreatesAlert(t *testing.T) {
 	e := testEngine(t)
 	ctx := context.Background()

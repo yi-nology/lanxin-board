@@ -114,6 +114,22 @@ func Load(path, meName string) (*Engine, error) {
 	return New(cfg, meName)
 }
 
+// LoadWithMaxAge 与 Load 相同，但当 maxAge > 0 时用它覆盖待回复时效
+// （rules.yaml 的 max_age）：config.yaml 的 pending.max_age 优先，规则文件
+// 的 max_age 是回退。maxAge <= 0 表示「未配置」，完全等价于 Load。
+func LoadWithMaxAge(path, meName string, maxAge time.Duration) (*Engine, error) {
+	e, err := Load(path, meName)
+	if err != nil {
+		return nil, err
+	}
+	// 优级：config.yaml pending.max_age（非零）> rules.yaml max_age > 默认 72h。
+	// 非零覆盖发生在 New 之后，避免把规则文件的解析结果再写回配置。
+	if maxAge > 0 {
+		e.maxAge = maxAge
+	}
+	return e, nil
+}
+
 // New 编译规则配置。meName 是本人显示名，@我 规则依赖它。
 func New(cfg Config, meName string) (*Engine, error) {
 	if meName == "" {

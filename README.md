@@ -35,12 +35,14 @@ LANXIN_BOARD_CONFIG=/path/to/config.yaml ./lanxin-board daemon
 
 规则可由 `~/.lanxin-board/rules.yaml`（可选）覆盖内嵌的 `rules.default.yaml`：未出现的键沿用默认值，出现的键按整值覆盖（例如 `alert_patterns` 整体替换，不与默认列表合并）；同样为严格模式，未知键会拒绝启动。
 
+待回复时效的优先级：`config.yaml` 的 `pending.max_age`（非零时）优先；`rules.yaml` 的 `max_age` 是回退（两者都没配时为默认 72h）。
+
 ## 数据与安全
 
 - 数据在 `~/.lanxin-board/`（0700）：SQLite `data/board.db`、审计链 `data/audit.jsonl`、看板 token `board-token`、单实例锁 `data/daemon.lock`、凭证备份 `credential-backup.json`；数据库/审计/token 均 0600。
 - `credential-backup.json`（0600）：蓝信 app 凭证备份；app 凭证缺失时启动自动恢复。
 - 消息默认保留 30 天，daemon 每日 03:30 清理（改 `store.retention_days` 调整）。
-- 本地 API 需要 board token（请求头 `X-Board-Token`；页面 URL 的 `#k` 自动带入，SSE 用 `k` 查询参数）；所有 `/api/*` 请求校验 Host，带 Origin 的请求还要求同源，跨源与 DNS rebinding 请求被拒绝。
+- 本地 API 需要 board token（请求头 `X-Board-Token`；页面 URL 的 `#k` 自动带入）。只有 SSE `/api/events` 接受 `?k=` 查询参数（浏览器 EventSource 不能带自定义头），其他 `/api/*` 路由不接受 query token。所有 `/api/*` 请求校验 Host，带 Origin 的请求要求完整同源（scheme://host:port，端口不同即跨源），跨源与 DNS rebinding 请求被拒绝；页面响应带 `X-Frame-Options: DENY` 与 `Content-Security-Policy: frame-ancestors 'none'`。
 - 默认只监听 `127.0.0.1:8787`（`server.listen` 可改，但不要暴露到局域网/公网）。
 - 消息渲染一律走 `textContent`；只有 `http/https` 链接会被 linkify，防存储型 XSS。
 - 蓝信凭证复用 `~/.lansenger/sdk_state.json`（0600，与 `lansenger` CLI 共享）；`auth login` 会写回该文件，请勿与其他登录流程并发执行。

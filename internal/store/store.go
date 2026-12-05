@@ -113,6 +113,22 @@ func (s *Store) UpsertItem(ctx context.Context, it Item) error {
 	return s.db.WithContext(ctx).Save(&it).Error
 }
 
+// CountItems 统计条目数（kind/state 为空表示不过滤）。计数在 SQL 内用
+// COUNT(*) 完成，不受列表分页上限（500/1000）影响——列表是给页面看的切片，
+// 计数不能随之冻结。
+func (s *Store) CountItems(ctx context.Context, kind, state string) (int64, error) {
+	q := s.db.WithContext(ctx).Model(&Item{})
+	if kind != "" {
+		q = q.Where("kind = ?", kind)
+	}
+	if state != "" {
+		q = q.Where("state = ?", state)
+	}
+	var n int64
+	err := q.Count(&n).Error
+	return n, err
+}
+
 func (s *Store) ListItems(ctx context.Context, kind, state string, limit int) ([]Item, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 500

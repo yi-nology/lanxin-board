@@ -50,6 +50,19 @@ func loadCfg(stderr io.Writer) (*appconf.Config, bool) {
 }
 
 func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprintln(stdout, "用法: lanxin-board daemon")
+		return cli.ExitOK
+	}
+	fs := cli.NewFlagSet("daemon", stderr)
+	rest, code := cli.ParseFlags(fs, args)
+	if code != cli.ExitOK {
+		return code
+	}
+	if len(rest) > 0 {
+		fmt.Fprintln(stderr, "用法: lanxin-board daemon")
+		return cli.ExitUsage
+	}
 	cfg, ok := loadCfg(stderr)
 	if !ok {
 		return cli.ExitError
@@ -59,6 +72,20 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return cli.ExitError
 	}
 	return cli.ExitOK
+}
+
+// credentialBackupPath 与 daemon 的备份位置一致：daemon 以 Dir(Dir(DSN))
+// 放 board-token 与 credential-backup.json。
+func credentialBackupPath(cfg *appconf.Config) string {
+	return filepath.Join(filepath.Dir(filepath.Dir(cfg.Store.DSN)), "credential-backup.json")
+}
+
+// backupCredentialsWarn 在授权成功后刷新凭证备份；失败只告警，不改变
+// 用户可见的授权结果。
+func backupCredentialsWarn(statePath, backupPath string, stderr io.Writer) {
+	if err := lanxinsource.BackupCredentials(statePath, backupPath); err != nil {
+		fmt.Fprintln(stderr, "凭证备份写入失败:", err)
+	}
 }
 
 // wantsHelp 报告参数中是否请求了帮助。cli.ParseFlags 对 -h/--help 返回
@@ -102,6 +129,21 @@ func runAuth(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(rest) > 0 {
 		sub = rest[0]
 	}
+	// 构造 Source 前先按 daemon 的同一策略恢复凭证库：SDK 非原子写可能留下
+	// 缺 app 凭证或 token 的状态文件，恢复失败不掩盖 New 的真实错误。
+	statePath, err := lanxinsource.StatePath(cfg.Lanxin.StatePath)
+	if err != nil {
+		fmt.Fprintln(stderr, "确定蓝信凭证库路径失败:", err)
+		return cli.ExitError
+	}
+	backupPath := credentialBackupPath(cfg)
+	_ = os.MkdirAll(filepath.Dir(backupPath), 0o700)
+	restored, rerr := lanxinsource.EnsureCredentialBackup(statePath, backupPath, cfg.Lanxin.Profile)
+	if rerr != nil {
+		fmt.Fprintln(stderr, "凭证备份恢复失败:", rerr)
+	} else if restored {
+		fmt.Fprintln(stderr, "凭证缺失，已从备份恢复")
+	}
 	src, err := lanxinsource.New(cfg.Lanxin)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -114,6 +156,7 @@ func runAuth(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return cli.ExitError
 		}
 		fmt.Fprintln(stdout, "授权成功")
+		backupCredentialsWarn(statePath, backupPath, stderr)
 		return cli.ExitOK
 	case "code":
 		if len(rest) < 2 {
@@ -125,6 +168,7 @@ func runAuth(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return cli.ExitError
 		}
 		fmt.Fprintln(stdout, "授权成功")
+		backupCredentialsWarn(statePath, backupPath, stderr)
 		return cli.ExitOK
 	case "status":
 		st := src.AuthStatus()

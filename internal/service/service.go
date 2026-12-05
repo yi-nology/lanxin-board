@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oekit/logx"
 	auditchain "github.com/oekit/pkg/auditchain"
 	bizerr "github.com/oekit/pkg/errors"
 
@@ -84,20 +85,30 @@ type Counts struct {
 }
 
 func (s *Service) State(ctx context.Context) (StateDTO, error) {
+	// Items 仍是 500 条页面切片；Counts 必须用 SQL COUNT(*) 统计全量，
+	// 否则积压超过 500 后计数会冻结在 500（页面数字与真实积压不符）。
 	open, err := s.st.ListItems(ctx, "", store.StateNew, 500)
 	if err != nil {
 		return StateDTO{}, err
 	}
-	dto := StateDTO{Items: open, Auth: s.AuthStatus(), Sync: s.SyncStatus()}
-	for _, it := range open {
-		switch it.Kind {
-		case "alert", "mention":
-			dto.Counts.Attention++
-		case "pending":
-			dto.Counts.Pending++
-		}
+	alert, err := s.st.CountItems(ctx, "alert", store.StateNew)
+	if err != nil {
+		return StateDTO{}, err
 	}
-	return dto, nil
+	mention, err := s.st.CountItems(ctx, "mention", store.StateNew)
+	if err != nil {
+		return StateDTO{}, err
+	}
+	pending, err := s.st.CountItems(ctx, "pending", store.StateNew)
+	if err != nil {
+		return StateDTO{}, err
+	}
+	return StateDTO{
+		Items:  open,
+		Auth:   s.AuthStatus(),
+		Sync:   s.SyncStatus(),
+		Counts: Counts{Attention: int(alert + mention), Pending: int(pending)},
+	}, nil
 }
 
 func (s *Service) Items(ctx context.Context, kind, state string) ([]store.Item, error) {
@@ -123,18 +134,38 @@ func (s *Service) ItemAction(ctx context.Context, id, action string) error {
 	default:
 		return bizerr.NewBadRequestError("未知操作: " + action)
 	}
+	// 条目只取一次：既做 404 判定，也给审计补上 ChatID/ChatName（审计要能
+	// 追溯到具体会话；用户面上仍只回 not-found 或成功）。
+	it, err := s.st.GetItem(ctx, id)
+	if err != nil {
+		return err
+	}
+	if it == nil {
+		return bizerr.NewNotFoundError("条目不存在: " + id)
+	}
 	ok, err := s.st.SetItemState(ctx, id, state, reason, time.Now())
 	if err != nil {
 		return err
 	}
 	if !ok {
-		if it, gerr := s.st.GetItem(ctx, id); gerr != nil || it == nil {
+		// 状态已等于目标（重复点击）也视为成功；但若条目在两次查询之间
+		// 被并发清理，则保持原有 404 语义。
+		if cur, gerr := s.st.GetItem(ctx, id); gerr != nil || cur == nil {
 			return bizerr.NewNotFoundError("条目不存在: " + id)
 		}
 	}
-	s.audit.Append(audit.Event{Actor: "user", Action: action, Origin: "ui", Result: "ok", MsgID: id, Ts: time.Now().Format(time.RFC3339Nano)})
+	s.appendAudit(audit.Event{Actor: "user", Action: action, Origin: "ui", Result: "ok",
+		ChatID: it.ChatID, ChatName: it.ChatName, MsgID: id, Ts: time.Now().Format(time.RFC3339Nano)})
 	s.hub.Emit("state", `{"reason":"item"}`)
 	return nil
+}
+
+// appendAudit 写审计事件；失败只记日志，不改变用户可见的成功/失败语义
+// （审计不可用不应让已生效的条目操作报错）。
+func (s *Service) appendAudit(ev audit.Event) {
+	if err := s.audit.Append(ev); err != nil {
+		logx.WithService("service").Error("审计写入失败", logx.ErrKey, err)
+	}
 }
 
 func (s *Service) Reply(ctx context.Context, req ReplyReq) (string, error) {
@@ -147,7 +178,7 @@ func (s *Service) Reply(ctx context.Context, req ReplyReq) (string, error) {
 		if be, ok := bizerr.AsBizError(err); ok {
 			code = be.BizCode
 		}
-		s.audit.Append(audit.Event{Actor: "user", Action: "reply", ChatID: req.ChatID,
+		s.appendAudit(audit.Event{Actor: "user", Action: "reply", ChatID: req.ChatID,
 			ChatName: req.ChatName, TextHash: audit.HashText(req.Text), Origin: "ui",
 			Result: "error", ErrCode: code, Ts: time.Now().Format(time.RFC3339Nano)})
 		return "", err
@@ -156,7 +187,7 @@ func (s *Service) Reply(ctx context.Context, req ReplyReq) (string, error) {
 	for _, it := range items {
 		_, _ = s.st.SetItemState(ctx, it.ID, store.StateDone, "auto:replied", time.Now())
 	}
-	s.audit.Append(audit.Event{Actor: "user", Action: "reply", ChatID: req.ChatID,
+	s.appendAudit(audit.Event{Actor: "user", Action: "reply", ChatID: req.ChatID,
 		ChatName: req.ChatName, TextHash: audit.HashText(req.Text), Origin: "ui",
 		Result: "ok", MsgID: msgID, Ts: time.Now().Format(time.RFC3339Nano)})
 	s.hub.Emit("state", `{"reason":"reply"}`)
@@ -167,7 +198,7 @@ func (s *Service) Revoke(ctx context.Context, req RevokeReq) error {
 	if err := s.lanxin.Revoke(ctx, req.MsgID, req.IsGroup); err != nil {
 		return err
 	}
-	s.audit.Append(audit.Event{Actor: "user", Action: "revoke", ChatID: req.ChatID,
+	s.appendAudit(audit.Event{Actor: "user", Action: "revoke", ChatID: req.ChatID,
 		Origin: "ui", Result: "ok", MsgID: req.MsgID, Ts: time.Now().Format(time.RFC3339Nano)})
 	s.hub.Emit("state", `{"reason":"revoke"}`)
 	return nil

@@ -233,6 +233,25 @@ func TestNewRejectsNonAuditJSONLine(t *testing.T) {
 	}
 }
 
+// TestNewRejectsMissingFinalNewline：非空文件末行缺换行时，O_APPEND 会把下一条
+// 事件拼到残缺行尾使整链不可读；必须显式拒绝并指出路径。
+func TestNewRejectsMissingFinalNewline(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	if err := os.WriteFile(p, []byte(`{"id":1,"action":"reply"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := New(p)
+	if err == nil {
+		t.Fatal("末行缺换行必须拒绝")
+	}
+	if !strings.Contains(err.Error(), p) {
+		t.Fatalf("错误未指明路径 %q: %v", p, err)
+	}
+	if !strings.Contains(err.Error(), "换行") {
+		t.Fatalf("错误未说明可操作原因: %v", err)
+	}
+}
+
 func TestVerifyEmptyLog(t *testing.T) {
 	l, _ := newLog(t)
 	res, err := l.Verify()

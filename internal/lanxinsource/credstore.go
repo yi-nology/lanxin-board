@@ -41,10 +41,12 @@ func StatePath(configured string) (string, error) {
 //   - 备份缺失/不可解析/profile 缺少 app 凭证 → 不报错、不动作（让正常的
 //     SDK 初始化报告真正的问题；绝不用坏状态覆盖好备份）；
 //   - state 缺失/不可解析 → 用备份原始字节整文件恢复（原子写 0600）；
-//   - state 可解析但 app 凭证缺失 → 只合并 app_id/app_secret 及备份中非空的
-//     api_gateway_url/passport_url/redirect_uri/encoding_key，保留当前 profile
-//     的其余字段（user/refresh token、到期时间、staff_id、user_tokens、
-//     callback_token 等）与 active_profile、其他 profile。
+//   - state 可解析且 app 凭证齐全、用户 token 字段也齐全 → 不动作；
+//   - state 可解析但存在缺口 → 合并恢复（不整文件替换）：app 凭证成对补齐，
+//     api_gateway_url/passport_url/redirect_uri/encoding_key 与用户 token
+//     字段（user_token/refresh_token/staff_id/user_tokens/到期时间）只在当前
+//     缺失/为空时从备份补齐；当前非空值（含当前 profile 的其余字段、
+//     active_profile、其他 profile）绝不覆盖。
 func EnsureCredentialBackup(statePath, backupPath, profile string) (bool, error) {
 	if profile == "" {
 		profile = defaultCredentialProfile
@@ -52,7 +54,9 @@ func EnsureCredentialBackup(statePath, backupPath, profile string) (bool, error)
 
 	stateRoot, stateOK := readJSONObject(statePath)
 	if stateOK {
-		if p, ok := profileObject(stateRoot, profile); ok && hasAppCredentials(p) {
+		// 快速路径：app 凭证与用户 token 字段都齐全，无需读备份。缺任何一类
+		// 都继续走合并（例如 app 凭证在、token 被授权流程覆盖丢失）。
+		if p, ok := profileObject(stateRoot, profile); ok && hasAppCredentials(p) && !hasMissingUserFields(p) {
 			return false, nil
 		}
 	}
@@ -79,10 +83,14 @@ func EnsureCredentialBackup(statePath, backupPath, profile string) (bool, error)
 		return true, nil
 	}
 
-	// state 可解析但 app 凭证缺失：合并，不整文件替换。
-	merged, ok := mergeAppCredentials(stateRoot, backupProfile, profile)
+	// state 可解析但存在缺口：合并，不整文件替换。
+	merged, changed, ok := mergeFromBackup(stateRoot, backupProfile, profile)
 	if !ok {
 		// 结构异常（profiles 不是对象等）：按不可恢复处理，不冒写坏风险。
+		return false, nil
+	}
+	if !changed {
+		// 备份没有可补的值（例如备份也不含 token）：不写盘、不报「已恢复」。
 		return false, nil
 	}
 	data, err := json.MarshalIndent(merged, "", "  ")
@@ -171,13 +179,55 @@ func anyProfileHasAppCredentials(root map[string]any) bool {
 	return false
 }
 
-// mergeAppCredentials 在 stateRoot 上就地合并 backupProfile 的 app 凭证与
-// 非空端点/编码字段。返回 ok=false 表示 state 结构无法安全合并。
-func mergeAppCredentials(stateRoot, backupProfile map[string]any, profile string) (map[string]any, bool) {
+// userTokenFields 是合并恢复时允许从备份补齐的用户 token 字段。任一项
+// 当前缺失/为空才补；当前非空值绝不覆盖（备份可能是更旧的授权状态）。
+var userTokenFields = []string{
+	"user_token", "refresh_token", "staff_id",
+	"user_tokens", "user_token_expiry", "refresh_token_expiry",
+}
+
+// hasMissingUserFields 判断 profile 是否存在可由备份补齐的用户 token 缺口。
+func hasMissingUserFields(p map[string]any) bool {
+	for _, k := range userTokenFields {
+		if isMissingValue(p[k]) {
+			return true
+		}
+	}
+	return false
+}
+
+// isMissingValue 判断凭证字段是否「缺失/为空」：nil、空串、空对象/数组、
+// 零值数字都算缺口；非空串、非零数字、布尔值、非空容器视为已有值。
+// user_tokens 是对象、expiry 是数字，不能只按字符串判断。
+func isMissingValue(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case string:
+		return x == ""
+	case float64:
+		return x == 0
+	case json.Number:
+		return x.String() == "" || x.String() == "0"
+	case bool:
+		return false
+	case map[string]any:
+		return len(x) == 0
+	case []any:
+		return len(x) == 0
+	default:
+		return false
+	}
+}
+
+// mergeFromBackup 在 stateRoot 上就地合并 backupProfile：app 凭证成对补齐、
+// 端点/编码与用户 token 字段仅在当前缺失时补。changed 表示是否真的补了
+// 值（没有可补项时不写盘）。返回 ok=false 表示 state 结构无法安全合并。
+func mergeFromBackup(stateRoot, backupProfile map[string]any, profile string) (map[string]any, bool, bool) {
 	profiles, ok := stateRoot["profiles"].(map[string]any)
 	if !ok {
 		if stateRoot["profiles"] != nil {
-			return nil, false
+			return nil, false, false
 		}
 		profiles = map[string]any{}
 		stateRoot["profiles"] = profiles
@@ -185,13 +235,18 @@ func mergeAppCredentials(stateRoot, backupProfile map[string]any, profile string
 	p, ok := profiles[profile].(map[string]any)
 	if !ok {
 		if profiles[profile] != nil {
-			return nil, false
+			return nil, false, false
 		}
 		p = map[string]any{}
 		profiles[profile] = p
 	}
-	p["app_id"] = backupProfile["app_id"]
-	p["app_secret"] = backupProfile["app_secret"]
+	changed := false
+	// app_id/app_secret 是一对：任一缺失时整体取备份值（保持原有合并语义）。
+	if !hasAppCredentials(p) {
+		p["app_id"] = backupProfile["app_id"]
+		p["app_secret"] = backupProfile["app_secret"]
+		changed = true
+	}
 	// 端点/编码只有当前为空且备份有非空值时才补，避免覆盖用户手动配置。
 	for _, k := range []string{"api_gateway_url", "passport_url", "redirect_uri", "encoding_key"} {
 		if nonEmptyString(p[k]) {
@@ -199,9 +254,22 @@ func mergeAppCredentials(stateRoot, backupProfile map[string]any, profile string
 		}
 		if nonEmptyString(backupProfile[k]) {
 			p[k] = backupProfile[k]
+			changed = true
 		}
 	}
-	return stateRoot, true
+	// 用户 token 字段：只补缺口，不覆盖当前非空值。备份正文可能因 SDK 非
+	// 原子写而缺少 token，此时 isMissingValue(backup) 为真，跳过。
+	for _, k := range userTokenFields {
+		if !isMissingValue(p[k]) {
+			continue
+		}
+		if isMissingValue(backupProfile[k]) {
+			continue
+		}
+		p[k] = backupProfile[k]
+		changed = true
+	}
+	return stateRoot, changed, true
 }
 
 // writeFileAtomic 在同一目录创建临时文件 → 写 → Sync → Close → Chmod →

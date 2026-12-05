@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +55,12 @@ func (nopSrc) Revoke(context.Context, string, bool) error                     { 
 
 func newService(t *testing.T) (*Service, *fakeLanxin, *store.Store) {
 	t.Helper()
+	svc, fl, st, _ := newServiceWithAudit(t)
+	return svc, fl, st
+}
+
+func newServiceWithAudit(t *testing.T) (*Service, *fakeLanxin, *store.Store, string) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "svc.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -62,14 +71,15 @@ func newService(t *testing.T) (*Service, *fakeLanxin, *store.Store) {
 	t.Cleanup(func() { _ = st.Close(context.Background()) })
 	eng, _ := rules.Default("张易")
 	syn := syncer.New(nopSrc{}, st, eng, events.New(), appconf.Sync{BootstrapDays: 7})
-	al, err := audit.New(filepath.Join(t.TempDir(), "audit.jsonl"))
+	auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	al, err := audit.New(auditPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fl := &fakeLanxin{}
 	svc := New(Deps{Store: st, Syncer: syn, Hub: events.New(), Audit: al, Lanxin: fl,
 		Cfg: &appconf.Config{Sync: appconf.Sync{BootstrapDays: 7}}})
-	return svc, fl, st
+	return svc, fl, st, auditPath
 }
 
 func seedPending(t *testing.T, st *store.Store) string {
@@ -102,6 +112,34 @@ func TestItemActionTransitions(t *testing.T) {
 	it, _ = st.GetItem(context.Background(), id)
 	if it.State != store.StateNew {
 		t.Fatalf("reopen state=%s", it.State)
+	}
+}
+
+// TestItemActionAuditCarriesChatInfo：条目操作的审计事件必须带会话 ID/名称，
+// 便于事后追溯；链仍可校验。
+func TestItemActionAuditCarriesChatInfo(t *testing.T) {
+	svc, _, st, auditPath := newServiceWithAudit(t)
+	id := seedPending(t, st)
+	if err := svc.ItemAction(context.Background(), id, "done"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("audit lines=%d, want 1", len(lines))
+	}
+	var ev audit.Event
+	if err := json.Unmarshal([]byte(lines[0]), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Action != "done" || ev.ChatID != "p1" || ev.ChatName != "王杰东" || ev.MsgID != id {
+		t.Fatalf("审计事件缺少会话信息: %+v", ev)
+	}
+	if res, err := svc.VerifyAudit(); err != nil || !res.OK {
+		t.Fatalf("audit verify=%+v err=%v", res, err)
 	}
 }
 

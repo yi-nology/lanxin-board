@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -155,6 +156,61 @@ func TestListPendingBefore(t *testing.T) {
 		if it.Kind != "pending" || it.State != StateNew || !it.LastSeen.Before(cutoff) {
 			t.Fatalf("unexpected row: %+v", it)
 		}
+	}
+}
+
+// TestCountItemsNotCappedByListLimit 固定「计数不得随列表分页冻结」：写入
+// 超过 500 条 new 条目后，ListItems 仍只返回 500 条页面切片，而 CountItems
+// 必须返回真实总数（COUNT(*) 下推）。
+func TestCountItemsNotCappedByListLimit(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	const total = 620
+	for i := 0; i < total; i++ {
+		it := Item{
+			ID: fmt.Sprintf("pending:%04d", i), Kind: "pending", ChatID: "c1",
+			State: StateNew, FirstSeen: now, LastSeen: now.Add(time.Duration(i) * time.Second),
+		}
+		if err := st.UpsertItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 过滤条件必须生效：不同 kind/state 不计入。
+	if err := st.UpsertItem(ctx, Item{
+		ID: "alert:a1", Kind: "alert", ChatID: "c1", State: StateNew,
+		FirstSeen: now, LastSeen: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertItem(ctx, Item{
+		ID: "pending:done", Kind: "pending", ChatID: "c1", State: StateDone,
+		FirstSeen: now, LastSeen: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := st.CountItems(ctx, "pending", StateNew)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != total {
+		t.Fatalf("CountItems(pending,new)=%d, want %d（不得被 500 上限截断）", n, total)
+	}
+	all, err := st.CountItems(ctx, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all != total+2 {
+		t.Fatalf("CountItems(全部)=%d, want %d", all, total+2)
+	}
+
+	list, err := st.ListItems(ctx, "pending", StateNew, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 500 {
+		t.Fatalf("ListItems=%d, want 500 页面切片", len(list))
 	}
 }
 

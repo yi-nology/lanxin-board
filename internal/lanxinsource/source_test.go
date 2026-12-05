@@ -1,11 +1,13 @@
 package lanxinsource
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	lansenger "github.com/lansenger-pm/lansenger-sdk-go"
+	"github.com/oekit/logx"
 	bizerr "github.com/oekit/pkg/errors"
 )
 
@@ -593,6 +596,73 @@ func TestSendTextAPIFailureIs502(t *testing.T) {
 				t.Fatalf("err=%v, want op %q", err, c.op)
 			}
 		})
+	}
+}
+
+// TestSendTimeParseFailureLogsLengthOnly：sendTime 解析失败保持零值（既有
+// 行为），日志只带字段长度，不落原始时间文本。
+func TestSendTimeParseFailureLogsLengthOnly(t *testing.T) {
+	var buf bytes.Buffer
+	prev := logx.Default()
+	logx.SetDefault(logx.NewSlogLogger("lanxinsource-test",
+		logx.WithHandler(slog.NewJSONHandler(&buf, nil))))
+	t.Cleanup(func() { logx.SetDefault(prev) })
+
+	const rawSendTime = "20XX-13-99 99:99:99"
+	src := &sdkSource{}
+	item := map[string]any{
+		"msgAggType": float64(0),
+		"messageInfos": []any{map[string]any{
+			"sendTime": rawSendTime, "sender": "甲", "messageType": "text",
+			"content": map[string]any{"text": "hi"},
+		}},
+	}
+	msgs, err := src.expand(Chat{ID: "p1", Name: "王杰东"}, "", item, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("msgs=%d", len(msgs))
+	}
+	if !msgs[0].SendTime.IsZero() {
+		t.Fatalf("解析失败必须保持零值时间，got %v", msgs[0].SendTime)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "消息时间解析失败") || !strings.Contains(out, "field_len") {
+		t.Fatalf("缺少时间解析告警: %s", out)
+	}
+	if strings.Contains(out, rawSendTime) {
+		t.Fatalf("日志泄漏原始 sendTime 文本: %s", out)
+	}
+}
+
+// TestMessagesSinceCapsPageLoop 固定单会话单轮 5 页上限：网关始终 hasMore
+// 时循环必须在 5 次请求后停止（不会无限翻页）。
+func TestMessagesSinceCapsPageLoop(t *testing.T) {
+	var hits int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/apptoken/create", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"errCode":0,"data":{"appToken":"app-token","expiresIn":7200}}`)
+	})
+	mux.HandleFunc("/v1/messages/fetch", func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&hits, 1)
+		fmt.Fprintf(w, `{"errCode":0,"data":{"hasMore":true,"lastVersion":"v%d","messageList":[`+
+			`{"msgAggType":0,"messageInfos":[{"sendTime":"2026-12-05 14:00:00","sender":"甲",`+
+			`"messageType":"text","content":{"text":"m"}}]}]}}`, n)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	src := newTestSource(t, srv.URL)
+	msgs, err := src.MessagesSince(context.Background(), Chat{ID: "g1", Name: "群", IsGroup: true}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&hits); got != 5 {
+		t.Fatalf("fetch 次数=%d, want 5（单轮页数上限）", got)
+	}
+	if len(msgs) != 5 {
+		t.Fatalf("msgs=%d, want 5（每页 1 条）", len(msgs))
 	}
 }
 

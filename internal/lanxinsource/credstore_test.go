@@ -15,6 +15,15 @@ const validBackup = `{"profiles":{"default":{"app_id":"app-x","app_secret":"secr
 	`"redirect_uri":"http://localhost:8765","encoding_key":"enc-1"}},` +
 	`"active_profile":"default"}`
 
+// backupWithTokens 是带 app 凭证与用户 token 的合成备份；user_tokens 为对象、
+// 到期时间为数字，覆盖非字符串字段的合并路径。
+const backupWithTokens = `{"profiles":{"default":{"app_id":"app-x","app_secret":"secret-y",` +
+	`"api_gateway_url":"https://gw.example/v1",` +
+	`"user_token":"ut-backup","refresh_token":"rt-backup","staff_id":"s-9",` +
+	`"user_tokens":{"s-9":{"user_token":"ut-backup","refresh_token":"rt-backup"}},` +
+	`"user_token_expiry":1700000000,"refresh_token_expiry":1800000000}},` +
+	`"active_profile":"default"}`
+
 func writeSynthetic(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
@@ -157,6 +166,78 @@ func TestEnsureCredentialBackupWholeFileOnUnparseableState(t *testing.T) {
 		t.Fatalf("unparseable state must be replaced by backup bytes:\n got %q", got)
 	}
 	assertMode0600(t, statePath)
+}
+
+// TestEnsureCredentialBackupRestoresUserTokens：state 已有 app 凭证但 token
+// 缺失，备份带 token → 合并补齐 user_token/refresh_token/staff_id/
+// user_tokens/到期时间；app 凭证保持当前值不被备份覆盖。
+func TestEnsureCredentialBackupRestoresUserTokens(t *testing.T) {
+	dir := t.TempDir()
+	statePath := writeSynthetic(t, dir, "sdk_state.json",
+		`{"profiles":{"default":{"app_id":"app-cur","app_secret":"secret-cur"}},`+
+			`"active_profile":"default"}`)
+	backupPath := writeSynthetic(t, dir, "credential-backup.json", backupWithTokens)
+
+	restored, err := EnsureCredentialBackup(statePath, backupPath, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored {
+		t.Fatal("expected restored=true for missing tokens")
+	}
+	root, ok := readJSONObject(statePath)
+	if !ok {
+		t.Fatal("merged state is not valid JSON")
+	}
+	p, ok := profileObject(root, "default")
+	if !ok {
+		t.Fatal("merged state lost default profile")
+	}
+	if p["user_token"] != "ut-backup" || p["refresh_token"] != "rt-backup" || p["staff_id"] != "s-9" {
+		t.Fatalf("tokens not restored: user_token=%v refresh_token=%v staff_id=%v",
+			p["user_token"], p["refresh_token"], p["staff_id"])
+	}
+	if tokens, ok := p["user_tokens"].(map[string]any); !ok || len(tokens) == 0 {
+		t.Fatalf("user_tokens not restored: %v", p["user_tokens"])
+	}
+	if p["user_token_expiry"] != float64(1700000000) || p["refresh_token_expiry"] != float64(1800000000) {
+		t.Fatalf("expiries not restored: %v/%v", p["user_token_expiry"], p["refresh_token_expiry"])
+	}
+	// 当前已有 app 凭证不得被备份覆盖。
+	if p["app_id"] != "app-cur" || p["app_secret"] != "secret-cur" {
+		t.Fatalf("current app credentials overwritten: %v/%v", p["app_id"], p["app_secret"])
+	}
+	assertMode0600(t, statePath)
+}
+
+// TestEnsureCredentialBackupKeepsCurrentTokens：当前 refresh_token 非空时不得
+// 被备份覆盖；其余缺失字段仍从备份补齐。
+func TestEnsureCredentialBackupKeepsCurrentTokens(t *testing.T) {
+	dir := t.TempDir()
+	statePath := writeSynthetic(t, dir, "sdk_state.json",
+		`{"profiles":{"default":{"app_id":"app-cur","app_secret":"secret-cur",`+
+			`"refresh_token":"rt-current"}},"active_profile":"default"}`)
+	backupPath := writeSynthetic(t, dir, "credential-backup.json", backupWithTokens)
+
+	restored, err := EnsureCredentialBackup(statePath, backupPath, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored {
+		t.Fatal("expected restored=true for missing user_token")
+	}
+	root, ok := readJSONObject(statePath)
+	if !ok {
+		t.Fatal("merged state is not valid JSON")
+	}
+	p, _ := profileObject(root, "default")
+	if p["refresh_token"] != "rt-current" {
+		t.Fatalf("current refresh_token overwritten: %v", p["refresh_token"])
+	}
+	if p["user_token"] != "ut-backup" || p["staff_id"] != "s-9" {
+		t.Fatalf("missing fields not restored: user_token=%v staff_id=%v",
+			p["user_token"], p["staff_id"])
+	}
 }
 
 // TestEnsureCredentialBackupNoopWithoutBackup：state/backup 都缺失 → false,nil
