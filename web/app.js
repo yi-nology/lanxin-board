@@ -450,7 +450,7 @@ const TABS = ['overview', 'attention', 'pending', 'activity', 'mcp', 'settings']
 const PREF = {
   kind: 'lb.attention.kind',
   sort: 'lb.attention.sort',
-  grouped: 'lb.attention.grouped',
+  grouped: 'lb.attention.grouped.v2',
   pendingVerdict: 'lb.pending.verdict',
   tab: 'lb.tab',
 };
@@ -463,7 +463,7 @@ const view = {
   kind: 'all',
   q: '',
   sort: 'newest',
-  grouped: false,
+  grouped: true,
   pendingVerdict: 'all',
   attentionLimit: ATTENTION_PAGE,
   activityQ: '',
@@ -476,7 +476,7 @@ function loadPrefs() {
     if (kind === 'all' || kind === 'alert' || kind === 'mention') view.kind = kind;
     const sort = localStorage.getItem(PREF.sort);
     if (sort === 'newest' || sort === 'oldest' || sort === 'chat') view.sort = sort;
-    view.grouped = localStorage.getItem(PREF.grouped) === '1';
+    view.grouped = localStorage.getItem(PREF.grouped) !== '0';
     const verdict = localStorage.getItem(PREF.pendingVerdict);
     if (verdict === 'all' || verdict === 'needs_reply' || verdict === 'fyi' || verdict === 'closed' || verdict === 'none') view.pendingVerdict = verdict;
     const tab = localStorage.getItem(PREF.tab);
@@ -1048,7 +1048,7 @@ function renderAttention() {
 
   if (view.grouped) {
     const groups = groupAttentionByChat(sorted);
-    hint.textContent = `共 ${sorted.length} 条 · ${groups.length} 个会话（按会话折叠）`;
+    hint.textContent = `共 ${sorted.length} 条 · ${groups.length} 个会话（按群分组）`;
     more.classList.add('hidden');
     if (!groups.length) {
       list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警或 @我。'));
@@ -1091,9 +1091,13 @@ function attentionGroupCard(g) {
   const wrap = el('section', 'group-card');
   const head = el('div', 'group-head');
   head.appendChild(el('div', 'group-title', g.chatName));
-  if (g.isGroup) head.appendChild(tag('群', 'tag-group'));
+  head.appendChild(tag(g.isGroup ? '群聊' : '私聊', 'tag-group'));
+  const alerts = g.items.filter(i => i.kind === 'alert').length;
+  const mentions = g.items.filter(i => i.kind === 'mention').length;
+  if (alerts) head.appendChild(tag(`${alerts} 告警`, 'tag-alert'));
+  if (mentions) head.appendChild(tag(`${mentions} @我`, 'tag-mention'));
   head.appendChild(tag(`${g.items.length} 条`, 'tag-count'));
-  head.appendChild(el('span', 'muted', timeAgo(g.latest)));
+  head.appendChild(el('span', 'muted', `最新 ${timeAgo(g.latest)}`));
   const spacer = el('span', 'spacer');
   head.appendChild(spacer);
   const expanded = groupState.has(g.key) ? groupState.get(g.key) : g.items.length <= 3;

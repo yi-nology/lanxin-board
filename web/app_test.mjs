@@ -245,6 +245,10 @@ test('app.js wires grouped attention, batch dismiss, prefs and shortcuts', () =>
   assert.ok(src.includes('loadPrefs'), 'missing filter/tab persistence');
   assert.ok(src.includes("e.metaKey || e.ctrlKey"), 'missing keyboard shortcut handling');
   assert.ok(src.includes('loadLatestDigest'), 'missing latest digest load');
+  assert.ok(src.includes("grouped: 'lb.attention.grouped.v2'"), 'grouped view must default on with migrated pref key');
+  assert.ok(src.includes('grouped: true'), 'grouped default missing');
+  assert.ok(src.includes('${alerts} 告警'), 'group header missing alert count');
+  assert.ok(src.includes('${mentions} @我'), 'group header missing mention count');
 });
 
 test('app.js wires toasts, notifications, LLM status and MCP resources', () => {
