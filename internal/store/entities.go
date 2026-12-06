@@ -46,6 +46,11 @@ type Item struct {
 	State          string                      `gorm:"column:state;size:16;index" json:"state"`
 	StateReason    string                      `gorm:"column:state_reason;size:64" json:"state_reason"`
 	MsgKeys        datatypes.JSONSlice[string] `gorm:"column:msg_keys" json:"msg_keys"`
+	// LLM 分诊结果是 advisory（建议性）的：verdict/reason/suggestions 只供
+	// UI 展示，不参与条目状态机；state 仍只由规则/用户操作驱动。
+	LLMVerdict     string                      `gorm:"column:llm_verdict;size:16" json:"llm_verdict"`
+	LLMReason      string                      `gorm:"column:llm_reason;size:512" json:"llm_reason"`
+	LLMSuggestions datatypes.JSONSlice[string] `gorm:"column:llm_suggestions" json:"llm_suggestions"`
 	UpdatedAt      time.Time                   `gorm:"column:updated_at" json:"updated_at"`
 }
 

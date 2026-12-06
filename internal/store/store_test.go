@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/oekit/gormx/migrate"
 )
 
 func newStore(t *testing.T) *Store {
@@ -25,6 +28,109 @@ func TestMigrateIdempotent(t *testing.T) {
 	st := newStore(t)
 	if err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("second migrate should be a no-op, got %v", err)
+	}
+}
+
+// TestMigrateV2FreshSchema 验证全新库一次跑完 V1+V2：三列存在、默认值正确，
+// 且 LLM 字段可读写。
+func TestMigrateV2FreshSchema(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	for _, col := range []string{"llm_verdict", "llm_reason", "llm_suggestions"} {
+		if !st.db.Migrator().HasColumn(&Item{}, col) {
+			t.Fatalf("fresh schema missing column %s", col)
+		}
+	}
+	now := time.Now()
+	it := Item{
+		ID: "pending:v2", Kind: "pending", ChatID: "c1", State: StateNew,
+		FirstSeen: now, LastSeen: now,
+		LLMVerdict: "needs_reply", LLMReason: "对方在等确认",
+		LLMSuggestions: []string{"收到，我看下", "稍后回复你"},
+	}
+	if err := st.UpsertItem(ctx, it); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetItem(ctx, it.ID)
+	if err != nil || got == nil {
+		t.Fatalf("get=%+v err=%v", got, err)
+	}
+	if got.LLMVerdict != it.LLMVerdict || got.LLMReason != it.LLMReason {
+		t.Fatalf("verdict/reason=%q/%q", got.LLMVerdict, got.LLMReason)
+	}
+	if len(got.LLMSuggestions) != 2 || got.LLMSuggestions[0] != "收到，我看下" {
+		t.Fatalf("suggestions=%v", got.LLMSuggestions)
+	}
+}
+
+// TestMigrateUpgradesV1Database 模拟线上 V1 库升级：只执行 V1 建表并写入
+// 一条旧数据，再调用 Migrate；旧行不得丢失，新列按默认值补齐，随后可写。
+func TestMigrateUpgradesV1Database(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "v1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	ctx := context.Background()
+
+	stmts, err := migrate.SplitStatements(initSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range stmts {
+		if strings.TrimSpace(stmt) == "" {
+			continue
+		}
+		if err := st.db.WithContext(ctx).Exec(stmt).Error; err != nil {
+			t.Fatalf("执行 V1: %v", err)
+		}
+	}
+	now := time.Now()
+	if err := st.db.WithContext(ctx).Exec(
+		`INSERT INTO items (id, kind, chat_id, chat_name, is_group, title, snippet,
+		 severity, correlation_key, count, first_seen, last_seen, state, state_reason,
+		 msg_keys, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"pending:legacy", "pending", "c1", "王杰东", 0, "旧标题", "旧正文",
+		"normal", "", 1, now, now, StateNew, "", `["m1"]`, now,
+	).Error; err != nil {
+		t.Fatalf("插入 V1 行: %v", err)
+	}
+
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("升级 V1 库失败: %v", err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("重复 Migrate 应幂等: %v", err)
+	}
+
+	got, err := st.GetItem(ctx, "pending:legacy")
+	if err != nil || got == nil {
+		t.Fatalf("升级后丢失旧行: %+v err=%v", got, err)
+	}
+	if got.Title != "旧标题" || got.ChatName != "王杰东" || got.State != StateNew {
+		t.Fatalf("升级改动了旧数据: %+v", got)
+	}
+	if got.LLMVerdict != "" || got.LLMReason != "" || len(got.LLMSuggestions) != 0 {
+		t.Fatalf("新列默认值异常: %+v", got)
+	}
+	var rawSuggestions string
+	if err := st.db.WithContext(ctx).Raw(
+		`SELECT llm_suggestions FROM items WHERE id = ?`, "pending:legacy").Scan(&rawSuggestions).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rawSuggestions != "[]" {
+		t.Fatalf("llm_suggestions default=%q, want []", rawSuggestions)
+	}
+
+	// 升级后 Upsert 走全字段 Save：nil 建议归一为 []，其他字段保持。
+	got.LLMVerdict = "fyi"
+	got.LLMReason = "知会即可"
+	if err := st.UpsertItem(ctx, *got); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.GetItem(ctx, got.ID)
+	if after.LLMVerdict != "fyi" || after.LLMReason != "知会即可" || after.Title != "旧标题" {
+		t.Fatalf("升级后写入异常: %+v", after)
 	}
 }
 

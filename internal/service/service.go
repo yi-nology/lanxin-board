@@ -74,15 +74,22 @@ type Service struct {
 	lastTick time.Time
 	lastErr  string
 
-	// digestMu 同时保护日报缓存与每日调用预算计数：预算必须在锁内
-	// 读-判-写，否则并发点击会超出上限。
+	// digestMu 保护日报缓存；日报生成串行，避免同一份数据并发重复调用。
 	digestMu    sync.Mutex
 	digestCache map[string]digestCacheEntry
+
+	// budgetMu 保护每日 LLM 调用预算的读-判-写。预算由日报、分诊、建议
+	// 回复共用，必须在同一把锁内自增，否则并发点击会超出上限。
+	budgetMu sync.Mutex
+
+	// suggestMu 保护建议回复的内存缓存（键含 itemID+lastSeen+model）。
+	suggestMu    sync.Mutex
+	suggestCache map[string]suggestCacheEntry
 }
 
 func New(d Deps) *Service {
 	s := &Service{st: d.Store, syn: d.Syncer, hub: d.Hub, audit: d.Audit, lanxin: d.Lanxin, cfg: d.Cfg,
-		digestCache: make(map[string]digestCacheEntry)}
+		digestCache: make(map[string]digestCacheEntry), suggestCache: make(map[string]suggestCacheEntry)}
 	s.llm = d.LLM
 	if s.llm == nil {
 		var cfg appconf.LLM

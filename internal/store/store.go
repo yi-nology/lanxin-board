@@ -21,6 +21,9 @@ import (
 //go:embed migrations/V1__init.sql
 var initSQL string
 
+//go:embed migrations/V2__llm.sql
+var llmSQL string
+
 type Store struct {
 	db *gorm.DB
 }
@@ -55,22 +58,45 @@ func OpenWithOptions(dsn string, opts ...gormx.OpenOption) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+// Migrate 依次执行 V1（建表）与 V2（items 增加 LLM 列）。
+//
+// V1 全部是 CREATE ... IF NOT EXISTS，可重复执行；V2 是 ALTER TABLE ADD
+// COLUMN，SQLite 重复加列会报 duplicate column name。这里对 V2 使用
+// migrate.IsIgnorableError 跳过「列已存在」，因此 Migrate 对全新库、
+// 已有 V1 库（升级）以及重复调用都幂等；升级不会改动既有行，新列由
+// DEFAULT 填充。
 func (s *Store) Migrate(ctx context.Context) error {
-	stmts, err := migrate.SplitStatements(initSQL)
-	if err != nil {
-		return fmt.Errorf("解析迁移脚本: %w", err)
-	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, st := range stmts {
-			if strings.TrimSpace(st) == "" {
-				continue
-			}
-			if err := tx.Exec(st).Error; err != nil {
-				return fmt.Errorf("执行迁移语句失败: %w", err)
-			}
+		if err := execMigration(tx, "V1__init.sql", initSQL, false); err != nil {
+			return err
+		}
+		if err := execMigration(tx, "V2__llm.sql", llmSQL, true); err != nil {
+			return err
 		}
 		return nil
 	})
+}
+
+// execMigration 按分号切分并逐条执行脚本。skipIgnorable 为 true 时把
+// 「已存在」类错误（重复列/重复索引）视为已应用；其它错误一律上抛，
+// 避免 schema 半升级却静默成功。
+func execMigration(tx *gorm.DB, name, script string, skipIgnorable bool) error {
+	stmts, err := migrate.SplitStatements(script)
+	if err != nil {
+		return fmt.Errorf("解析迁移脚本 %s: %w", name, err)
+	}
+	for _, st := range stmts {
+		if strings.TrimSpace(st) == "" {
+			continue
+		}
+		if err := tx.Exec(st).Error; err != nil {
+			if skipIgnorable && migrate.IsIgnorableError(err) {
+				continue
+			}
+			return fmt.Errorf("执行迁移脚本 %s 失败: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close(context.Context) error {
@@ -109,6 +135,11 @@ func (s *Store) UpsertItem(ctx context.Context, it Item) error {
 	// 与 schema 声明的默认值语义一致。
 	if it.MsgKeys == nil {
 		it.MsgKeys = datatypes.JSONSlice[string]{}
+	}
+	// 同 msg_keys：llm_suggestions 列是 NOT NULL DEFAULT '[]'，nil 会写成
+	// SQL NULL 触发约束失败。nil 归一为空切片，语义与「暂无建议」一致。
+	if it.LLMSuggestions == nil {
+		it.LLMSuggestions = datatypes.JSONSlice[string]{}
 	}
 	return s.db.WithContext(ctx).Save(&it).Error
 }

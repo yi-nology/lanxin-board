@@ -177,9 +177,11 @@ func (s *Service) Digest(ctx context.Context, force bool) (DigestResult, error) 
 	return res, nil
 }
 
-// reserveLLMCall 在 digestMu 内原子地读-判-写当日计数。返回 false 表示
-// 预算已用完（0 预算同样视为用完）。
+// reserveLLMCall 在 budgetMu 内原子地读-判-写当日计数，返回 false 表示
+// 预算已用完（0 预算同样视为用完）。日报/分诊/建议回复共用同一计数键。
 func (s *Service) reserveLLMCall(ctx context.Context, now time.Time) (bool, error) {
+	s.budgetMu.Lock()
+	defer s.budgetMu.Unlock()
 	budget := 0
 	if s.llm != nil {
 		budget = s.llm.DailyCallBudget()

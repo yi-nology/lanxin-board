@@ -75,8 +75,31 @@ export LANXIN_BOARD_LLM_KEY=...   # 不设置则始终走规则摘要
   时私聊条目完全不外送。请求/响应正文不写日志；错误只记录状态码/分类。
 - **降级**：规则摘要只在本机生成，保留真实会话名，并在开头标注
   `（规则摘要：LLM 未启用/预算已用完/调用失败）`。
-- **后续**：服务端 LLM 分诊/建议回复尚未实现；MCP 提供 `lanxin-triage` prompt，
-  分诊与回复草稿由客户端模型按提示词完成，`lanxin_digest` 仍是规则统计工具。
+
+### AI 分诊与建议回复
+
+分诊与建议回复复用同一 LLM 客户端、化名规则、每日预算和安全边界：
+
+- **分诊**：`POST /api/triage`（需 board token，请求体 `{}`）取最近 20 条未处理
+  待回复条目，一次调用返回 `needs_reply|fyi|closed` 结论并写回条目的
+  `llm_verdict`/`llm_reason`；响应 `{triaged, needs_reply, fyi, closed, model}`。
+  结论是 **advisory（建议性）**：只供 UI 标注，不改变条目状态、不自动忽略或
+  隐藏，用户仍按 `dismiss`/`done` 显式处理。没有待回复条目时返回全 0 且不
+  调用 LLM；未配置 key 返回 503 `LLM 未配置`；当日预算用完返回 429
+  `今日 LLM 预算已用完`。
+- **建议回复**：`POST /api/items/{id}/suggest`（需 board token）仅对
+  `kind=pending` 且 `state=new` 的条目生成 1-3 条中文回复草稿，返回
+  `{"suggestions":[...]}` 并写入 `items.llm_suggestions`。草稿只展示，
+  **绝不自动发送**；真正发送仍走 `POST /api/reply`（群聊必须 `confirm=true`）。
+  内存缓存 30 分钟，键为 `条目 ID + lastSeen + model`，重复点击不重复扣预算。
+- **预算**：分诊/建议回复与日报共用 `meta` 表 `llm_calls:YYYY-MM-DD` 计数；
+  一次分诊或一次建议生成各计 1 次，缓存命中不计数。`GET /api/llm/status`
+  的 `used_today` 因此包含这三类调用。
+- **隐私**：出站提示词同样先化名会话名（同事A/群A…）、摘要截断 500 字；
+  请求/响应正文不写日志。
+
+MCP 的 `lanxin-triage` prompt 仍是客户端模型侧的轻量流程，不调用上述接口；
+无论走 HTTP/UI 还是 MCP prompt，回复草稿都必须由用户明确确认后才能发送。
 
 ## 数据与安全
 
@@ -178,8 +201,9 @@ mcp:
 
 MCP 返回的是**完整消息正文**，没有 LLM 日报的 500 字符截断与化名控制；请把 MCP
 结果视为敏感数据，不要外发。`lanxin_digest` 只做规则统计（摘要内正文截断到 160
-字符并继续按不可信内容包裹），不是 LLM 日报；服务端 LLM 分诊/回复建议尚未实现，
-`lanxin-triage` 只是把分诊流程交给客户端模型执行。
+字符并继续按不可信内容包裹），不是 LLM 日报。服务端 AI 分诊/建议回复已通过
+`POST /api/triage` 与 `POST /api/items/{id}/suggest` 提供（advisory、不自动发送）；
+`lanxin-triage` prompt 仍把分诊流程交给客户端模型执行。
 
 Web 看板通过 `GET /api/mcp/info`（需 board token）获取可执行文件路径、`mcp`
 参数、token 路径、`allow_send`、白名单、工具清单、资源清单与提示词清单；MCP
@@ -190,5 +214,5 @@ Web 看板通过 `GET /api/mcp/info`（需 board token）获取可执行文件�
 ## P1 范围 / P2 / P3
 
 - P1：同步（bootstrap + 120s tick + 停机补齐）、规则（告警/@我/待回复）、本地看板（SSE 实时）、快捷回复/撤回/忽略/已处理、发送审计链。
-- P2：LLM 日报与 `GET /api/llm/status`，密钥通过 `LANXIN_BOARD_LLM_KEY`（对应配置 `llm.api_key_env`）提供。**已实现日报（Web 概览「今日总结」）与状态接口；服务端分诊/回复建议尚未实现，MCP 用 `lanxin-triage` prompt 由客户端模型完成。**
+- P2：LLM 日报、AI 分诊/建议回复与 `GET /api/llm/status`，密钥通过 `LANXIN_BOARD_LLM_KEY`（对应配置 `llm.api_key_env`）提供。**已实现日报（Web 概览「今日总结」）、服务端分诊/建议回复与状态接口；MCP 的 `lanxin-triage` prompt 仍由客户端模型完成分类。**
 - P3：MCP stdio 服务端（`lanxin-board mcp`）、工具/资源/提示词、`/api/mcp/info` 与 `skills/lanxin-board/SKILL.md` playbook；发送默认关闭。

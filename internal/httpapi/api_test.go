@@ -747,6 +747,14 @@ func TestLLMStatusReadsTodayBudget(t *testing.T) {
 // newTestAPIWithLLM 构造一个启用 LLM 的 API 栈（httptest 假网关）。
 func newTestAPIWithLLM(t *testing.T, baseURL, model string, budget int) (*server.Hertz, *store.Store) {
 	t.Helper()
+	h, st, _ := newTestAPIWithLLMStack(t, baseURL, model, budget)
+	return h, st
+}
+
+// newTestAPIWithLLMStack 额外返回审计文件路径，用于断言分诊/建议回复
+// 不会写入 reply 审计（即没有消息外发）。
+func newTestAPIWithLLMStack(t *testing.T, baseURL, model string, budget int) (*server.Hertz, *store.Store, string) {
+	t.Helper()
 	t.Setenv("LANXIN_BOARD_TEST_LLM_KEY", "test-key")
 	client, err := llmx.New(appconf.LLM{
 		BaseURL:         baseURL,
@@ -762,8 +770,8 @@ func newTestAPIWithLLM(t *testing.T, baseURL, model string, budget int) (*server
 		Mcp: appconf.Mcp{},
 		LLM: appconf.LLM{Model: model, IncludePrivate: true, DailyCallBudget: budget},
 	}
-	_, h, st, _ := newTestAPIStackWithCfg(t, testToken, nil, cfg, client)
-	return h, st
+	_, h, st, auditPath := newTestAPIStackWithCfg(t, testToken, nil, cfg, client)
+	return h, st, auditPath
 }
 
 func postDigestForTest(h *server.Hertz, body string) *ut.ResponseRecorder {
@@ -872,5 +880,211 @@ func TestDigestEndpointLLMCacheAndForce(t *testing.T) {
 	}
 	if r3.Data.Cached || calls != 2 || r3.Data.LLMStatus != "ok" {
 		t.Fatalf("third=%+v calls=%d", r3.Data, calls)
+	}
+}
+
+func postTriageForTest(h *server.Hertz) *ut.ResponseRecorder {
+	return jsonReq(h, http.MethodPost, "/api/triage", `{}`,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+}
+
+type triageResp struct {
+	Code int                  `json:"code"`
+	Data service.TriageResult `json:"data"`
+}
+
+// TestTriageEndpointAuthAndDisabled：两个新端点都要求 board token；未配置
+// LLM 时 /api/triage 必须显式 503 并给出原因，而不是静默返回 0。
+func TestTriageEndpointAuthAndDisabled(t *testing.T) {
+	_, h, st, _ := newTestAPIStack(t, testToken, nil, appconf.Mcp{})
+	now := time.Now()
+	if err := st.UpsertItem(context.Background(), store.Item{
+		ID: "pending:1", Kind: "pending", ChatID: "p1", ChatName: "王杰东",
+		Title: "方案", Snippet: "还在吗", State: store.StateNew,
+		FirstSeen: now, LastSeen: now, MsgKeys: []string{"k1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 未带 token：401（含 suggest 路由）。
+	if w := jsonReq(h, http.MethodPost, "/api/triage", `{}`); w.Code != 401 {
+		t.Fatalf("triage no token: code=%d body=%s", w.Code, w.Body.String())
+	}
+	if w := jsonReq(h, http.MethodPost, "/api/items/pending:1/suggest", ""); w.Code != 401 {
+		t.Fatalf("suggest no token: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	w := postTriageForTest(h)
+	if w.Code != 503 {
+		t.Fatalf("disabled triage: code=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "LLM 未配置") {
+		t.Fatalf("503 必须说明原因: %s", w.Body.String())
+	}
+}
+
+// TestTriageEndpointSuccessAdvisory：假网关返回两条结论；接口返回计数，
+// 条目只写 advisory 字段，状态不变，审计中没有 reply（无消息外发）。
+func TestTriageEndpointSuccessAdvisory(t *testing.T) {
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		content := `[
+			{"item_id":"pending:1","verdict":"needs_reply","reason":"需要确认"},
+			{"item_id":"pending:2","verdict":"closed","reason":"已完成"}
+		]`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"content": content}}},
+		})
+	}))
+	defer ts.Close()
+
+	h, st, auditPath := newTestAPIWithLLMStack(t, ts.URL, "fake-model", 10)
+	now := time.Now()
+	for i, id := range []string{"pending:1", "pending:2"} {
+		if err := st.UpsertItem(context.Background(), store.Item{
+			ID: id, Kind: "pending", ChatID: id, ChatName: "同事" + id,
+			Title: "标题", Snippet: "正文", State: store.StateNew,
+			FirstSeen: now, LastSeen: now.Add(-time.Duration(i) * time.Minute),
+			MsgKeys: []string{"k" + id},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := postTriageForTest(h)
+	if w.Code != 200 {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp triageResp
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Code != 0 {
+		t.Fatalf("envelope=%s", w.Body.String())
+	}
+	if resp.Data.Triaged != 2 || resp.Data.NeedsReply != 1 || resp.Data.Closed != 1 ||
+		resp.Data.FYI != 0 || resp.Data.Model != "fake-model" {
+		t.Fatalf("data=%+v", resp.Data)
+	}
+	if calls != 1 {
+		t.Fatalf("calls=%d", calls)
+	}
+
+	first, _ := st.GetItem(context.Background(), "pending:1")
+	second, _ := st.GetItem(context.Background(), "pending:2")
+	if first.LLMVerdict != "needs_reply" || second.LLMVerdict != "closed" {
+		t.Fatalf("verdicts=%q/%q", first.LLMVerdict, second.LLMVerdict)
+	}
+	if first.State != store.StateNew || second.State != store.StateNew {
+		t.Fatalf("state changed: %s/%s", first.State, second.State)
+	}
+
+	auditBody, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(auditBody), `"action":"reply"`) {
+		t.Fatalf("triage must not send messages, audit=%s", auditBody)
+	}
+}
+
+type suggestResp struct {
+	Code int `json:"code"`
+	Data struct {
+		Suggestions []string `json:"suggestions"`
+	} `json:"data"`
+}
+
+// TestSuggestEndpointSuccessCacheAndAudit：建议回复成功返回、第二次命中
+// 内存缓存（上游只调用一次）、结果持久化到条目，且没有 reply 审计。
+func TestSuggestEndpointSuccessCacheAndAudit(t *testing.T) {
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		content := `{"suggestions":["收到，我看一下","稍后回复你"]}`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"content": content}}},
+		})
+	}))
+	defer ts.Close()
+
+	h, st, auditPath := newTestAPIWithLLMStack(t, ts.URL, "fake-model", 10)
+	now := time.Now()
+	if err := st.UpsertItem(context.Background(), store.Item{
+		ID: "pending:1", Kind: "pending", ChatID: "p1", ChatName: "王杰东",
+		Title: "方案", Snippet: "还在吗", State: store.StateNew,
+		FirstSeen: now, LastSeen: now, MsgKeys: []string{"k1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	post := func() *ut.ResponseRecorder {
+		return jsonReq(h, http.MethodPost, "/api/items/pending:1/suggest", "",
+			ut.Header{Key: "X-Board-Token", Value: testToken})
+	}
+	w := post()
+	if w.Code != 200 {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp suggestResp
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Code != 0 || len(resp.Data.Suggestions) != 2 ||
+		resp.Data.Suggestions[0] != "收到，我看一下" {
+		t.Fatalf("resp=%+v body=%s", resp, w.Body.String())
+	}
+	if calls != 1 {
+		t.Fatalf("calls=%d", calls)
+	}
+	got, _ := st.GetItem(context.Background(), "pending:1")
+	if len(got.LLMSuggestions) != 2 || got.LLMSuggestions[1] != "稍后回复你" {
+		t.Fatalf("persisted=%v", got.LLMSuggestions)
+	}
+	if got.State != store.StateNew {
+		t.Fatalf("state=%s", got.State)
+	}
+
+	w = post()
+	if w.Code != 200 {
+		t.Fatalf("second code=%d body=%s", w.Code, w.Body.String())
+	}
+	if calls != 1 {
+		t.Fatalf("cache miss: calls=%d", calls)
+	}
+
+	auditBody, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(auditBody), `"action":"reply"`) {
+		t.Fatalf("suggest must not send messages, audit=%s", auditBody)
+	}
+}
+
+// TestSuggestEndpointValidation：不存在 404、非 pending 400，均由 service
+// 映射为 BizError；响应不包含消息正文。
+func TestSuggestEndpointValidation(t *testing.T) {
+	_, h, st, _ := newTestAPIStack(t, testToken, nil, appconf.Mcp{})
+	now := time.Now()
+	if err := st.UpsertItem(context.Background(), store.Item{
+		ID: "alert:1", Kind: "alert", ChatID: "g1", ChatName: "项目群",
+		Title: "告警", Snippet: "失败", State: store.StateNew,
+		FirstSeen: now, LastSeen: now, MsgKeys: []string{"k1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	post := func(id string) *ut.ResponseRecorder {
+		return jsonReq(h, http.MethodPost, "/api/items/"+id+"/suggest", "",
+			ut.Header{Key: "X-Board-Token", Value: testToken})
+	}
+	if w := post("missing"); w.Code != 404 {
+		t.Fatalf("missing: code=%d body=%s", w.Code, w.Body.String())
+	}
+	if w := post("alert:1"); w.Code != 400 {
+		t.Fatalf("non-pending: code=%d body=%s", w.Code, w.Body.String())
 	}
 }

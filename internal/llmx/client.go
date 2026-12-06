@@ -37,9 +37,14 @@ const (
 	requestTimeout    = 30 * time.Second
 	digestMaxTokens   = 900
 	digestTemperature = 0.2
-	maxAttempts       = 3
-	initialBackoff    = 1 * time.Second
-	maxBackoff        = 4 * time.Second
+	// 分诊/建议回复的采样参数：分诊要稳定，建议可以略高温度。
+	triageMaxTokens    = 900
+	triageTemperature  = 0.1
+	suggestMaxTokens   = 600
+	suggestTemperature = 0.5
+	maxAttempts        = 3
+	initialBackoff     = 1 * time.Second
+	maxBackoff         = 4 * time.Second
 )
 
 var (
@@ -162,14 +167,65 @@ func (c *Client) Digest(ctx context.Context, in DigestInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	content, err := c.chat(ctx, prompt, digestTemperature, digestMaxTokens)
+	if err != nil {
+		return "", err
+	}
+	return parseDigestContent(content)
+}
+
+// Triage 对一批待回复条目做分诊。输入先经化名/截断；返回的结论只包含
+// 合法枚举且 item_id 必须命中入参集合。空输入不发请求。
+func (c *Client) Triage(ctx context.Context, in TriageInput) ([]TriageVerdict, error) {
+	if !c.Enabled() {
+		return nil, ErrDisabled
+	}
+	if len(in.Items) == 0 {
+		return []TriageVerdict{}, nil
+	}
+	prompt, err := BuildTriagePrompt(in)
+	if err != nil {
+		return nil, err
+	}
+	content, err := c.chat(ctx, prompt, triageTemperature, triageMaxTokens)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]struct{}, len(in.Items))
+	for _, it := range in.Items {
+		allowed[it.ID] = struct{}{}
+	}
+	return parseTriageVerdicts(content, allowed)
+}
+
+// Suggest 为单条待回复消息生成 1-3 条建议回复。草稿只返回给调用方展示，
+// 本方法不发送任何消息。
+func (c *Client) Suggest(ctx context.Context, item TriageItem) ([]string, error) {
+	if !c.Enabled() {
+		return nil, ErrDisabled
+	}
+	prompt, err := BuildSuggestPrompt(item)
+	if err != nil {
+		return nil, err
+	}
+	content, err := c.chat(ctx, prompt, suggestTemperature, suggestMaxTokens)
+	if err != nil {
+		return nil, err
+	}
+	return parseSuggestions(content)
+}
+
+// chat 执行一次 chat/completions 并返回首个 choice 的文本。请求/响应正文
+// 不写日志；错误只保留状态码/分类（由 do 构造）。
+func (c *Client) chat(ctx context.Context, prompt Prompt, temperature float64, maxTokens int) (string, error) {
 	payload, err := json.Marshal(chatRequest{
 		Model: c.Model(),
 		Messages: []chatMessage{
 			{Role: "system", Content: prompt.System},
 			{Role: "user", Content: prompt.User},
 		},
-		Temperature: digestTemperature,
-		MaxTokens:   digestMaxTokens,
+		Temperature: temperature,
+		MaxTokens:   maxTokens,
 	})
 	if err != nil {
 		return "", fmt.Errorf("llm: 序列化请求失败: %w", err)
@@ -183,10 +239,14 @@ func (c *Client) Digest(ctx context.Context, in DigestInput) (string, error) {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return "", ErrInvalidResponse
 	}
-	if len(resp.Choices) == 0 || strings.TrimSpace(resp.Choices[0].Message.Content) == "" {
+	if len(resp.Choices) == 0 {
 		return "", ErrEmptyResponse
 	}
-	return parseDigestContent(resp.Choices[0].Message.Content)
+	content := strings.TrimSpace(resp.Choices[0].Message.Content)
+	if content == "" {
+		return "", ErrEmptyResponse
+	}
+	return content, nil
 }
 
 // do 执行一次 POST /chat/completions，内部按 429/5xx/超时重试。

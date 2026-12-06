@@ -63,9 +63,11 @@ func (a *API) Register(h *server.Hertz) {
 	api.POST("/items/:id/dismiss", a.itemAction("dismiss"))
 	api.POST("/items/:id/done", a.itemAction("done"))
 	api.POST("/items/:id/reopen", a.itemAction("reopen"))
+	api.POST("/items/:id/suggest", a.postItemSuggest)
 	api.POST("/reply", a.postReply)
 	api.POST("/revoke", a.postRevoke)
 	api.POST("/scan", a.postScan)
+	api.POST("/triage", a.postTriage)
 	api.POST("/digest", a.postDigest)
 	api.GET("/digest/latest", a.getLatestDigest)
 	api.GET("/llm/status", a.getLLMStatus)
@@ -432,6 +434,33 @@ func (a *API) postScan(ctx context.Context, c *app.RequestContext) {
 		"messages": res.Messages, "chatsActive": res.ChatsActive,
 		"errors": res.Errors, "itemChanges": res.ItemChanges,
 	})
+}
+
+// postTriage 对待回复条目做 advisory 分诊。请求体为 {}；无待回复条目时
+// 返回 triaged=0，LLM 未配置 503、预算用完 429。
+func (a *API) postTriage(ctx context.Context, c *app.RequestContext) {
+	var req struct{}
+	if err := validatorh.BindJSON(c, &req); err != nil {
+		mw.ErrorResp(c, 400, err.Error())
+		return
+	}
+	res, err := a.svc.Triage(ctx)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, res)
+}
+
+// postItemSuggest 为单条待回复条目生成建议回复草稿。草稿只返回/持久化，
+// 绝不自动发送；itemID 对应的条目状态由 service 校验（404/400）。
+func (a *API) postItemSuggest(ctx context.Context, c *app.RequestContext) {
+	suggestions, err := a.svc.Suggest(ctx, c.Param("id"))
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, map[string]any{"suggestions": suggestions})
 }
 
 // postDigest 生成今日总结。force=true 跳过缓存并重新调用 LLM；无 key、
