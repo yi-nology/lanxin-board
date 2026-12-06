@@ -117,7 +117,7 @@ claude mcp add lanxin-board -- "$HOME/.local/bin/lanxin-board" mcp
 ZCode/其他客户端把 `mcp.json` 里的 `mcpServers` 合并进自己的配置即可。MCP 进程
 只调用本机 daemon 的 HTTP API，所以 **daemon 必须先运行**。
 
-MCP 默认 17 个工具（开启发送后 18 个）、4 个资源、3 个提示词；看板「MCP」页会
+MCP 默认 18 个工具（开启发送后 19 个）、4 个资源、4 个提示词；看板「MCP」页会
 展示当前实际注册清单。
 
 ## 7. doctor 自检

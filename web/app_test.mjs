@@ -345,3 +345,16 @@ test('settings exposes a rules.yaml editor with save and reset', () => {
   assert.ok(src.includes('saveRules(true)'), 'reset must go through saveRules');
   assert.ok(!src.includes('innerHTML'), 'rules editor must not use innerHTML');
 });
+
+// 可视化规则表单：字段由 RULE_FORM_FIELDS 渲染，保存走 /api/rules/form。
+test('settings exposes a visual rules form', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="rules-form"'), 'missing visual rules container');
+  assert.ok(html.includes('id="rules-form-save"'), 'missing visual rules save');
+  assert.ok(src.includes('RULE_FORM_FIELDS'), 'missing field schema');
+  assert.ok(src.includes('function renderRuleForm'), 'missing form renderer');
+  assert.ok(src.includes('function saveRulesForm'), 'missing form saver');
+  assert.ok(src.includes("api('/api/rules/form')"), 'missing form API call');
+  assert.ok(!src.includes('innerHTML'), 'visual rules form must not use innerHTML');
+});

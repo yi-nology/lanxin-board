@@ -196,19 +196,27 @@
           <h2>关注规则</h2>
           <span id="rules-status" class="hint" aria-live="polite"></span>
         </div>
-        <p class="muted">编辑 <code>rules.yaml</code>：告警/@我、静音、会话范围、待回复与动态过滤。严格模式，未知键或非法正则会拒绝保存；保存后热替换，下一轮同步生效。</p>
-        <div class="rules-toolbar">
-          <select id="rules-preset" class="select" aria-label="载入规则预设">
-            <option value="">载入预设…</option>
-          </select>
-          <span class="hint">载入后不会自动保存</span>
-        </div>
-        <textarea id="rules-editor" class="rules-editor" spellcheck="false" aria-label="关注规则 YAML"></textarea>
+        <p class="muted">常用规则可视化编辑；化解/归并/结束语等高级字段在「高级 YAML」。保存后热替换，下一轮同步生效。</p>
+        <div id="rules-form" class="rules-form"></div>
         <div class="btn-row">
-          <button id="rules-reload" class="btn">重新加载</button>
-          <button id="rules-save" class="btn btn-primary">保存</button>
-          <button id="rules-reset" class="btn btn-danger">恢复默认</button>
+          <button id="rules-form-save" class="btn btn-primary">保存可视化规则</button>
+          <span id="rules-form-status" class="hint" aria-live="polite"></span>
         </div>
+        <details class="rules-advanced">
+          <summary>高级 YAML / 预设</summary>
+          <div class="rules-toolbar">
+            <select id="rules-preset" class="select" aria-label="载入规则预设">
+              <option value="">载入预设…</option>
+            </select>
+            <span class="hint">载入后不会自动保存</span>
+          </div>
+          <textarea id="rules-editor" class="rules-editor" spellcheck="false" aria-label="关注规则 YAML"></textarea>
+          <div class="btn-row">
+            <button id="rules-reload" class="btn">重新加载</button>
+            <button id="rules-save" class="btn btn-primary">保存 YAML</button>
+            <button id="rules-reset" class="btn btn-danger">恢复默认</button>
+          </div>
+        </details>
       </section>
       <section class="panel">
         <h2>通知</h2>

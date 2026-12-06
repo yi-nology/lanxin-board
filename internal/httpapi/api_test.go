@@ -643,8 +643,8 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 	if !strings.HasSuffix(resp.Data.TokenPath, "board-token") {
 		t.Fatalf("token_path=%q", resp.Data.TokenPath)
 	}
-	if len(resp.Data.Tools) != 17 {
-		t.Fatalf("tools=%d, want 17 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
+	if len(resp.Data.Tools) != 18 {
+		t.Fatalf("tools=%d, want 18 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
 	}
 	if resp.Data.Tools[0].Name != "lanxin_state" {
 		t.Fatalf("first tool=%q", resp.Data.Tools[0].Name)
@@ -657,8 +657,9 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 			t.Fatalf("tool %q missing description", tool.Name)
 		}
 	}
-	if len(resp.Data.Prompts) != 3 || resp.Data.Prompts[0].Name != "lanxin-daily-brief" ||
-		resp.Data.Prompts[1].Name != "lanxin-triage" || resp.Data.Prompts[2].Name != "lanxin-reply-draft" {
+	if len(resp.Data.Prompts) != 4 || resp.Data.Prompts[0].Name != "lanxin-daily-brief" ||
+		resp.Data.Prompts[1].Name != "lanxin-triage" || resp.Data.Prompts[2].Name != "lanxin-reply-draft" ||
+		resp.Data.Prompts[3].Name != "lanxin-rule-builder" {
 		t.Fatalf("prompts=%+v", resp.Data.Prompts)
 	}
 	for _, prompt := range resp.Data.Prompts {
@@ -1172,5 +1173,35 @@ func TestRulesAPIGetPutValidateReset(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"ops"`) ||
 		!strings.Contains(w.Body.String(), `"id":"release"`) {
 		t.Fatalf("rule presets: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestRulesFormAPI(t *testing.T) {
+	_, h, _, _ := newTestAPIStack(t, testToken, nil, appconf.Mcp{})
+	token := ut.Header{Key: "X-Board-Token", Value: testToken}
+
+	w := doReq(h, http.MethodGet, "/api/rules/form", nil, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"mute_chats"`) ||
+		!strings.Contains(w.Body.String(), `"pending"`) {
+		t.Fatalf("rules form: code=%d body=%s", w.Code, w.Body.String())
+	}
+	body := `{"mute_chats":["^噪音"],"pending":{"sender_deny":["^noreply$"],"text_deny":["广告"]},"activity":{"exclude_patterns":["^心跳"]}}`
+	w = jsonReq(h, http.MethodPut, "/api/rules/form", body, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"saved":true`) {
+		t.Fatalf("save form: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doReq(h, http.MethodGet, "/api/rules", nil, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "mute_chats") ||
+		!strings.Contains(w.Body.String(), "心跳") {
+		t.Fatalf("form yaml readback: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = jsonReq(h, http.MethodPut, "/api/rules/form", `{"mute_chats":["["]}`, token)
+	if w.Code != 400 {
+		t.Fatalf("invalid form: code=%d body=%s", w.Code, w.Body.String())
+	}
+	// 清理：恢复默认，避免测试间共享目录残留（每个测试独立 temp，仍保持语义明确）。
+	w = jsonReq(h, http.MethodPut, "/api/rules", `{"content":""}`, token)
+	if w.Code != 200 {
+		t.Fatalf("reset rules: code=%d body=%s", w.Code, w.Body.String())
 	}
 }

@@ -23,7 +23,10 @@ lanxin-board rules validate   # 按 daemon 同样的严格模式校验
 
 看板「设置 → 关注规则」也可以直接编辑并保存（`GET/PUT /api/rules`）；保存时会
 先按同样严格模式校验，通过后原子写入，并热替换规则引擎（下一轮同步生效）。
-编辑器上方的「载入预设」可一键填入运维/个人/发布示例，仍需点击保存。
+设置页默认是**可视化表单**：静音、告警/艾特会话范围、待回复过滤、动态过滤都可以逐条添加/删除，保存时保留化解/归并/结束语等高级字段。
+「高级 YAML / 预设」里可以编辑完整规则，或一键填入运维/个人/发布示例，仍需点击保存。
+AI 客户端可通过 MCP `lanxin_rules`（get/set/reset，set/reset 必须 confirm=true）
+读取/修改规则；`lanxin-rule-builder` prompt 固化了「先读、提最小改动、用户确认后保存」的流程。
 
 示例规则在 [`examples/rules/`](../examples/rules/)：`ops.yaml`（运维）、
 `personal.yaml`（个人降噪）、`release.yaml`（发布/上线）。

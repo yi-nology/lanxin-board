@@ -692,3 +692,52 @@ func (s *Service) applyRules(eng *rules.Engine) bool {
 	s.syn.SetRules(eng)
 	return false
 }
+
+// RulesForm 返回设置页可视化编辑器的规则子集（从当前生效配置合并默认值）。
+func (s *Service) RulesForm() (rules.Form, error) {
+	path := s.RulesFilePath()
+	if path == "" {
+		return rules.Form{}, bizerr.NewBadRequestError("配置未加载，无法定位规则文件")
+	}
+	name := strings.TrimSpace(s.rulesName)
+	if name == "" {
+		name = "我"
+	}
+	maxAge := time.Duration(0)
+	if s.cfg != nil {
+		maxAge = s.cfg.Pending.MaxAge
+	}
+	eng, err := rules.LoadWithMaxAge(path, name, maxAge)
+	if err != nil {
+		return rules.Form{}, bizerr.NewBadRequestError("规则无效: " + err.Error())
+	}
+	return rules.FormFromConfig(eng.Config()), nil
+}
+
+// SaveRulesForm 把可视化表单覆盖到当前生效配置（保留高级字段），
+// 序列化后走 SaveRules 的严格校验/原子写/热替换。
+func (s *Service) SaveRulesForm(form rules.Form) (bool, error) {
+	path := s.RulesFilePath()
+	if path == "" {
+		return true, bizerr.NewBadRequestError("配置未加载，无法定位规则文件")
+	}
+	name := strings.TrimSpace(s.rulesName)
+	if name == "" {
+		name = "我"
+	}
+	maxAge := time.Duration(0)
+	if s.cfg != nil {
+		maxAge = s.cfg.Pending.MaxAge
+	}
+	eng, err := rules.LoadWithMaxAge(path, name, maxAge)
+	if err != nil {
+		return true, bizerr.NewBadRequestError("规则无效: " + err.Error())
+	}
+	cfg := eng.Config()
+	form.Apply(&cfg)
+	b, err := rules.MarshalConfig(cfg)
+	if err != nil {
+		return true, err
+	}
+	return s.SaveRules(string(b))
+}

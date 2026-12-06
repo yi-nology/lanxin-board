@@ -59,16 +59,16 @@ type Config struct {
 // PendingRules 控制哪些私聊消息可以生成待回复条目。
 // 群聊仍不生成 pending：避免把群聊噪音误判成必须逐条回复的事项。
 type PendingRules struct {
-	SenderDeny []string `yaml:"sender_deny"`
-	TextDeny   []string `yaml:"text_deny"`
+	SenderDeny []string `yaml:"sender_deny" json:"sender_deny"`
+	TextDeny   []string `yaml:"text_deny" json:"text_deny"`
 }
 
 // ActivityRules 控制「动态」视图隐藏哪些消息。只影响动态列表，不影响
 // 消息入库、搜索或条目的上下文。
 type ActivityRules struct {
-	ExcludeChats    []string `yaml:"exclude_chats"`
-	ExcludeSenders  []string `yaml:"exclude_senders"`
-	ExcludePatterns []string `yaml:"exclude_patterns"`
+	ExcludeChats    []string `yaml:"exclude_chats" json:"exclude_chats"`
+	ExcludeSenders  []string `yaml:"exclude_senders" json:"exclude_senders"`
+	ExcludePatterns []string `yaml:"exclude_patterns" json:"exclude_patterns"`
 }
 
 // ItemStore 是规则引擎需要的条目存储能力（internal/store.Store 已满足）。
@@ -108,6 +108,11 @@ type Engine struct {
 	activityChatExcludeRe   *regexp.Regexp
 	activitySenderExcludeRe *regexp.Regexp
 	activityTextExcludeRe   *regexp.Regexp
+}
+
+// Config 返回构建引擎时的有效配置（切片为只读副本使用）。
+func (e *Engine) Config() Config {
+	return e.cfg
 }
 
 // DefaultYAML 返回内嵌默认规则的副本（供 CLI init/show 使用）。

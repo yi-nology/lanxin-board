@@ -140,7 +140,7 @@ lanxin-board rules init       # 写入带注释的默认规则（不覆盖）
 lanxin-board rules validate   # 严格模式校验
 ```
 
-也可以在「设置 → 关注规则」里直接编辑保存，或从「载入预设」填入运维/个人/发布示例；保存时同样严格校验，并热替换规则引擎（正在进行的同步轮次结束后生效）。
+「设置 → 关注规则」默认是可视化表单（静音、会话范围、待回复/动态过滤逐条添加），「高级 YAML / 预设」可编辑完整规则或载入运维/个人/发布示例；保存时严格校验并热替换规则引擎（正在进行的同步轮次结束后生效）。
 
 待回复时效由 `config.yaml` 的 `pending.max_age` 决定：它有 72h 默认值且范围限定为 1h–720h（0 会被拒绝），daemon 启动时总是用它覆盖规则引擎的时效，因此 `rules.yaml` 的 `max_age` 在 daemon 下恒被覆盖、不生效（只有直接调用规则引擎 `rules.Load` 且不传 `max_age` 时才作为回退）。
 
@@ -245,7 +245,7 @@ Claude Code 命令形式：
 claude mcp add lanxin-board -- /abs/path/to/lanxin-board mcp
 ```
 
-工具分级（默认 17 个；`mcp.allow_send=true` 时 18 个）：
+工具分级（默认 18 个；`mcp.allow_send=true` 时 19 个）：
 
 - 只读（默认注册）：`lanxin_state`、`lanxin_attention`、`lanxin_pending`、
   `lanxin_activity`、`lanxin_search`、`lanxin_chats`、`lanxin_chat_history`、
@@ -255,8 +255,9 @@ claude mcp add lanxin-board -- /abs/path/to/lanxin-board mcp
   `lanxin_item_action`（`action=done|reopen` 标记已处理/重新打开）、
   `lanxin_llm_digest`（LLM 日报，耗预算、30 分钟缓存、失败自动降级）、
   `lanxin_triage`（服务端 LLM 批量分诊，写 advisory 字段、耗预算）、
-  `lanxin_suggest_reply`（单条候选回复草稿，耗预算、**绝不自动发送**）。这些工具
-  不发送消息；LLM 相关工具在未配置时返回明确错误或降级状态。
+  `lanxin_suggest_reply`（单条候选回复草稿，耗预算、**绝不自动发送**）、
+  `lanxin_rules`（读取/修改关注规则；set/reset 必须 `confirm=true`，保存后热生效）。
+  这些工具不发送消息；LLM 相关工具在未配置时返回明确错误或降级状态。
 - 危险（**默认不注册**）：`lanxin_reply`（以张易本人身份发送）。仅当
   `mcp.allow_send=true` 时注册；每次调用还要求 `chatID` 精确出现在
   `mcp.send_allowlist` 中。
@@ -293,7 +294,7 @@ MCP 还暴露四个只读资源（`resources/list` + `resources/read`）：
   （`found/markdown/model/generated_at/llm_enabled`）；总结由聊天内容生成，
   只作信息引用。
 
-提示词（`prompts/list`）有三个，均只生成用户指令、不读数据、不发消息：
+提示词（`prompts/list`）有四个，均只生成用户指令、不读数据、不发消息：
 
 - `lanxin-daily-brief`（今日蓝信简报）：`lanxin_digest` → `lanxin_pending` → 中文总结；
   可选参数 `days`（1-7，默认 1）。
@@ -302,6 +303,8 @@ MCP 还暴露四个只读资源（`resources/list` + `resources/read`）：
   用户明确确认目标与全文后才允许 `lanxin_reply`；绝不自动发送。
 - `lanxin-reply-draft`（回复草稿）：`itemID` 必填、`tone` 可选；
   先 `lanxin_item_context` 读上下文，再起草 2-3 条候选，绝不自动发送。
+- `lanxin-rule-builder`（关注规则助手）：`goal` 可选；先 `lanxin_rules(action=get)`
+  读当前规则/预设，按目标提出最小改动，用户明确确认后才保存。
 
 `skills/lanxin-board/SKILL.md` 提供完整中文 playbook（工具表、资源/提示词表、
 早间简报/分诊/搜索/清理工作流、失败处理与不可信内容硬规则）。

@@ -1117,3 +1117,30 @@ func TestPresetsAreValid(t *testing.T) {
 		}
 	}
 }
+
+func TestFormPreservesAdvancedConfig(t *testing.T) {
+	cfg := Config{
+		AlertPatterns: []string{"告警"}, ResolvePatterns: []string{"恢复"},
+		ClosePatterns: []string{"^收到$"}, MaxAge: "48h",
+		CorrelationPatterns: []string{"release/(\\d+)"}, CorrelationPrefix: "release:",
+		MuteChats: []string{"^噪音"},
+	}
+	form := FormFromConfig(cfg)
+	form.AlertPatterns = []string{"失败"}
+	form.Activity.ExcludePatterns = []string{"^心跳"}
+	form.Apply(&cfg)
+	if len(cfg.AlertPatterns) != 1 || cfg.AlertPatterns[0] != "失败" {
+		t.Fatalf("form field not applied: %+v", cfg.AlertPatterns)
+	}
+	if cfg.MaxAge != "48h" || len(cfg.CorrelationPatterns) != 1 ||
+		len(cfg.ResolvePatterns) != 1 || len(cfg.ClosePatterns) != 1 {
+		t.Fatalf("advanced fields lost: %+v", cfg)
+	}
+	if len(cfg.Activity.ExcludePatterns) != 1 || cfg.Activity.ExcludePatterns[0] != "^心跳" {
+		t.Fatalf("nested form field: %+v", cfg.Activity)
+	}
+	b, err := MarshalConfig(cfg)
+	if err != nil || !strings.Contains(string(b), "max_age: 48h") {
+		t.Fatalf("marshal=%s err=%v", b, err)
+	}
+}

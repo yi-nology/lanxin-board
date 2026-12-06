@@ -64,8 +64,10 @@ func (a *API) Register(h *server.Hertz) {
 	api.GET("/auth/status", a.getAuthStatus)
 	api.POST("/auth/reauthorize", a.postReauthorize)
 	api.GET("/rules", a.getRules)
+	api.GET("/rules/form", a.getRulesForm)
 	api.GET("/rules/presets", a.getRulePresets)
 	api.PUT("/rules", a.putRules)
+	api.PUT("/rules/form", a.putRulesForm)
 	api.POST("/items/dismiss-batch", a.postDismissBatch)
 	api.POST("/items/:id/dismiss", a.itemAction("dismiss"))
 	api.POST("/items/:id/done", a.itemAction("done"))
@@ -418,6 +420,31 @@ func (a *API) getRules(ctx context.Context, c *app.RequestContext) {
 // getRulePresets 返回内嵌的团队预设（运维/个人/发布），供设置页一键载入。
 func (a *API) getRulePresets(_ context.Context, c *app.RequestContext) {
 	mw.SuccessResp(c, rules.Presets())
+}
+
+// getRulesForm 返回设置页可视化表单所需的规则子集（已合并默认值）。
+func (a *API) getRulesForm(ctx context.Context, c *app.RequestContext) {
+	form, err := a.svc.RulesForm()
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, form)
+}
+
+// putRulesForm 接收可视化表单，保留高级字段后序列化保存并热替换。
+func (a *API) putRulesForm(ctx context.Context, c *app.RequestContext) {
+	var form rules.Form
+	if err := validatorh.BindJSON(c, &form); err != nil {
+		mw.ErrorResp(c, 400, err.Error())
+		return
+	}
+	restartRequired, err := a.svc.SaveRulesForm(form)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, map[string]any{"saved": true, "restart_required": restartRequired})
 }
 
 // putRules 校验并保存规则文件；空 content 表示恢复默认（删除自定义文件）。

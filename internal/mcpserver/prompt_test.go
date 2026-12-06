@@ -23,8 +23,8 @@ func TestPromptsListed(t *testing.T) {
 		}
 		prompts = append(prompts, p)
 	}
-	if len(prompts) != 3 {
-		t.Fatalf("prompts=%d, want 3", len(prompts))
+	if len(prompts) != 4 {
+		t.Fatalf("prompts=%d, want 4", len(prompts))
 	}
 	byName := map[string]*mcp.Prompt{}
 	for _, p := range prompts {
@@ -59,6 +59,14 @@ func TestPromptsListed(t *testing.T) {
 	if len(draft.Arguments) != 2 || draft.Arguments[0].Name != "itemID" ||
 		!draft.Arguments[0].Required || draft.Arguments[1].Name != "tone" || draft.Arguments[1].Required {
 		t.Fatalf("reply draft arguments=%+v", draft.Arguments)
+	}
+
+	builder := byName[promptRuleBuilderName]
+	if builder == nil || builder.Title != promptRuleBuilderTitle || builder.Description == "" {
+		t.Fatalf("rule builder prompt=%+v", builder)
+	}
+	if len(builder.Arguments) != 1 || builder.Arguments[0].Name != "goal" || builder.Arguments[0].Required {
+		t.Fatalf("rule builder arguments=%+v", builder.Arguments)
 	}
 }
 
@@ -209,5 +217,26 @@ func TestReplyDraftPromptUsesContextAndNeverSends(t *testing.T) {
 	text = res.Messages[0].Content.(*mcp.TextContent).Text
 	if !strings.Contains(text, "lanxin_pending") || !strings.Contains(text, "不要猜测") {
 		t.Fatalf("empty itemID prompt should guide selection:\n%s", text)
+	}
+}
+
+func TestRuleBuilderPromptGuidesAI(t *testing.T) {
+	fd := newFakeDaemon(t)
+	cfg := newTestConfig(t, fd, appconf.Mcp{})
+	cs := connectClient(t, cfg)
+	defer cs.Close()
+
+	res, err := cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      promptRuleBuilderName,
+		Arguments: map[string]string{"goal": "静音观测群"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := res.Messages[0].Content.(*mcp.TextContent).Text
+	for _, want := range []string{"lanxin_rules(action=get)", "静音观测群", "confirm=true", "不要重置无关规则", "热替换"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("rule builder prompt missing %q:\n%s", want, text)
+		}
 	}
 }

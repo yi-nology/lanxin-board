@@ -42,6 +42,7 @@ type fakeDaemon struct {
 	scanCode    int
 	scanMessage string
 	replyBody   map[string]any
+	rulesBody   map[string]any
 	delay       time.Duration
 
 	// 摘要测试用的可覆盖数据；nil 表示使用下面的默认响应。
@@ -261,6 +262,28 @@ func (fd *fakeDaemon) handle(w http.ResponseWriter, r *http.Request) {
 		writeEnvelope(w, http.StatusOK, 0, map[string]any{
 			"suggestions": []string{"收到，我看下", "稍后回复你"},
 		}, "success")
+
+	case r.URL.Path == "/api/rules":
+		if r.Method == http.MethodPut {
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err != nil {
+				writeEnvelope(w, http.StatusBadRequest, 400, nil, "invalid json")
+				return
+			}
+			fd.mu.Lock()
+			fd.rulesBody = payload
+			fd.mu.Unlock()
+			writeEnvelope(w, http.StatusOK, 0, map[string]any{"saved": true, "restart_required": false}, "success")
+			return
+		}
+		writeEnvelope(w, http.StatusOK, 0, map[string]any{
+			"path": "/tmp/rules.yaml", "exists": false, "content": "mute_chats: []\n",
+		}, "success")
+
+	case r.URL.Path == "/api/rules/presets":
+		writeEnvelope(w, http.StatusOK, 0, []map[string]any{{
+			"id": "ops", "title": "运维", "description": "生产告警", "content": "mute_chats: ['^噪音']\n",
+		}}, "success")
 
 	case r.URL.Path == "/api/health":
 		writeEnvelope(w, http.StatusOK, 0, map[string]any{
@@ -493,8 +516,8 @@ func TestWrapUntrustedNeutralizesDelimiters(t *testing.T) {
 
 func TestToolInfos(t *testing.T) {
 	off := ToolInfos(false)
-	if len(off) != 17 {
-		t.Fatalf("disabled allow_send: %d tools, want 17", len(off))
+	if len(off) != 18 {
+		t.Fatalf("disabled allow_send: %d tools, want 18", len(off))
 	}
 	for _, info := range off {
 		if info.Name == toolReply.Name {
@@ -502,22 +525,22 @@ func TestToolInfos(t *testing.T) {
 		}
 	}
 	on := ToolInfos(true)
-	if len(on) != 18 || on[len(on)-1].Name != toolReply.Name || !on[len(on)-1].Destructive {
+	if len(on) != 19 || on[len(on)-1].Name != toolReply.Name || !on[len(on)-1].Destructive {
 		t.Fatalf("enabled allow_send: %+v", on)
 	}
 	// 顺序与注册一致：只读工具在前，低危其次，危险最后。
 	want := []string{"lanxin_state", "lanxin_attention", "lanxin_pending", "lanxin_activity",
 		"lanxin_search", "lanxin_chats", "lanxin_chat_history", "lanxin_item_context",
 		"lanxin_health", "lanxin_digest", "lanxin_llm_digest", "lanxin_triage",
-		"lanxin_suggest_reply", "lanxin_refresh", "lanxin_dismiss", "lanxin_dismiss_chat",
-		"lanxin_item_action", "lanxin_reply"}
+		"lanxin_suggest_reply", "lanxin_rules", "lanxin_refresh", "lanxin_dismiss",
+		"lanxin_dismiss_chat", "lanxin_item_action", "lanxin_reply"}
 	for i, name := range want {
 		if on[i].Name != name {
 			t.Fatalf("tool[%d]=%q, want %q", i, on[i].Name, name)
 		}
 	}
 	// item_action 是低危变更：可写但非破坏性，且不能标成只读。
-	if itemAction := on[16]; itemAction.ReadOnly || itemAction.Destructive {
+	if itemAction := on[17]; itemAction.ReadOnly || itemAction.Destructive {
 		t.Fatalf("item_action flags=%+v", itemAction)
 	}
 	// LLM digest/triage/suggest_reply 会消耗预算或写本地字段：不是只读，但非破坏性。
@@ -530,7 +553,7 @@ func TestToolInfos(t *testing.T) {
 	if suggest := on[12]; suggest.ReadOnly || suggest.Destructive {
 		t.Fatalf("suggest flags=%+v", suggest)
 	}
-	if dismissChat := on[15]; dismissChat.ReadOnly || dismissChat.Destructive {
+	if dismissChat := on[16]; dismissChat.ReadOnly || dismissChat.Destructive {
 		t.Fatalf("dismiss_chat flags=%+v", dismissChat)
 	}
 }
@@ -1061,7 +1084,7 @@ func TestInMemoryClientListsAndCallsTools(t *testing.T) {
 		}
 		names = append(names, tool.Name)
 	}
-	if len(names) != 17 || contains(names, toolReply.Name) {
+	if len(names) != 18 || contains(names, toolReply.Name) {
 		t.Fatalf("tools/list=%v", names)
 	}
 
@@ -1254,5 +1277,59 @@ func TestDismissChatTool(t *testing.T) {
 	}
 	if !strings.Contains(req.Body, `"chatID":"c1"`) || !strings.Contains(req.Body, `"kinds":["alert","mention"]`) {
 		t.Fatalf("body=%s", req.Body)
+	}
+}
+
+func TestRulesToolGetSetReset(t *testing.T) {
+	b, fd := newTestBoard(t, appconf.Mcp{})
+	ctx := context.Background()
+
+	_, out, err := b.rules(ctx, nil, rulesIn{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Path != "/tmp/rules.yaml" || out.Exists || !strings.Contains(out.Content, "mute_chats") ||
+		len(out.Presets) != 1 || out.Presets[0].ID != "ops" {
+		t.Fatalf("get out=%+v", out)
+	}
+
+	if _, _, err := b.rules(ctx, nil, rulesIn{Action: "set", Content: "mute_chats: ['x']"}); err == nil ||
+		!strings.Contains(err.Error(), "confirm=true") {
+		t.Fatalf("set without confirm err=%v", err)
+	}
+	if n := fd.requestCount(); n != 2 { // get 规则 + presets
+		t.Fatalf("unconfirmed set must not request daemon: %d", n)
+	}
+
+	_, out, err = b.rules(ctx, nil, rulesIn{Action: "set", Content: "mute_chats: ['x']", Confirm: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.RestartRequired {
+		t.Fatal("fake daemon should hot-apply")
+	}
+	req := fd.lastRequest(t)
+	if req.Path != "/api/rules" || req.Method != http.MethodPut {
+		t.Fatalf("request=%+v", req)
+	}
+	fd.mu.Lock()
+	body := fd.rulesBody
+	fd.mu.Unlock()
+	if body["content"] != "mute_chats: ['x']" {
+		t.Fatalf("body=%+v", body)
+	}
+
+	if _, _, err := b.rules(ctx, nil, rulesIn{Action: "reset", Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	fd.mu.Lock()
+	body = fd.rulesBody
+	fd.mu.Unlock()
+	if body["content"] != "" {
+		t.Fatalf("reset body=%+v", body)
+	}
+	if _, _, err := b.rules(ctx, nil, rulesIn{Action: "bogus"}); err == nil ||
+		!strings.Contains(err.Error(), "action 只能是") {
+		t.Fatalf("invalid action err=%v", err)
 	}
 }

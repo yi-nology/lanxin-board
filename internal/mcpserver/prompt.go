@@ -25,6 +25,11 @@ const (
 		"草稿只供用户确认，绝不自动发送。可选参数 days（上下文天数 1-7，默认 1）。" +
 		"用户明确要服务端 AI 分诊时，可用 lanxin_triage / lanxin_suggest_reply（消耗预算）。"
 
+	promptRuleBuilderName  = "lanxin-rule-builder"
+	promptRuleBuilderTitle = "关注规则助手"
+	promptRuleBuilderDesc  = "读取当前关注规则与预设，按用户目标生成 rules.yaml 修改建议；" +
+		"必须等用户明确确认后才用 lanxin_rules(confirm=true) 保存。可选参数 goal。"
+
 	promptReplyDraftName  = "lanxin-reply-draft"
 	promptReplyDraftTitle = "回复草稿"
 	promptReplyDraftDesc  = "先读取一条待回复条目的对话上下文，再起草 2-3 条中文回复候选；" +
@@ -53,6 +58,11 @@ var promptInfos = []PromptInfo{
 		Name:        promptReplyDraftName,
 		Title:       promptReplyDraftTitle,
 		Description: promptReplyDraftDesc,
+	},
+	{
+		Name:        promptRuleBuilderName,
+		Title:       promptRuleBuilderTitle,
+		Description: promptRuleBuilderDesc,
 	},
 }
 
@@ -104,6 +114,17 @@ func (b *board) registerPrompt(s *mcp.Server) {
 			},
 		},
 	}, b.replyDraftPrompt)
+	s.AddPrompt(&mcp.Prompt{
+		Name:        promptRuleBuilderName,
+		Title:       promptRuleBuilderTitle,
+		Description: promptRuleBuilderDesc,
+		Arguments: []*mcp.PromptArgument{{
+			Name:        "goal",
+			Title:       "关注目标",
+			Description: "例如：静音观测群、只看生产告警、过滤机器人播报；可留空",
+			Required:    false,
+		}},
+	}, b.ruleBuilderPrompt)
 }
 
 // promptDays 读取可选的 days 参数：缺省、非整数或越界一律回退默认 1（不猜
@@ -204,6 +225,35 @@ func (b *board) replyDraftPrompt(_ context.Context, req *mcp.GetPromptRequest) (
 
 	return &mcp.GetPromptResult{
 		Description: promptReplyDraftDesc,
+		Messages: []*mcp.PromptMessage{{
+			Role:    "user",
+			Content: &mcp.TextContent{Text: text},
+		}},
+	}, nil
+}
+
+// ruleBuilderPrompt 把“自然语言 -> rules.yaml”流程固化：先读现状与预设，
+// 只改用户要求的字段，等明确确认后才写入。
+func (b *board) ruleBuilderPrompt(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+	goal := promptArg(req, "goal")
+	if goal == "" {
+		goal = "（用户尚未说明，先问清楚想关注/忽略什么）"
+	}
+	text := fmt.Sprintf(`请帮用户调整本机蓝信看板的关注规则。用户目标：%s
+
+1. 先调用 lanxin_rules(action=get)，读取当前 rules.yaml、路径和内嵌预设（运维/个人/发布）。
+2. 在现有规则基础上提出最小改动，只动与目标相关的字段；不要重置无关规则。
+   字段含义：mute_* 静音、alert_chat_allow/deny 与 mention_chat_allow/deny 会话范围、
+   pending.sender_deny/text_deny 待回复过滤、activity.exclude_* 动态过滤。
+   所有模式都是 Go 正则。
+3. 把拟修改的完整 YAML（或清晰的字段差异）给用户看，等待用户明确确认。
+4. 只有用户明确确认后，才调用 lanxin_rules(action=set, content=<完整 YAML>, confirm=true)。
+   用户要求恢复默认时用 action=reset, confirm=true。
+5. 保存后规则会热替换、下一轮同步生效；不需要也不应该发送任何消息。
+6. 如果用户目标不明确或涉及多条规则，先问一个简短问题，不要擅自扩大范围。`,
+		goal)
+	return &mcp.GetPromptResult{
+		Description: promptRuleBuilderDesc,
 		Messages: []*mcp.PromptMessage{{
 			Role:    "user",
 			Content: &mcp.TextContent{Text: text},

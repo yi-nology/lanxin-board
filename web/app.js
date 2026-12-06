@@ -387,6 +387,25 @@ let digestLatest = false;
 let digestLLMEnabled = false;
 let llmStatus = null;
 let rulePresets = null;
+let ruleFormValues = null;
+
+// 可视化表单只暴露最常用字段；高级字段通过「高级 YAML」编辑。
+const RULE_FORM_FIELDS = [
+  { path: ['mute_chats'], label: '静音会话', hint: '匹配会话名或 chatID 的正则' },
+  { path: ['mute_senders'], label: '静音发送人', hint: '匹配发送人显示名' },
+  { path: ['mute_patterns'], label: '静音关键词', hint: '正文命中则不新建关注/待回复' },
+  { path: ['alert_senders'], label: '告警发送人', hint: '这些发送人的消息直接算告警' },
+  { path: ['alert_patterns'], label: '告警关键词', hint: '正文命中任一项算告警' },
+  { path: ['alert_chat_allow'], label: '仅这些会话告警', hint: '非空时只有匹配会话产生告警' },
+  { path: ['alert_chat_deny'], label: '忽略这些会话告警', hint: 'deny 优先于 allow' },
+  { path: ['mention_chat_allow'], label: '仅这些会话 @我', hint: '非空时只有匹配会话产生 @我' },
+  { path: ['mention_chat_deny'], label: '忽略这些会话 @我', hint: 'deny 优先于 allow' },
+  { path: ['pending', 'sender_deny'], label: '待回复忽略发送人', hint: '这些发送人的私聊不生成待回复' },
+  { path: ['pending', 'text_deny'], label: '待回复忽略关键词', hint: '正文命中不生成待回复' },
+  { path: ['activity', 'exclude_chats'], label: '动态隐藏会话', hint: '只影响动态展示' },
+  { path: ['activity', 'exclude_senders'], label: '动态隐藏发送人', hint: '只影响动态展示' },
+  { path: ['activity', 'exclude_patterns'], label: '动态隐藏关键词', hint: '只影响动态展示' },
+];
 let prevPending = null;
 let notifyInitialized = false;
 const NOTIFY_KEY = 'lb.notify';
@@ -1568,12 +1587,128 @@ function applyRulePreset(id) {
   if (status) status.textContent = `已载入预设：${preset.title || preset.id}；点击「保存」后生效`;
 }
 
+function ruleFormGet(path) {
+  let cur = ruleFormValues || {};
+  for (const key of path) {
+    cur = cur && typeof cur === 'object' ? cur[key] : undefined;
+  }
+  return Array.isArray(cur) ? cur.filter(v => typeof v === 'string') : [];
+}
+
+function ruleFormSet(path, values) {
+  if (!ruleFormValues) ruleFormValues = {};
+  let cur = ruleFormValues;
+  for (let i = 0; i < path.length - 1; i++) {
+    const key = path[i];
+    if (!cur[key] || typeof cur[key] !== 'object' || Array.isArray(cur[key])) cur[key] = {};
+    cur = cur[key];
+  }
+  cur[path[path.length - 1]] = values;
+}
+
+function renderRuleForm() {
+  const box = document.getElementById('rules-form');
+  if (!box) return;
+  if (!ruleFormValues) {
+    box.replaceChildren(el('div', 'muted', '表单加载中…'));
+    return;
+  }
+  box.replaceChildren();
+  for (const field of RULE_FORM_FIELDS) {
+    const values = ruleFormGet(field.path);
+    const card = el('div', 'rule-field');
+    card.appendChild(el('div', 'rule-field-label', field.label));
+    card.appendChild(el('div', 'rule-field-hint', field.hint));
+    const chips = el('div', 'rule-chips');
+    values.forEach((value, idx) => {
+      const chip = el('span', 'rule-chip');
+      chip.appendChild(el('span', null, value));
+      const del = el('button', null, '×');
+      del.type = 'button';
+      del.title = '移除';
+      del.onclick = () => {
+        const next = values.slice();
+        next.splice(idx, 1);
+        ruleFormSet(field.path, next);
+        renderRuleForm();
+      };
+      chip.appendChild(del);
+      chips.appendChild(chip);
+    });
+    card.appendChild(chips);
+    const addRow = el('div', 'rule-field-add');
+    const input = el('input', 'search');
+    input.placeholder = '输入正则后添加';
+    input.setAttribute('aria-label', `${field.label}规则`);
+    const add = el('button', 'btn', '添加');
+    add.type = 'button';
+    const addValue = () => {
+      const value = input.value.trim();
+      if (!value) return;
+      const next = ruleFormGet(field.path);
+      if (!next.includes(value)) next.push(value);
+      ruleFormSet(field.path, next);
+      renderRuleForm();
+    };
+    add.onclick = addValue;
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addValue();
+      }
+    });
+    addRow.appendChild(input);
+    addRow.appendChild(add);
+    card.appendChild(addRow);
+    box.appendChild(card);
+  }
+}
+
+async function loadRulesForm() {
+  const status = document.getElementById('rules-form-status');
+  if (status) status.textContent = '加载中…';
+  try {
+    const data = await api('/api/rules/form');
+    ruleFormValues = data && typeof data === 'object' ? data : {};
+    renderRuleForm();
+    if (status) status.textContent = '';
+  } catch (e) {
+    if (status) status.textContent = '加载失败：' + e.message;
+  }
+}
+
+async function saveRulesForm() {
+  const btn = document.getElementById('rules-form-save');
+  const status = document.getElementById('rules-form-status');
+  if (!ruleFormValues || !btn) return;
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '校验中…';
+  try {
+    const data = await api('/api/rules/form', {
+      method: 'PUT',
+      body: JSON.stringify(ruleFormValues),
+    });
+    toast(data && data.restart_required ? '已保存，重启 daemon 后生效' : '规则已保存并生效', 'ok');
+    if (status) status.textContent = '已保存';
+    await loadRules();
+    await loadRulesForm();
+  } catch (e) {
+    toast('保存失败：' + e.message, 'error');
+    if (status) status.textContent = '未保存：' + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old || '保存可视化规则';
+  }
+}
+
 async function loadRules() {
   const editor = document.getElementById('rules-editor');
   const status = document.getElementById('rules-status');
   if (!editor || !status) return;
   status.textContent = '加载中…';
   loadRulePresets().catch(() => {});
+  loadRulesForm().catch(() => {});
   try {
     const data = await api('/api/rules');
     editor.value = String(data && data.content || '');
@@ -1823,6 +1958,7 @@ function boot() {
   document.getElementById('token-save').onclick = saveBoardToken;
   document.getElementById('token-clear').onclick = clearBoardToken;
   document.getElementById('rules-reload').onclick = () => loadRules();
+  document.getElementById('rules-form-save').onclick = saveRulesForm;
   document.getElementById('rules-save').onclick = () => saveRules(false);
   document.getElementById('rules-reset').onclick = () => saveRules(true);
   document.getElementById('rules-preset').onchange = e => applyRulePreset(e.target.value);

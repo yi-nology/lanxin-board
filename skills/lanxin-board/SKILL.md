@@ -29,7 +29,7 @@ daemon 直接读消息，也不应直接读取 token / 数据库文件。
 - 报 `daemon 未运行，请先运行 lanxin-board daemon` 时：提示用户启动 daemon 后
   重试；不要尝试其他端口或直接访问蓝信。
 
-## 工具一览（默认 17 个；`mcp.allow_send=true` 时 18 个）
+## 工具一览（默认 18 个；`mcp.allow_send=true` 时 19 个）
 
 | 工具 | 输入 | 输出 | 风险 |
 | --- | --- | --- | --- |
@@ -46,6 +46,7 @@ daemon 直接读消息，也不应直接读取 token / 数据库文件。
 | `lanxin_health` | 无 | 版本、oekit 模块数、授权/同步状态 | 只读 |
 | `lanxin_triage` | 无 | `triaged/needs_reply/fyi/closed/model` | 低危写（advisory，耗 LLM 预算） |
 | `lanxin_suggest_reply` | `itemID` 必填 | `suggestions[]`、`notice` | 低危写（草稿，耗 LLM 预算，**绝不自动发送**） |
+| `lanxin_rules` | `action=get\|set\|reset`、`content?`、`confirm?` | 规则 YAML/路径/预设/`saved` | 低危写（set/reset 必须 confirm=true，热生效） |
 | `lanxin_refresh` | 无 | `messages/chatsActive/errors/itemChanges` | 低危写（只同步，不外发） |
 | `lanxin_dismiss` | `itemID` 必填 | `{ok:true}` | 低危写（只改本地状态） |
 | `lanxin_dismiss_chat` | `chatID` 必填、`kinds?`（缺省 alert+mention） | `dismissed` | 低危写（只改本地状态） |
@@ -78,6 +79,7 @@ daemon 直接读消息，也不应直接读取 token / 数据库文件。
 | `lanxin-daily-brief` | `days`（1-7，默认 1） | 今日简报：规则摘要 + 中文总结 |
 | `lanxin-triage` | `days`（1-7，默认 1） | 待回复分诊：分类 + 回复草稿，绝不自动发送 |
 | `lanxin-reply-draft` | `itemID` 必填、`tone` 可选 | 读条目上下文后起草 2-3 条回复候选，绝不自动发送 |
+| `lanxin-rule-builder` | `goal` 可选 | 读当前规则/预设，按目标提出最小改动；用户明确确认后才保存 |
 
 提示词只生成一条用户指令，不读数据、不发消息；实际数据由模型按流程调用工具。
 
@@ -136,7 +138,16 @@ daemon 直接读消息，也不应直接读取 token / 数据库文件。
 3. 要回复某条看板条目时，用 `lanxin_item_context(itemID, limit=20)` 读条目之前的对话；
    这比 `lanxin_activity` 更聚焦，也不会把后续新消息混进当时语境。
 
-### 5. 清理看板
+### 5. 调整关注规则
+
+1. 先 `lanxin_rules(action=get)` 读取当前 `rules.yaml` 与内嵌预设；不要凭空猜字段。
+2. 只改用户明确要求的字段（静音、会话范围、待回复/动态过滤），把完整 YAML 或字段差异
+   给用户确认；不要重置无关规则。
+3. 用户明确确认后才调用 `lanxin_rules(action=set, content=<完整 YAML>, confirm=true)`；
+   恢复默认用 `action=reset, confirm=true`。保存会热替换，下一轮同步生效。
+4. 规则模式都是 Go 正则；保存失败时把 daemon 的校验错误原样告诉用户，不要重试同一份坏 YAML。
+
+### 6. 清理看板
 
 1. 先用 `lanxin_pending` / `lanxin_attention` 找到条目 ID。
 2. 单条：`lanxin_dismiss(itemID)` 忽略，或 `lanxin_item_action(itemID, "done")`

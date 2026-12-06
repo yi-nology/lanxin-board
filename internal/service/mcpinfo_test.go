@@ -33,7 +33,7 @@ func TestMcpInfo(t *testing.T) {
 	if info.TokenPath != wantToken {
 		t.Fatalf("token_path=%q, want %q", info.TokenPath, wantToken)
 	}
-	if len(info.Tools) != 18 || info.Tools[17].Name != "lanxin_reply" {
+	if len(info.Tools) != 19 || info.Tools[18].Name != "lanxin_reply" {
 		t.Fatalf("tools=%+v", info.Tools)
 	}
 	for _, tool := range info.Tools {
@@ -55,8 +55,9 @@ func TestMcpInfo(t *testing.T) {
 			t.Fatalf("resource metadata incomplete: %+v", res)
 		}
 	}
-	if len(info.Prompts) != 3 || info.Prompts[0].Name != "lanxin-daily-brief" ||
-		info.Prompts[1].Name != "lanxin-triage" || info.Prompts[2].Name != "lanxin-reply-draft" {
+	if len(info.Prompts) != 4 || info.Prompts[0].Name != "lanxin-daily-brief" ||
+		info.Prompts[1].Name != "lanxin-triage" || info.Prompts[2].Name != "lanxin-reply-draft" ||
+		info.Prompts[3].Name != "lanxin-rule-builder" {
 		t.Fatalf("prompts=%+v", info.Prompts)
 	}
 	for _, prompt := range info.Prompts {
@@ -87,13 +88,13 @@ func TestMcpInfoAllowSendOff(t *testing.T) {
 	if !strings.HasSuffix(info.TokenPath, "board-token") {
 		t.Fatalf("token_path=%q", info.TokenPath)
 	}
-	if len(info.Tools) != 17 {
-		t.Fatalf("tools=%d, want 17 (reply hidden)", len(info.Tools))
+	if len(info.Tools) != 18 {
+		t.Fatalf("tools=%d, want 18 (reply hidden)", len(info.Tools))
 	}
 	if len(info.Resources) != 4 {
 		t.Fatalf("resources=%+v", info.Resources)
 	}
-	if len(info.Prompts) != 3 || info.Prompts[1].Name != "lanxin-triage" {
+	if len(info.Prompts) != 4 || info.Prompts[1].Name != "lanxin-triage" {
 		t.Fatalf("prompts=%+v", info.Prompts)
 	}
 }
