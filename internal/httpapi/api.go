@@ -53,7 +53,10 @@ func (a *API) Register(h *server.Hertz) {
 	api := h.Group("/api", a.authMW())
 	api.GET("/state", a.getState)
 	api.GET("/items", a.getItems)
+	api.GET("/items/:id/context", a.getItemContext)
 	api.GET("/activity", a.getActivity)
+	api.GET("/chats", a.getChats)
+	api.GET("/chats/:chatID/messages", a.getChatMessages)
 	api.GET("/search", a.getSearch)
 	api.GET("/health", a.getHealth)
 	api.GET("/mcp/info", a.getMcpInfo)
@@ -300,7 +303,56 @@ func (a *API) getActivity(ctx context.Context, c *app.RequestContext) {
 	mw.SuccessResp(c, msgs)
 }
 
-// getSearch 在保留期内按正文关键词搜索消息。q 必填（service 校验空值），
+// getChats 返回最近活跃会话及消息数，供 MCP/页面做会话导航。
+func (a *API) getChats(ctx context.Context, c *app.RequestContext) {
+	days, ok := queryInt(c, "days", 0)
+	if !ok {
+		return
+	}
+	limit, ok := queryInt(c, "limit", 0)
+	if !ok {
+		return
+	}
+	chats, err := a.svc.Chats(ctx, days, limit)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, chats)
+}
+
+// getChatMessages 返回某会话最近消息（倒序）。
+func (a *API) getChatMessages(ctx context.Context, c *app.RequestContext) {
+	days, ok := queryInt(c, "days", 0)
+	if !ok {
+		return
+	}
+	limit, ok := queryInt(c, "limit", 0)
+	if !ok {
+		return
+	}
+	msgs, err := a.svc.ChatHistory(ctx, c.Param("chatID"), days, limit)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, msgs)
+}
+
+// getItemContext 返回条目及其最后出现时间之前的会话消息（正序）。
+func (a *API) getItemContext(ctx context.Context, c *app.RequestContext) {
+	limit, ok := queryInt(c, "limit", 0)
+	if !ok {
+		return
+	}
+	res, err := a.svc.ItemContext(ctx, c.Param("id"), limit)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, res)
+}
+
 // days/limit 缺省走 service 默认值；非整数直接 400，不做静默回退。
 func (a *API) getSearch(ctx context.Context, c *app.RequestContext) {
 	days, ok := queryInt(c, "days", 0)

@@ -33,7 +33,7 @@ func TestMcpInfo(t *testing.T) {
 	if info.TokenPath != wantToken {
 		t.Fatalf("token_path=%q, want %q", info.TokenPath, wantToken)
 	}
-	if len(info.Tools) != 14 || info.Tools[13].Name != "lanxin_reply" {
+	if len(info.Tools) != 18 || info.Tools[17].Name != "lanxin_reply" {
 		t.Fatalf("tools=%+v", info.Tools)
 	}
 	for _, tool := range info.Tools {
@@ -41,11 +41,13 @@ func TestMcpInfo(t *testing.T) {
 			t.Fatalf("tool %q missing description", tool.Name)
 		}
 	}
-	if len(info.Resources) != 2 {
+	if len(info.Resources) != 4 {
 		t.Fatalf("resources=%+v", info.Resources)
 	}
 	if info.Resources[0].URI != "lanxin://board/overview" ||
-		info.Resources[1].URI != "lanxin://board/pending" {
+		info.Resources[1].URI != "lanxin://board/pending" ||
+		info.Resources[2].URI != "lanxin://board/attention" ||
+		info.Resources[3].URI != "lanxin://board/digest-latest" {
 		t.Fatalf("resource uris=%+v", info.Resources)
 	}
 	for _, res := range info.Resources {
@@ -53,8 +55,8 @@ func TestMcpInfo(t *testing.T) {
 			t.Fatalf("resource metadata incomplete: %+v", res)
 		}
 	}
-	if len(info.Prompts) != 2 || info.Prompts[0].Name != "lanxin-daily-brief" ||
-		info.Prompts[1].Name != "lanxin-triage" {
+	if len(info.Prompts) != 3 || info.Prompts[0].Name != "lanxin-daily-brief" ||
+		info.Prompts[1].Name != "lanxin-triage" || info.Prompts[2].Name != "lanxin-reply-draft" {
 		t.Fatalf("prompts=%+v", info.Prompts)
 	}
 	for _, prompt := range info.Prompts {
@@ -85,13 +87,13 @@ func TestMcpInfoAllowSendOff(t *testing.T) {
 	if !strings.HasSuffix(info.TokenPath, "board-token") {
 		t.Fatalf("token_path=%q", info.TokenPath)
 	}
-	if len(info.Tools) != 13 {
-		t.Fatalf("tools=%d, want 13 (reply hidden)", len(info.Tools))
+	if len(info.Tools) != 17 {
+		t.Fatalf("tools=%d, want 17 (reply hidden)", len(info.Tools))
 	}
-	if len(info.Resources) != 2 {
+	if len(info.Resources) != 4 {
 		t.Fatalf("resources=%+v", info.Resources)
 	}
-	if len(info.Prompts) != 2 || info.Prompts[1].Name != "lanxin-triage" {
+	if len(info.Prompts) != 3 || info.Prompts[1].Name != "lanxin-triage" {
 		t.Fatalf("prompts=%+v", info.Prompts)
 	}
 }

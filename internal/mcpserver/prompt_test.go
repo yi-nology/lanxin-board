@@ -23,8 +23,8 @@ func TestPromptsListed(t *testing.T) {
 		}
 		prompts = append(prompts, p)
 	}
-	if len(prompts) != 2 {
-		t.Fatalf("prompts=%d, want 2", len(prompts))
+	if len(prompts) != 3 {
+		t.Fatalf("prompts=%d, want 3", len(prompts))
 	}
 	byName := map[string]*mcp.Prompt{}
 	for _, p := range prompts {
@@ -50,6 +50,15 @@ func TestPromptsListed(t *testing.T) {
 	}
 	if len(triage.Arguments) != 1 || triage.Arguments[0].Name != "days" || triage.Arguments[0].Required {
 		t.Fatalf("triage arguments=%+v", triage.Arguments)
+	}
+
+	draft := byName[promptReplyDraftName]
+	if draft == nil || draft.Title != promptReplyDraftTitle {
+		t.Fatalf("reply draft prompt=%+v", draft)
+	}
+	if len(draft.Arguments) != 2 || draft.Arguments[0].Name != "itemID" ||
+		!draft.Arguments[0].Required || draft.Arguments[1].Name != "tone" || draft.Arguments[1].Required {
+		t.Fatalf("reply draft arguments=%+v", draft.Arguments)
 	}
 }
 
@@ -167,5 +176,38 @@ func TestDailyBriefPromptInvalidDaysFallsBack(t *testing.T) {
 		if !strings.Contains(text, "days=1") {
 			t.Fatalf("days=%q not normalized to 1:\n%s", raw, text)
 		}
+	}
+}
+
+func TestReplyDraftPromptUsesContextAndNeverSends(t *testing.T) {
+	fd := newFakeDaemon(t)
+	cfg := newTestConfig(t, fd, appconf.Mcp{})
+	cs := connectClient(t, cfg)
+	defer cs.Close()
+
+	res, err := cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      promptReplyDraftName,
+		Arguments: map[string]string{"itemID": "p1", "tone": "友好"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := res.Messages[0].Content.(*mcp.TextContent).Text
+	for _, want := range []string{"lanxin_item_context", "p1", "友好", "不可信", "绝不自动发送"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("reply draft prompt missing %q:\n%s", want, text)
+		}
+	}
+
+	res, err = cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      promptReplyDraftName,
+		Arguments: map[string]string{"itemID": ""},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = res.Messages[0].Content.(*mcp.TextContent).Text
+	if !strings.Contains(text, "lanxin_pending") || !strings.Contains(text, "不要猜测") {
+		t.Fatalf("empty itemID prompt should guide selection:\n%s", text)
 	}
 }

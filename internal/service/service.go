@@ -176,6 +176,84 @@ func (s *Service) Activity(ctx context.Context, days int) ([]store.Message, erro
 	return s.st.Activity(ctx, time.Now().AddDate(0, 0, -days), 500)
 }
 
+// Chats 返回最近活跃会话及消息数，按最后消息时间倒序。days 默认 7
+// （1..30），limit 默认 20（1..100）。
+func (s *Service) Chats(ctx context.Context, days, limit int) ([]store.ChatSummary, error) {
+	if days <= 0 || days > 30 {
+		days = 7
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	return s.st.RecentChats(ctx, time.Now().AddDate(0, 0, -days), limit)
+}
+
+// ChatHistory 返回某会话最近消息（倒序）。chatID 必填；days 默认 7
+// （1..30），limit 默认 50（1..200）。
+func (s *Service) ChatHistory(ctx context.Context, chatID string, days, limit int) ([]store.Message, error) {
+	id := strings.TrimSpace(chatID)
+	if id == "" {
+		return nil, bizerr.NewBadRequestError("chatID 不能为空")
+	}
+	if days <= 0 || days > 30 {
+		days = 7
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	return s.st.ChatMessages(ctx, id, time.Now().AddDate(0, 0, -days), limit)
+}
+
+// ItemContext 是「条目 + 该会话在条目最后出现时间之前的最近消息」。
+// 用于 AI 回复前读上下文：消息按时间正序返回，便于模型理解对话顺序。
+type ItemContext struct {
+	Item     store.Item      `json:"item"`
+	Messages []store.Message `json:"messages"`
+}
+
+// ItemContext 返回条目的对话上下文。limit 默认 20（1..50），只取条目
+// lastSeen 之前的消息，避免把后续新消息混进当时的语境。
+func (s *Service) ItemContext(ctx context.Context, itemID string, limit int) (ItemContext, error) {
+	id := strings.TrimSpace(itemID)
+	if id == "" {
+		return ItemContext{}, bizerr.NewBadRequestError("条目 ID 不能为空")
+	}
+	it, err := s.st.GetItem(ctx, id)
+	if err != nil {
+		return ItemContext{}, err
+	}
+	if it == nil {
+		return ItemContext{}, bizerr.NewNotFoundError("条目不存在: " + id)
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	before := it.LastSeen
+	if before.IsZero() {
+		before = time.Now()
+	} else {
+		before = before.Add(time.Second)
+	}
+	msgs, err := s.st.ChatMessagesBefore(ctx, it.ChatID, before, limit)
+	if err != nil {
+		return ItemContext{}, err
+	}
+	// store 返回倒序；上下文按正序更符合对话阅读习惯。
+	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
+		msgs[i], msgs[j] = msgs[j], msgs[i]
+	}
+	return ItemContext{Item: *it, Messages: msgs}, nil
+}
+
 // 搜索参数边界：与 MCP 工具、Web 搜索框保持一致。
 const (
 	defaultSearchDays  = 7

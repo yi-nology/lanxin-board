@@ -281,6 +281,106 @@ func (s *Store) Activity(ctx context.Context, since time.Time, limit int) ([]Mes
 	return msgs, err
 }
 
+// RecentChats 按会话聚合最近消息：条数、最后消息时间，按最后活跃倒序。
+// 以 chat_id 分组；同一会话改名时展示 SQLite 任取的一行名称（列表用途足够，
+// 精确名称可从消息本身获取）。空 chat_id 的异常行不进入列表。
+func (s *Store) RecentChats(ctx context.Context, since time.Time, limit int) ([]ChatSummary, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	// MAX(send_time) 在 SQLite 里以字符串返回，不能直接 Scan 进 time.Time；
+	// 先取字符串再解析，避免聚合列绕过驱动的 time 解析。
+	var rows []struct {
+		ChatID       string
+		ChatName     string
+		IsGroup      bool
+		MessageCount int64
+		LastMessage  string
+	}
+	err := s.db.WithContext(ctx).
+		Model(&Message{}).
+		Select("chat_id, chat_name, is_group, COUNT(*) AS message_count, MAX(send_time) AS last_message").
+		Where("send_time >= ? AND chat_id <> ''", since).
+		Group("chat_id").
+		Order("last_message DESC").
+		Limit(limit).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ChatSummary, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ChatSummary{
+			ChatID:       r.ChatID,
+			ChatName:     r.ChatName,
+			IsGroup:      r.IsGroup,
+			MessageCount: r.MessageCount,
+			LastMessage:  parseDBTime(r.LastMessage),
+		})
+	}
+	return out, nil
+}
+
+// parseDBTime 兼容 sqlite 驱动/聚合返回的几种时间文本形态；解析失败返回
+// 零值（列表仍可用，排序已由 SQL 完成）。
+func parseDBTime(v string) time.Time {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		time.RFC3339Nano,
+		time.RFC3339,
+	} {
+		if t, err := time.ParseInLocation(layout, v, time.Local); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// ChatMessages 返回某会话 since 之后的消息（按发送时间倒序，最多 500 条）。
+// 空 chatID 返回 nil,nil；具体参数校验由 service 负责。
+func (s *Store) ChatMessages(ctx context.Context, chatID string, since time.Time, limit int) ([]Message, error) {
+	id := strings.TrimSpace(chatID)
+	if id == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	var msgs []Message
+	err := s.db.WithContext(ctx).
+		Where("chat_id = ? AND send_time >= ?", id, since).
+		Order("send_time DESC").
+		Limit(limit).
+		Find(&msgs).Error
+	return msgs, err
+}
+
+// ChatMessagesBefore 返回某会话在 before（含）之前的最近消息（倒序）。
+// 用于条目上下文：拿到条目最后出现时间之前的对话，避免把更晚的消息混进来。
+func (s *Store) ChatMessagesBefore(ctx context.Context, chatID string, before time.Time, limit int) ([]Message, error) {
+	id := strings.TrimSpace(chatID)
+	if id == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var msgs []Message
+	err := s.db.WithContext(ctx).
+		Where("chat_id = ? AND send_time <= ?", id, before).
+		Order("send_time DESC").
+		Limit(limit).
+		Find(&msgs).Error
+	return msgs, err
+}
+
 // SearchMessages 在 since 之后的消息里按正文子串搜索（按发送时间倒序）。
 // 匹配用 instr(lower(text), lower(?)) 而不是 LIKE：% 与 _ 按字面匹配，
 // 无需转义；中文按原样精确匹配，ASCII 大小写不敏感（SQLite lower 只折叠

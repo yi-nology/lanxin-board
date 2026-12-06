@@ -639,8 +639,8 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 	if !strings.HasSuffix(resp.Data.TokenPath, "board-token") {
 		t.Fatalf("token_path=%q", resp.Data.TokenPath)
 	}
-	if len(resp.Data.Tools) != 13 {
-		t.Fatalf("tools=%d, want 13 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
+	if len(resp.Data.Tools) != 17 {
+		t.Fatalf("tools=%d, want 17 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
 	}
 	if resp.Data.Tools[0].Name != "lanxin_state" {
 		t.Fatalf("first tool=%q", resp.Data.Tools[0].Name)
@@ -653,8 +653,8 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 			t.Fatalf("tool %q missing description", tool.Name)
 		}
 	}
-	if len(resp.Data.Prompts) != 2 || resp.Data.Prompts[0].Name != "lanxin-daily-brief" ||
-		resp.Data.Prompts[1].Name != "lanxin-triage" {
+	if len(resp.Data.Prompts) != 3 || resp.Data.Prompts[0].Name != "lanxin-daily-brief" ||
+		resp.Data.Prompts[1].Name != "lanxin-triage" || resp.Data.Prompts[2].Name != "lanxin-reply-draft" {
 		t.Fatalf("prompts=%+v", resp.Data.Prompts)
 	}
 	for _, prompt := range resp.Data.Prompts {
@@ -662,11 +662,13 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 			t.Fatalf("prompt metadata incomplete: %+v", prompt)
 		}
 	}
-	if len(resp.Data.Resources) != 2 {
+	if len(resp.Data.Resources) != 4 {
 		t.Fatalf("resources=%+v", resp.Data.Resources)
 	}
 	if resp.Data.Resources[0].URI != "lanxin://board/overview" ||
-		resp.Data.Resources[1].URI != "lanxin://board/pending" {
+		resp.Data.Resources[1].URI != "lanxin://board/pending" ||
+		resp.Data.Resources[2].URI != "lanxin://board/attention" ||
+		resp.Data.Resources[3].URI != "lanxin://board/digest-latest" {
 		t.Fatalf("resource uris=%+v", resp.Data.Resources)
 	}
 	for _, res := range resp.Data.Resources {
@@ -1086,5 +1088,47 @@ func TestSuggestEndpointValidation(t *testing.T) {
 	}
 	if w := post("alert:1"); w.Code != 400 {
 		t.Fatalf("non-pending: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestChatRoutesAndItemContext(t *testing.T) {
+	_, h, st, _ := newTestAPIStack(t, testToken, nil, appconf.Mcp{})
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	if _, err := st.InsertMessages(ctx, []store.Message{
+		{Key: "k1", ChatID: "c1", ChatName: "产品群", IsGroup: true, Sender: "甲", SendTime: now.Add(-2 * time.Hour), Type: "text", Text: "第一句"},
+		{Key: "k2", ChatID: "c1", ChatName: "产品群", IsGroup: true, Sender: "乙", SendTime: now.Add(-1 * time.Hour), Type: "text", Text: "第二句"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertItem(ctx, store.Item{
+		ID: "pending:c1", Kind: "pending", ChatID: "c1", ChatName: "产品群", IsGroup: true,
+		Title: "产品群", Snippet: "第二句", State: store.StateNew,
+		FirstSeen: now.Add(-2 * time.Hour), LastSeen: now.Add(-1 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	token := ut.Header{Key: "X-Board-Token", Value: testToken}
+
+	w := doReq(h, http.MethodGet, "/api/chats?days=7&limit=10", nil, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"chat_id":"c1"`) ||
+		!strings.Contains(w.Body.String(), `"message_count":2`) {
+		t.Fatalf("chats: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	w = doReq(h, http.MethodGet, "/api/chats/c1/messages?days=7&limit=10", nil, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"key":"k2"`) {
+		t.Fatalf("chat messages: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	w = doReq(h, http.MethodGet, "/api/items/pending:c1/context?limit=10", nil, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"messages"`) ||
+		!strings.Contains(w.Body.String(), `"key":"k1"`) {
+		t.Fatalf("item context: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	w = doReq(h, http.MethodGet, "/api/items/missing/context", nil, token)
+	if w.Code != 404 {
+		t.Fatalf("missing context: code=%d body=%s", w.Code, w.Body.String())
 	}
 }

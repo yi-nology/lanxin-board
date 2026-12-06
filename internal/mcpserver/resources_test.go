@@ -14,11 +14,14 @@ import (
 
 func TestResourceInfos(t *testing.T) {
 	infos := ResourceInfos()
-	if len(infos) != 2 {
-		t.Fatalf("resources=%d, want 2", len(infos))
+	if len(infos) != 4 {
+		t.Fatalf("resources=%d, want 4", len(infos))
 	}
-	if infos[0].URI != resourceOverviewURI || infos[1].URI != resourcePendingURI {
-		t.Fatalf("uris=%q,%q", infos[0].URI, infos[1].URI)
+	wantURIs := []string{resourceOverviewURI, resourcePendingURI, resourceAttentionURI, resourceDigestURI}
+	for i, uri := range wantURIs {
+		if infos[i].URI != uri {
+			t.Fatalf("infos[%d].URI=%q, want %q", i, infos[i].URI, uri)
+		}
 	}
 	for _, info := range infos {
 		if info.Name == "" || info.Description == "" {
@@ -41,8 +44,8 @@ func TestResourcesListedAndRead(t *testing.T) {
 		}
 		resources = append(resources, r)
 	}
-	if len(resources) != 2 {
-		t.Fatalf("resources=%d, want 2", len(resources))
+	if len(resources) != 4 {
+		t.Fatalf("resources=%d, want 4", len(resources))
 	}
 	uris := map[string]bool{}
 	for _, r := range resources {
@@ -54,7 +57,8 @@ func TestResourcesListedAndRead(t *testing.T) {
 			t.Fatalf("resource %q missing description", r.URI)
 		}
 	}
-	if !uris[resourceOverviewURI] || !uris[resourcePendingURI] {
+	if !uris[resourceOverviewURI] || !uris[resourcePendingURI] ||
+		!uris[resourceAttentionURI] || !uris[resourceDigestURI] {
 		t.Fatalf("resource uris=%v", uris)
 	}
 
@@ -191,4 +195,69 @@ func readResourceText(t *testing.T, cs *mcp.ClientSession, uri string) string {
 		t.Fatalf("content uri=%q mime=%q", c.URI, c.MIMEType)
 	}
 	return c.Text
+}
+
+func TestAttentionResourceWrapsAndSorts(t *testing.T) {
+	fd := newFakeDaemon(t)
+	cfg := newTestConfig(t, fd, appconf.Mcp{})
+	cs := connectClient(t, cfg)
+	defer cs.Close()
+
+	text := readResourceText(t, cs, resourceAttentionURI)
+	if !strings.Contains(text, untrustedBegin) || !strings.Contains(text, untrustedNotice) {
+		t.Fatalf("attention resource not wrapped:\n%s", text)
+	}
+	if strings.Contains(text, `"sender"`) {
+		t.Fatalf("attention resource must not expose sender:\n%s", text)
+	}
+	var doc struct {
+		Items []struct {
+			ID       string    `json:"id"`
+			Kind     string    `json:"kind"`
+			ChatName string    `json:"chatName"`
+			Title    string    `json:"title"`
+			LastSeen time.Time `json:"lastSeen"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatalf("attention not JSON: %v\n%s", err, text)
+	}
+	if len(doc.Items) != 2 {
+		t.Fatalf("items=%+v", doc.Items)
+	}
+	// fake daemon 的 mention 时间（12-02）早于 alert（12-01）？按实际时间倒序：
+	// alert 是 12-01，mention 是 12-02，因此 mention 在前。
+	if doc.Items[0].Kind != "mention" || doc.Items[1].Kind != "alert" {
+		t.Fatalf("order=%+v", doc.Items)
+	}
+	for _, it := range doc.Items {
+		if !strings.Contains(it.ChatName, untrustedBegin) || !strings.Contains(it.Title, untrustedBegin) {
+			t.Fatalf("item text not wrapped: %+v", it)
+		}
+	}
+}
+
+func TestDigestLatestResource(t *testing.T) {
+	fd := newFakeDaemon(t)
+	cfg := newTestConfig(t, fd, appconf.Mcp{})
+	cs := connectClient(t, cfg)
+	defer cs.Close()
+
+	text := readResourceText(t, cs, resourceDigestURI)
+	var doc struct {
+		Found       bool      `json:"found"`
+		Markdown    string    `json:"markdown"`
+		Model       string    `json:"model"`
+		GeneratedAt time.Time `json:"generated_at"`
+		LLMEnabled  bool      `json:"llm_enabled"`
+	}
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatalf("digest not JSON: %v\n%s", err, text)
+	}
+	if !doc.Found || !strings.Contains(doc.Markdown, "昨日总结") || doc.Model != "rules" || doc.LLMEnabled {
+		t.Fatalf("digest=%+v", doc)
+	}
+	if doc.GeneratedAt.IsZero() {
+		t.Fatal("generated_at missing")
+	}
 }

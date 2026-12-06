@@ -163,6 +163,61 @@ func (fd *fakeDaemon) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		writeEnvelope(w, http.StatusOK, 0, activityItems, "success")
 
+	case r.URL.Path == "/api/chats":
+		writeEnvelope(w, http.StatusOK, 0, []map[string]any{{
+			"chat_id": "c1", "chat_name": "运维群", "is_group": true,
+			"message_count": 2, "last_message": "2026-12-06T08:00:00Z",
+		}}, "success")
+
+	case r.URL.Path == "/api/chats/c1/messages":
+		writeEnvelope(w, http.StatusOK, 0, []map[string]any{
+			{
+				"key": "k2", "chat_id": "c1", "chat_name": "运维群", "is_group": true,
+				"sender": "乙", "send_time": "2026-12-06T08:00:00Z", "type": "text",
+				"text": "第二条",
+			},
+			{
+				"key": "k1", "chat_id": "c1", "chat_name": "运维群", "is_group": true,
+				"sender": "甲", "send_time": "2026-12-06T07:00:00Z", "type": "text",
+				"text": "第一条",
+			},
+		}, "success")
+
+	case strings.HasPrefix(r.URL.Path, "/api/items/") && strings.HasSuffix(r.URL.Path, "/context"):
+		writeEnvelope(w, http.StatusOK, 0, map[string]any{
+			"item": map[string]any{
+				"id": "p1", "kind": "pending", "chat_id": "c1", "chat_name": "运维群",
+				"is_group": true, "title": "待回复：上线时间？", "snippet": "今天能上线吗？",
+				"severity": "normal", "count": 1, "last_seen": "2026-12-03T10:00:00Z",
+				"llm_verdict": "needs_reply", "llm_reason": "对方在等确认",
+			},
+			"messages": []map[string]any{
+				{
+					"key": "k1", "chat_id": "c1", "chat_name": "运维群", "is_group": true,
+					"sender": "甲", "send_time": "2026-12-03T09:00:00Z", "type": "text",
+					"text": "第一条",
+				},
+				{
+					"key": "k2", "chat_id": "c1", "chat_name": "运维群", "is_group": true,
+					"sender": "乙", "send_time": "2026-12-03T10:00:00Z", "type": "text",
+					"text": "今天能上线吗？",
+				},
+			},
+		}, "success")
+
+	case r.URL.Path == "/api/items/dismiss-batch":
+		writeEnvelope(w, http.StatusOK, 0, map[string]any{"dismissed": 2}, "success")
+
+	case r.URL.Path == "/api/digest/latest":
+		writeEnvelope(w, http.StatusOK, 0, map[string]any{
+			"found": true, "llm_enabled": false,
+			"digest": map[string]any{
+				"markdown":     "# 昨日总结\n- 需要回复：1",
+				"model":        "rules",
+				"generated_at": "2026-12-06T09:00:00Z",
+			},
+		}, "success")
+
 	case r.URL.Path == "/api/search":
 		if searchCode != 0 {
 			writeEnvelope(w, http.StatusBadRequest, searchCode, nil, searchMessage)
@@ -438,8 +493,8 @@ func TestWrapUntrustedNeutralizesDelimiters(t *testing.T) {
 
 func TestToolInfos(t *testing.T) {
 	off := ToolInfos(false)
-	if len(off) != 13 {
-		t.Fatalf("disabled allow_send: %d tools, want 13", len(off))
+	if len(off) != 17 {
+		t.Fatalf("disabled allow_send: %d tools, want 17", len(off))
 	}
 	for _, info := range off {
 		if info.Name == toolReply.Name {
@@ -447,31 +502,36 @@ func TestToolInfos(t *testing.T) {
 		}
 	}
 	on := ToolInfos(true)
-	if len(on) != 14 || on[len(on)-1].Name != toolReply.Name || !on[len(on)-1].Destructive {
+	if len(on) != 18 || on[len(on)-1].Name != toolReply.Name || !on[len(on)-1].Destructive {
 		t.Fatalf("enabled allow_send: %+v", on)
 	}
 	// 顺序与注册一致：只读工具在前，低危其次，危险最后。
 	want := []string{"lanxin_state", "lanxin_attention", "lanxin_pending", "lanxin_activity",
-		"lanxin_search", "lanxin_health", "lanxin_digest", "lanxin_llm_digest", "lanxin_triage",
-		"lanxin_suggest_reply", "lanxin_refresh", "lanxin_dismiss", "lanxin_item_action", "lanxin_reply"}
+		"lanxin_search", "lanxin_chats", "lanxin_chat_history", "lanxin_item_context",
+		"lanxin_health", "lanxin_digest", "lanxin_llm_digest", "lanxin_triage",
+		"lanxin_suggest_reply", "lanxin_refresh", "lanxin_dismiss", "lanxin_dismiss_chat",
+		"lanxin_item_action", "lanxin_reply"}
 	for i, name := range want {
 		if on[i].Name != name {
 			t.Fatalf("tool[%d]=%q, want %q", i, on[i].Name, name)
 		}
 	}
 	// item_action 是低危变更：可写但非破坏性，且不能标成只读。
-	if itemAction := on[12]; itemAction.ReadOnly || itemAction.Destructive {
+	if itemAction := on[16]; itemAction.ReadOnly || itemAction.Destructive {
 		t.Fatalf("item_action flags=%+v", itemAction)
 	}
 	// LLM digest/triage/suggest_reply 会消耗预算或写本地字段：不是只读，但非破坏性。
-	if llmDigest := on[7]; llmDigest.ReadOnly || llmDigest.Destructive {
+	if llmDigest := on[10]; llmDigest.ReadOnly || llmDigest.Destructive {
 		t.Fatalf("llm_digest flags=%+v", llmDigest)
 	}
-	if triage := on[8]; triage.ReadOnly || triage.Destructive {
+	if triage := on[11]; triage.ReadOnly || triage.Destructive {
 		t.Fatalf("triage flags=%+v", triage)
 	}
-	if suggest := on[9]; suggest.ReadOnly || suggest.Destructive {
+	if suggest := on[12]; suggest.ReadOnly || suggest.Destructive {
 		t.Fatalf("suggest flags=%+v", suggest)
+	}
+	if dismissChat := on[15]; dismissChat.ReadOnly || dismissChat.Destructive {
+		t.Fatalf("dismiss_chat flags=%+v", dismissChat)
 	}
 }
 
@@ -1001,7 +1061,7 @@ func TestInMemoryClientListsAndCallsTools(t *testing.T) {
 		}
 		names = append(names, tool.Name)
 	}
-	if len(names) != 13 || contains(names, toolReply.Name) {
+	if len(names) != 17 || contains(names, toolReply.Name) {
 		t.Fatalf("tools/list=%v", names)
 	}
 
@@ -1098,4 +1158,101 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestChatsToolWrapsNamesAndClamps(t *testing.T) {
+	b, fd := newTestBoard(t, appconf.Mcp{})
+	_, out, err := b.chats(context.Background(), nil, chatsIn{Days: 500, Limit: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Chats) != 1 || out.Chats[0].ChatID != "c1" || out.Chats[0].MessageCount != 2 {
+		t.Fatalf("chats=%+v", out.Chats)
+	}
+	if !strings.Contains(out.Chats[0].ChatName, untrustedBegin) {
+		t.Fatalf("chat name not wrapped: %q", out.Chats[0].ChatName)
+	}
+	req := fd.lastRequest(t)
+	if req.Path != "/api/chats" || !strings.Contains(req.Query, "days=30") ||
+		!strings.Contains(req.Query, "limit=100") {
+		t.Fatalf("request=%+v", req)
+	}
+}
+
+func TestChatHistoryToolIsChronologicalAndWrapped(t *testing.T) {
+	b, fd := newTestBoard(t, appconf.Mcp{})
+	_, out, err := b.chatHistory(context.Background(), nil, chatHistoryIn{ChatID: " c1 ", Days: 7, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Items) != 2 || out.Items[0].Key != "k1" || out.Items[1].Key != "k2" {
+		t.Fatalf("items=%+v", out.Items)
+	}
+	if !strings.Contains(out.Items[0].Text, untrustedBegin) ||
+		!strings.Contains(out.Items[1].Sender, untrustedBegin) {
+		t.Fatalf("messages not wrapped: %+v", out.Items)
+	}
+	if got := fd.lastRequest(t).Path; got != "/api/chats/c1/messages" {
+		t.Fatalf("path=%q", got)
+	}
+	if _, _, err := b.chatHistory(context.Background(), nil, chatHistoryIn{}); err == nil ||
+		!strings.Contains(err.Error(), "chatID 不能为空") {
+		t.Fatalf("empty chatID err=%v", err)
+	}
+}
+
+func TestItemContextToolReturnsItemAndMessages(t *testing.T) {
+	b, fd := newTestBoard(t, appconf.Mcp{})
+	_, out, err := b.itemContext(context.Background(), nil, itemContextIn{ItemID: " p1 ", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Item.ID != "p1" || out.Item.LLMVerdict != "needs_reply" {
+		t.Fatalf("item=%+v", out.Item)
+	}
+	if !strings.Contains(out.Item.LLMReason, untrustedBegin) {
+		t.Fatalf("reason not wrapped: %q", out.Item.LLMReason)
+	}
+	if len(out.Items) != 2 || out.Items[0].Key != "k1" || out.Items[1].Key != "k2" {
+		t.Fatalf("items=%+v", out.Items)
+	}
+	if got := fd.lastRequest(t).Path; got != "/api/items/p1/context" {
+		t.Fatalf("path=%q", got)
+	}
+	if _, _, err := b.itemContext(context.Background(), nil, itemContextIn{}); err == nil ||
+		!strings.Contains(err.Error(), "itemID 不能为空") {
+		t.Fatalf("empty itemID err=%v", err)
+	}
+}
+
+func TestDismissChatTool(t *testing.T) {
+	b, fd := newTestBoard(t, appconf.Mcp{})
+	ctx := context.Background()
+
+	if _, _, err := b.dismissChat(ctx, nil, dismissChatIn{}); err == nil ||
+		!strings.Contains(err.Error(), "chatID 不能为空") {
+		t.Fatalf("empty chatID err=%v", err)
+	}
+	if _, _, err := b.dismissChat(ctx, nil, dismissChatIn{ChatID: "c1", Kinds: []string{"pending"}}); err == nil ||
+		!strings.Contains(err.Error(), "kinds 只支持 alert/mention") {
+		t.Fatalf("invalid kind err=%v", err)
+	}
+	if n := fd.requestCount(); n != 0 {
+		t.Fatalf("校验失败不应请求 daemon: %d", n)
+	}
+
+	_, out, err := b.dismissChat(ctx, nil, dismissChatIn{ChatID: " c1 ", Kinds: []string{"alert", "alert", " mention "}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Dismissed != 2 {
+		t.Fatalf("dismissed=%d", out.Dismissed)
+	}
+	req := fd.lastRequest(t)
+	if req.Path != "/api/items/dismiss-batch" || req.Method != http.MethodPost {
+		t.Fatalf("request=%+v", req)
+	}
+	if !strings.Contains(req.Body, `"chatID":"c1"`) || !strings.Contains(req.Body, `"kinds":["alert","mention"]`) {
+		t.Fatalf("body=%s", req.Body)
+	}
 }

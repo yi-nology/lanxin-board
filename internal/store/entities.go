@@ -30,6 +30,16 @@ type Message struct {
 
 func (Message) TableName() string { return "messages" }
 
+// ChatSummary 是按会话聚合的消息统计，用于会话列表/上下文导航。
+// MessageCount/LastMessage 由 SQL 聚合得出，不是表字段。
+type ChatSummary struct {
+	ChatID       string    `json:"chat_id"`
+	ChatName     string    `json:"chat_name"`
+	IsGroup      bool      `json:"is_group"`
+	MessageCount int64     `json:"message_count"`
+	LastMessage  time.Time `json:"last_message"`
+}
+
 type Item struct {
 	ID             string                      `gorm:"column:id;primaryKey;size:160" json:"id"`
 	Kind           string                      `gorm:"column:kind;size:16;not null" json:"kind"`

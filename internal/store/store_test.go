@@ -555,3 +555,46 @@ func TestLatestDigestEmptyAndOrdering(t *testing.T) {
 		t.Fatalf("created_at=%v want %v", got.CreatedAt, now)
 	}
 }
+
+func TestRecentChatsAndChatMessages(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	seedSearchMessages(t, st, now)
+
+	chats, err := st.RecentChats(ctx, now.AddDate(0, 0, -7), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 2 {
+		t.Fatalf("chats=%+v, want 2（c3 在 7 天前之外）", chats)
+	}
+	if chats[0].ChatID != "c1" || chats[0].MessageCount != 2 || chats[0].ChatName != "运维群" {
+		t.Fatalf("first chat=%+v", chats[0])
+	}
+	if !chats[0].LastMessage.Equal(now.Add(-1 * time.Hour)) {
+		t.Fatalf("last=%v, want %v", chats[0].LastMessage, now.Add(-time.Hour))
+	}
+	if chats[1].ChatID != "c2" || chats[1].MessageCount != 2 {
+		t.Fatalf("second chat=%+v", chats[1])
+	}
+
+	msgs, err := st.ChatMessages(ctx, "c1", now.AddDate(0, 0, -7), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(keys(msgs), ","); got != "m1,m2" {
+		t.Fatalf("c1 messages=%s, want m1,m2（倒序）", got)
+	}
+
+	before, err := st.ChatMessagesBefore(ctx, "c1", now.Add(-90*time.Minute), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(keys(before), ","); got != "m2" {
+		t.Fatalf("before=%s, want m2", got)
+	}
+	if empty, err := st.ChatMessages(ctx, "  ", now, 10); err != nil || empty != nil {
+		t.Fatalf("empty chatID should be nil,nil: %v %v", empty, err)
+	}
+}

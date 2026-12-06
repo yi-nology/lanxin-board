@@ -138,11 +138,13 @@ Claude Code 命令形式：
 claude mcp add lanxin-board -- /abs/path/to/lanxin-board mcp
 ```
 
-工具分级（默认 13 个；`mcp.allow_send=true` 时 14 个）：
+工具分级（默认 17 个；`mcp.allow_send=true` 时 18 个）：
 
 - 只读（默认注册）：`lanxin_state`、`lanxin_attention`、`lanxin_pending`、
-  `lanxin_activity`、`lanxin_search`、`lanxin_digest`、`lanxin_health`。
+  `lanxin_activity`、`lanxin_search`、`lanxin_chats`、`lanxin_chat_history`、
+  `lanxin_item_context`、`lanxin_digest`、`lanxin_health`。
 - 低危变更（默认注册）：`lanxin_refresh`（立即同步）、`lanxin_dismiss`（忽略条目）、
+  `lanxin_dismiss_chat`（按会话批量忽略 alert/mention）、
   `lanxin_item_action`（`action=done|reopen` 标记已处理/重新打开）、
   `lanxin_llm_digest`（LLM 日报，耗预算、30 分钟缓存、失败自动降级）、
   `lanxin_triage`（服务端 LLM 批量分诊，写 advisory 字段、耗预算）、
@@ -164,7 +166,13 @@ claude mcp add lanxin-board -- /abs/path/to/lanxin-board mcp
 （缓存/预算/化名/降级均由 daemon 处理），返回 `markdown` 与
 `llm_used/llm_status/model/cached`；`force=true` 可跳过 30 分钟缓存。
 
-MCP 还暴露两个只读资源（`resources/list` + `resources/read`）：
+会话/上下文新增三个只读接口，供 MCP 工具使用：
+`GET /api/chats?days=&limit=`（会话聚合：消息数、最后消息时间）、
+`GET /api/chats/{chatID}/messages?days=&limit=`（某会话消息，倒序）、
+`GET /api/items/{id}/context?limit=`（条目 + 该会话在条目最后出现前的消息，正序）。
+`lanxin_item_context` 是回复前读对话的主要入口，避免只凭 snippet 起草。
+
+MCP 还暴露四个只读资源（`resources/list` + `resources/read`）：
 
 - `lanxin://board/overview`（`application/json`）：`GET /api/state` 的最小化视图，
   只含 `counts`、`auth.needs_auth`、`auth.refresh_token_expiry`、`sync.lastTick`、
@@ -172,14 +180,21 @@ MCP 还暴露两个只读资源（`resources/list` + `resources/read`）：
 - `lanxin://board/pending`（`application/json`）：`GET /api/items?kind=pending&state=new`
   的前 20 条，含 `id/chatID/chatName/isGroup/title/snippet/lastSeen`；聊天原文按
   不可信内容包裹，不含 sender。
+- `lanxin://board/attention`（`application/json`）：告警 + @我 的前 20 条，
+  含 `kind/severity/chatID/chatName/title/snippet/lastSeen`，不含 sender。
+- `lanxin://board/digest-latest`（`application/json`）：最近一次日报
+  （`found/markdown/model/generated_at/llm_enabled`）；总结由聊天内容生成，
+  只作信息引用。
 
-提示词（`prompts/list`）有两个，均只生成用户指令、不读数据、不发消息：
+提示词（`prompts/list`）有三个，均只生成用户指令、不读数据、不发消息：
 
 - `lanxin-daily-brief`（今日蓝信简报）：`lanxin_digest` → `lanxin_pending` → 中文总结；
   可选参数 `days`（1-7，默认 1）。
 - `lanxin-triage`（待回复分诊）：`lanxin_pending`（必要时 `lanxin_attention`）→
   逐条分类 `needs_reply|fyi|closed` → 为需要回复的条目起草 1-3 条中文回复 →
   用户明确确认目标与全文后才允许 `lanxin_reply`；绝不自动发送。
+- `lanxin-reply-draft`（回复草稿）：`itemID` 必填、`tone` 可选；
+  先 `lanxin_item_context` 读上下文，再起草 2-3 条候选，绝不自动发送。
 
 `skills/lanxin-board/SKILL.md` 提供完整中文 playbook（工具表、资源/提示词表、
 早间简报/分诊/搜索/清理工作流、失败处理与不可信内容硬规则）。
@@ -205,14 +220,14 @@ mcp:
 
 MCP 返回的是**完整消息正文**，没有 LLM 日报的 500 字符截断与化名控制；请把 MCP
 结果视为敏感数据，不要外发。`lanxin_digest` 只做规则统计（摘要内正文截断到 160
-字符并继续按不可信内容包裹），不是 LLM 日报。服务端 AI 分诊/建议回复已通过
-`POST /api/triage` 与 `POST /api/items/{id}/suggest` 提供（advisory、不自动发送）；
-`lanxin-triage` prompt 仍把分诊流程交给客户端模型执行。
+字符并继续按不可信内容包裹），不是 LLM 日报。服务端 AI 分诊/建议回复/日报已通过
+`POST /api/triage`、`POST /api/items/{id}/suggest`、`POST /api/digest` 提供
+（advisory、不自动发送），对应 `lanxin_triage`、`lanxin_suggest_reply`、
+`lanxin_llm_digest`；`lanxin-triage` prompt 仍可选择把分诊流程交给客户端模型执行。
 
 Web 看板通过 `GET /api/mcp/info`（需 board token）获取可执行文件路径、`mcp`
 参数、token 路径、`allow_send`、白名单、工具清单、资源清单与提示词清单；MCP
-设置页直接展示该接口返回的 command、token_path、tools 与 prompts（resources 由
-后续 UI 展示）。token 文件位于 `~/.lanxin-board/board-token`（随 `store.dsn` 所在
+设置页直接展示该接口返回的 command、token_path、tools、prompts 与 resources。token 文件位于 `~/.lanxin-board/board-token`（随 `store.dsn` 所在
 目录推导），MCP 进程每次调用都会重新读取。
 
 ## P1 范围 / P2 / P3
