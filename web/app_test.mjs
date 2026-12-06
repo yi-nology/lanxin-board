@@ -242,3 +242,13 @@ test('app.js wires grouped attention, batch dismiss, prefs and shortcuts', () =>
   assert.ok(src.includes("e.metaKey || e.ctrlKey"), 'missing keyboard shortcut handling');
   assert.ok(src.includes('loadLatestDigest'), 'missing latest digest load');
 });
+
+test('app.js wires toasts, notifications, LLM status and MCP resources', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('function toast('), 'missing toast helper');
+  assert.ok(src.includes("api('/api/llm/status')"), 'missing LLM status call');
+  assert.ok(src.includes('notify-toggle'), 'missing notification toggle wiring');
+  assert.ok(src.includes('maybeNotifyPending'), 'missing pending notification check');
+  assert.ok(src.includes('mcp-resources'), 'missing MCP resources render');
+  assert.ok(!src.includes('alert('), 'use toast instead of blocking alert');
+});

@@ -200,6 +200,16 @@ const el = (tag, cls, text) => {
   return n;
 };
 
+// 轻量 toast：替代阻塞式 alert，错误/成功都在右下角短暂停留。
+function toast(text, type = 'info') {
+  const bar = document.getElementById('toast-bar');
+  if (!bar) return;
+  const box = el('div', `toast ${type}`.trim(), String(text));
+  box.onclick = () => box.remove();
+  bar.appendChild(box);
+  setTimeout(() => box.remove(), type === 'error' ? 6000 : 3500);
+}
+
 // 服务端 store.Item/AuthStatus 已有 snake_case json tag；这里的双形态读取是
 // 防御性兼容（旧构建/其他消费者可能仍输出 PascalCase），以 snake_case 优先。
 function pick(obj, keys) {
@@ -339,6 +349,10 @@ let digestLoading = false;
 let digestError = '';
 let digestLatest = false;
 let digestLLMEnabled = false;
+let llmStatus = null;
+let prevPending = null;
+let notifyInitialized = false;
+const NOTIFY_KEY = 'lb.notify';
 const DIGEST_HINT = '点击「生成总结」让 AI 汇总当前待办；未配置 LLM 时自动使用规则摘要。';
 const TABS = ['overview', 'attention', 'pending', 'activity', 'mcp', 'settings'];
 const PREF = {
@@ -399,6 +413,7 @@ async function refresh() {
     attentionItems = [...toItems(mentions), ...toItems(alerts)];
     pendingItems = toItems(pending);
     renderAll();
+    maybeNotifyPending();
     if (view.tab === 'activity') loadActivity();
     if (view.tab === 'mcp') loadMcp();
   } catch (e) {
@@ -413,6 +428,80 @@ async function loadHealth() {
   } catch {
     health = null;
   }
+}
+
+async function loadLLMStatus() {
+  try {
+    llmStatus = await api('/api/llm/status');
+  } catch {
+    llmStatus = null;
+  }
+  if (view.tab === 'settings') renderSettings();
+}
+
+function notificationsEnabled() {
+  try {
+    return localStorage.getItem(NOTIFY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setNotificationsEnabled(on) {
+  try {
+    localStorage.setItem(NOTIFY_KEY, on ? '1' : '0');
+  } catch {
+    // 忽略隐私模式错误。
+  }
+  const toggle = document.getElementById('notify-toggle');
+  const status = document.getElementById('notify-status');
+  if (toggle) toggle.checked = on;
+  if (status) status.textContent = on ? '已开启：仅在有新待回复时提示' : '未开启';
+}
+
+async function toggleNotifications() {
+  const toggle = document.getElementById('notify-toggle');
+  const want = Boolean(toggle && toggle.checked);
+  if (!want) {
+    setNotificationsEnabled(false);
+    return;
+  }
+  if (!('Notification' in window)) {
+    toast('当前浏览器不支持桌面通知', 'error');
+    setNotificationsEnabled(false);
+    return;
+  }
+  let permission = Notification.permission;
+  if (permission === 'default') permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    toast('通知权限未授予，请在浏览器设置里允许', 'error');
+    setNotificationsEnabled(false);
+    return;
+  }
+  setNotificationsEnabled(true);
+  toast('已开启新待回复桌面通知', 'ok');
+}
+
+function maybeNotifyPending() {
+  const pending = state.counts.pending || 0;
+  if (!notifyInitialized) {
+    prevPending = pending;
+    notifyInitialized = true;
+    return;
+  }
+  const increased = prevPending !== null && pending > prevPending;
+  prevPending = pending;
+  if (!increased || !notificationsEnabled()) return;
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const n = new Notification('蓝信看板：新的待回复', {
+    body: `当前共 ${pending} 条待回复，点击查看`,
+    tag: 'lanxin-board-pending',
+  });
+  n.onclick = () => {
+    window.focus();
+    switchTab('pending');
+    n.close();
+  };
 }
 
 async function loadMcp() {
@@ -449,6 +538,7 @@ function renderMcp() {
   const cli = document.getElementById('mcp-cli');
   const tools = document.getElementById('mcp-tools');
   const prompts = document.getElementById('mcp-prompts');
+  const resources = document.getElementById('mcp-resources');
   const info = mcpInfo;
   if (!info) {
     status.replaceChildren(kv('状态', '加载中…'));
@@ -456,6 +546,7 @@ function renderMcp() {
     cli.textContent = '-';
     tools.replaceChildren();
     prompts.replaceChildren();
+    if (resources) resources.replaceChildren();
     document.getElementById('mcp-prompt-count').textContent = '';
     return;
   }
@@ -465,6 +556,7 @@ function renderMcp() {
     cli.textContent = '-';
     tools.replaceChildren();
     prompts.replaceChildren();
+    if (resources) resources.replaceChildren();
     document.getElementById('mcp-tool-count').textContent = '';
     document.getElementById('mcp-prompt-count').textContent = '';
     return;
@@ -503,6 +595,22 @@ function renderMcp() {
     card.appendChild(el('p', 'tool-title', p.title || ''));
     card.appendChild(el('p', 'tool-desc', p.description || ''));
     prompts.appendChild(card);
+  }
+  const resourceList = Array.isArray(info.resources) ? info.resources : [];
+  const resourceCount = document.getElementById('mcp-resource-count');
+  if (resourceCount) resourceCount.textContent = `${resourceList.length} 个资源`;
+  if (resources) {
+    resources.replaceChildren();
+    for (const r of resourceList) {
+      const card = el('div', 'tool-card');
+      const head = el('div', 'tool-head');
+      head.appendChild(el('code', 'tool-name', r.uri || r.name || ''));
+      head.appendChild(tag('只读', 'tag-readonly'));
+      card.appendChild(head);
+      if (r.name) card.appendChild(el('p', 'tool-title', r.name));
+      card.appendChild(el('p', 'tool-desc', r.description || ''));
+      resources.appendChild(card);
+    }
   }
 }
 
@@ -814,7 +922,7 @@ function attentionGroupCard(g) {
 
 function dismissGroup(g) {
   if (!g.chatID) {
-    alert('该会话缺少 chatID，无法批量忽略');
+    toast('该会话缺少 chatID，无法批量忽略', 'error');
     return;
   }
   if (!confirm(`忽略「${g.chatName}」的 ${g.items.length} 条关注？`)) return;
@@ -823,10 +931,11 @@ function dismissGroup(g) {
     method: 'POST',
     body: JSON.stringify({ chatID: g.chatID, kinds }),
   }).then(res => {
-    if (res && res.dismissed === 0) alert('没有可忽略的条目');
+    if (res && res.dismissed === 0) toast('没有可忽略的条目', 'info');
+    else toast(`已忽略 ${res && res.dismissed ? res.dismissed : g.items.length} 条`, 'ok');
     groupState.delete(g.key);
     refresh();
-  }).catch(e => alert(e.message));
+  }).catch(e => toast(e.message, 'error'));
 }
 
 function attentionCard(item) {
@@ -862,7 +971,7 @@ function actionBtn(text, fn) {
 function act(item, action) {
   return api(`/api/items/${encodeURIComponent(item.id)}/${action}`, { method: 'POST', body: '{}' })
     .then(() => refresh())
-    .catch(e => alert(e.message));
+    .catch(e => toast(e.message, 'error'));
 }
 
 function renderPending() {
@@ -941,13 +1050,14 @@ function pendingCard(item) {
       });
       send.textContent = '已发送';
       input.disabled = true;
+      toast('已发送', 'ok');
       if (data && data.msgID) {
         addRevokeNotice({ msgID: data.msgID, chatID: item.chatID, chatName: item.chatName, isGroup: item.isGroup });
       }
       refresh();
     } catch (e) {
       send.disabled = false;
-      alert('发送失败：' + e.message);
+      toast('发送失败：' + e.message, 'error');
     }
   };
   card.appendChild(input);
@@ -989,10 +1099,11 @@ function addRevokeNotice(info) {
         method: 'POST',
         body: JSON.stringify({ msgID: info.msgID, chatID: info.chatID, isGroup: info.isGroup }),
       });
+      toast('已撤回', 'ok');
       finish();
     } catch (e) {
       btn.disabled = false;
-      alert('撤回失败：' + e.message);
+      toast('撤回失败：' + e.message, 'error');
     }
   };
 }
@@ -1143,6 +1254,16 @@ function renderSettings() {
   } else {
     info.textContent = '版本信息加载中…';
   }
+  const llmLine = document.getElementById('llm-status');
+  if (llmLine) {
+    if (!llmStatus) llmLine.textContent = '状态加载中…';
+    else if (!llmStatus.enabled) llmLine.textContent = '未配置（设置 LANXIN_BOARD_LLM_KEY 后重启 daemon）';
+    else llmLine.textContent = `已启用 · ${llmStatus.model || '-'} · 今日 ${llmStatus.used_today || 0}/${llmStatus.daily_call_budget || 0} 次`;
+  }
+  const notifyToggle = document.getElementById('notify-toggle');
+  if (notifyToggle) notifyToggle.checked = notificationsEnabled();
+  const notifyStatus = document.getElementById('notify-status');
+  if (notifyStatus) notifyStatus.textContent = notificationsEnabled() ? '已开启：仅在有新待回复时提示' : '未开启';
 }
 
 let refreshTimer = 0;
@@ -1214,7 +1335,10 @@ function switchTab(name, updateURL = true) {
     // 每次切到 MCP 页都重新拉取：allow_send/白名单/工具清单可能已在
     // daemon 侧变化，缓存会展示过期配置。
     loadMcp();
-  } else if (name === 'settings') renderSettings();
+  } else if (name === 'settings') {
+    renderSettings();
+    loadLLMStatus();
+  }
 }
 
 function boot() {
@@ -1273,13 +1397,15 @@ function boot() {
     if (mcpInfo && !mcpInfo.error) copyText(mcpConfigSnippet(mcpInfo), document.getElementById('mcp-copy'));
   };
   document.getElementById('reauth').onclick = () => api('/api/auth/reauthorize', { method: 'POST', body: '{}' })
-    .then(data => alert(data && data.started ? '已发起授权，请在弹出的浏览器里完成' : 'daemon 未装配重授权流程'))
-    .catch(e => alert(e.message));
+    .then(data => toast(data && data.started ? '已发起授权，请在弹出的浏览器里完成' : 'daemon 未装配重授权流程', data && data.started ? 'info' : 'error'))
+    .catch(e => toast(e.message, 'error'));
   document.getElementById('scan-now').onclick = () => api('/api/scan', { method: 'POST', body: '{}' })
-    .then(() => refresh()).catch(e => alert(e.message));
+    .then(() => { toast('同步完成', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
   document.getElementById('scan-full').onclick = () => api('/api/scan', { method: 'POST', body: JSON.stringify({ fullDays: 7 }) })
-    .then(() => refresh()).catch(e => alert(e.message));
+    .then(() => { toast('已重建 7 天基线', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
   document.getElementById('digest-generate').onclick = () => generateDigest(Boolean(digestResult));
+  document.getElementById('notify-toggle').checked = notificationsEnabled();
+  document.getElementById('notify-toggle').onchange = toggleNotifications;
   document.addEventListener('keydown', e => {
     const active = document.activeElement;
     const tag = active && active.tagName;
@@ -1300,6 +1426,7 @@ function boot() {
   refresh();
   loadLatestDigest();
   loadHealth();
+  loadLLMStatus();
   connectSSE();
   setInterval(refresh, 30000);
 }

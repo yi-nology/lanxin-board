@@ -271,6 +271,33 @@ main { max-width: 1120px; margin: 0 auto; padding: 20px 22px 60px; }
 .revoke-bar:empty { display: none; }
 .revoke-notice { display: flex; gap: 10px; align-items: center; padding: 8px 22px; background: #ecfeff; border-bottom: 1px solid #a5f3fc; }
 
+.toast-bar {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(380px, calc(100vw - 36px));
+}
+.toast {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #1f2937;
+  color: #f8fafc;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .22);
+  font-size: 13px;
+  cursor: pointer;
+  animation: toast-in .18s ease-out;
+}
+.toast.ok { background: #166534; }
+.toast.error { background: #991b1b; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+.check-line { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; cursor: pointer; }
+.check-line input { width: 16px; height: 16px; }
+
 /* settings */
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
 .setting-line { margin: 8px 0 4px; }

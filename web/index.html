@@ -31,6 +31,7 @@
 <div id="auth-banner" class="banner hidden" role="alert"></div>
 <div id="sync-banner" class="banner banner-error hidden" role="alert"></div>
 <div id="revoke-bar" class="revoke-bar" aria-live="polite"></div>
+<div id="toast-bar" class="toast-bar" aria-live="polite"></div>
 <main>
   <section id="tab-overview" class="tab">
     <div id="overview-stats" class="stat-grid"></div>
@@ -133,6 +134,12 @@
       <div id="mcp-prompts" class="tool-list"></div>
       <p class="muted">支持 MCP prompts 的客户端可直接选择「今日蓝信简报」；提示词只读，不会自动发送消息。</p>
     </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>资源</h2><span id="mcp-resource-count" class="muted"></span></div>
+      <div id="mcp-resources" class="tool-list"></div>
+      <p class="muted">资源可被客户端直接读取（只读）。消息/会话名仍按不可信内容包裹。</p>
+    </section>
   </section>
 
   <section id="tab-settings" class="tab hidden">
@@ -151,6 +158,16 @@
           <button id="scan-now" class="btn btn-primary">立即同步</button>
           <button id="scan-full" class="btn">重建 7 天基线</button>
         </div>
+      </section>
+      <section class="panel">
+        <h2>总结与 LLM</h2>
+        <p id="llm-status" class="setting-line">-</p>
+        <p class="muted">配置 <code>LANXIN_BOARD_LLM_KEY</code> 后重启 daemon；未配置时使用规则摘要。</p>
+      </section>
+      <section class="panel">
+        <h2>通知</h2>
+        <label class="check-line"><input id="notify-toggle" type="checkbox"> 新待回复时发送桌面通知</label>
+        <p id="notify-status" class="muted">未开启</p>
       </section>
       <section class="panel">
         <h2>关于</h2>
