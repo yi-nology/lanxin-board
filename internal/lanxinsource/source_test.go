@@ -479,7 +479,8 @@ func sendGateway(t *testing.T, responses map[string]string) (*sdkSource, *gatewa
 }
 
 // TestSendTextPrivateUsesUserImpersonationChannel 固定私聊走用户代发通道：
-// POST /v1/messages/chat/create，receiverId + msgType=text + msgData.content
+// POST /v1/messages/chat/create，receiverId + msgType=text
+// + msgData.text.content（网关按该形状取正文；扁平 content 会 40060）
 // + 用户 token，绝不走 bot 通道。
 func TestSendTextPrivateUsesUserImpersonationChannel(t *testing.T) {
 	src, rec := sendGateway(t, map[string]string{
@@ -506,8 +507,12 @@ func TestSendTextPrivateUsesUserImpersonationChannel(t *testing.T) {
 		t.Fatalf("msgType=%v, want text", got)
 	}
 	msgData, _ := req.Body["msgData"].(map[string]any)
-	if msgData["content"] != "你好" {
+	textData, _ := msgData["text"].(map[string]any)
+	if textData["content"] != "你好" {
 		t.Fatalf("msgData=%v", req.Body["msgData"])
+	}
+	if _, flat := msgData["content"]; flat {
+		t.Fatalf("正文必须是 msgData.text.content，不能有扁平 content: %v", msgData)
 	}
 	if n := rec.countPath("/v1/bot/messages/create"); n != 0 {
 		t.Fatalf("私聊误走 bot 通道 %d 次", n)
@@ -515,7 +520,7 @@ func TestSendTextPrivateUsesUserImpersonationChannel(t *testing.T) {
 }
 
 // TestSendTextGroupUsesGroupChannelWithSenderID 固定群聊走用户代发群通道：
-// POST /v1/messages/group/create，groupId + senderId=本人 + msgData.content。
+// POST /v1/messages/group/create，groupId + senderId=本人 + msgData.text.content。
 func TestSendTextGroupUsesGroupChannelWithSenderID(t *testing.T) {
 	src, rec := sendGateway(t, map[string]string{
 		"/v1/messages/group/create": `{"errCode":0,"data":{"msgId":"gm-1"}}`,
@@ -544,8 +549,12 @@ func TestSendTextGroupUsesGroupChannelWithSenderID(t *testing.T) {
 		t.Fatalf("msgType=%v, want text", got)
 	}
 	msgData, _ := req.Body["msgData"].(map[string]any)
-	if msgData["content"] != "收到" {
+	textData, _ := msgData["text"].(map[string]any)
+	if textData["content"] != "收到" {
 		t.Fatalf("msgData=%v", req.Body["msgData"])
+	}
+	if _, flat := msgData["content"]; flat {
+		t.Fatalf("正文必须是 msgData.text.content，不能有扁平 content: %v", msgData)
 	}
 	if n := rec.countPath("/v1/bot/messages/create"); n != 0 {
 		t.Fatalf("群聊误走 bot 通道 %d 次", n)

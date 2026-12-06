@@ -262,7 +262,9 @@ func (s *sdkSource) SendText(ctx context.Context, chatID, text string, isGroup b
 		return "", err
 	}
 	client, staff, _ := s.snapshot()
-	msgData := map[string]any{"content": text}
+	// 蓝信 text 消息的正文在 msgData.text.content（与 SDK SendText 的组装
+	// 形状一致）；扁平 msgData.content 会被网关判为 40060「消息为空」。
+	msgData := map[string]any{"text": map[string]any{"content": text}}
 	if !isGroup {
 		res, err := client.SendUserMessage(ctx, chatID, "text", msgData, nil, tok, "")
 		if err != nil {
