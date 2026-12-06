@@ -3,6 +3,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -242,6 +243,81 @@ func (s *Service) ItemAction(ctx context.Context, id, action, origin string) err
 		ChatID: it.ChatID, ChatName: it.ChatName, MsgID: id, Ts: time.Now().Format(time.RFC3339Nano)})
 	s.hub.Emit("state", `{"reason":"item"}`)
 	return nil
+}
+
+// attentionKinds 是批量忽略允许的 kind：只清关注（告警/@我）。pending 不在
+// 范围内——待回复必须逐条处理，批量忽略会把需要回复的事项静默吞掉。
+var attentionKinds = []string{"alert", "mention"}
+
+// DismissBatch 批量忽略某会话下的关注条目（alert/mention），返回实际变更
+// 的条目数。重复调用返回 0（SetItemState 只统计真实状态变化，幂等）。
+// 审计只记会话 ID 与条数，不落任何消息正文/会话名。
+func (s *Service) DismissBatch(ctx context.Context, chatID string, kinds []string, origin string) (int, error) {
+	origin, err := normalizeOrigin(origin)
+	if err != nil {
+		return 0, err
+	}
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return 0, bizerr.NewBadRequestError("chatID 不能为空")
+	}
+	if len(kinds) == 0 {
+		// 缺省只清关注类；attentionKinds 只读，不会被下方校验修改。
+		kinds = attentionKinds
+	}
+	// 去重并校验：未知 kind 直接 400，避免把 pending 等条目误判为「关注」。
+	allowed := make(map[string]struct{}, len(attentionKinds))
+	for _, k := range attentionKinds {
+		allowed[k] = struct{}{}
+	}
+	selected := make(map[string]struct{}, len(kinds))
+	query := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		k = strings.TrimSpace(k)
+		if _, ok := allowed[k]; !ok {
+			return 0, bizerr.NewBadRequestError("kinds 只支持 alert/mention（收到 " + k + "）")
+		}
+		if _, dup := selected[k]; dup {
+			continue
+		}
+		selected[k] = struct{}{}
+		query = append(query, k)
+	}
+
+	items, err := s.st.OpenItemsForChatKinds(ctx, chatID, query)
+	if err != nil {
+		s.appendBatchAudit(chatID, origin, "error")
+		return 0, err
+	}
+	now := time.Now()
+	n := 0
+	for _, it := range items {
+		// SQL 已按 kind IN 过滤；这里再精确判定一次，防止将来 SQL 放宽后
+		// 误伤其他 kind（例如 pending）。
+		if _, ok := selected[it.Kind]; !ok {
+			continue
+		}
+		changed, serr := s.st.SetItemState(ctx, it.ID, store.StateDismissed, "user:batch", now)
+		if serr != nil {
+			s.appendBatchAudit(chatID, origin, "error")
+			return n, serr
+		}
+		if changed {
+			n++
+		}
+	}
+	// Event 没有计数字段：条数放进 Result（ok:N），便于审计核对批量规模。
+	s.appendBatchAudit(chatID, origin, fmt.Sprintf("ok:%d", n))
+	if n > 0 {
+		s.hub.Emit("state", `{"reason":"dismiss_batch"}`)
+	}
+	return n, nil
+}
+
+// appendBatchAudit 写一条批量忽略审计；失败只记日志（appendAudit 语义）。
+func (s *Service) appendBatchAudit(chatID, origin, result string) {
+	s.appendAudit(audit.Event{Actor: "user", Action: "dismiss_batch", ChatID: chatID,
+		Origin: origin, Result: result, Ts: time.Now().Format(time.RFC3339Nano)})
 }
 
 // appendAudit 写审计事件；失败只记日志，不改变用户可见的成功/失败语义

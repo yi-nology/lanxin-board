@@ -215,6 +215,20 @@ func (s *Store) GetDigest(ctx context.Context, id string) (*Digest, error) {
 	return &d, nil
 }
 
+// LatestDigest 返回 created_at 最新的一份日报；从未生成过时返回 nil, nil
+// （与 GetDigest 同口径）。同一时间戳按 id 倒序兜底，保证结果确定。
+func (s *Store) LatestDigest(ctx context.Context) (*Digest, error) {
+	var d Digest
+	err := s.db.WithContext(ctx).Order("created_at DESC, id DESC").First(&d).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
 func (s *Store) PruneMessages(ctx context.Context, before time.Time) (int64, error) {
 	res := s.db.WithContext(ctx).Where("send_time < ?", before).Delete(&Message{})
 	return res.RowsAffected, res.Error

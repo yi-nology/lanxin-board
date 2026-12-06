@@ -59,6 +59,7 @@ func (a *API) Register(h *server.Hertz) {
 	api.GET("/mcp/info", a.getMcpInfo)
 	api.GET("/auth/status", a.getAuthStatus)
 	api.POST("/auth/reauthorize", a.postReauthorize)
+	api.POST("/items/dismiss-batch", a.postDismissBatch)
 	api.POST("/items/:id/dismiss", a.itemAction("dismiss"))
 	api.POST("/items/:id/done", a.itemAction("done"))
 	api.POST("/items/:id/reopen", a.itemAction("reopen"))
@@ -66,6 +67,7 @@ func (a *API) Register(h *server.Hertz) {
 	api.POST("/revoke", a.postRevoke)
 	api.POST("/scan", a.postScan)
 	api.POST("/digest", a.postDigest)
+	api.GET("/digest/latest", a.getLatestDigest)
 	api.GET("/events", ohertzsse.NewResponder(a.hub, a.hub.Replay).Serve)
 
 	h.GET("/", a.staticFile("index.html", "text/html; charset=utf-8"))
@@ -447,4 +449,54 @@ func (a *API) postDigest(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	mw.SuccessResp(c, res)
+}
+
+// dismissBatchReq 是批量忽略的请求体。kinds 缺省由 service 归一为
+// alert+mention；pending 等其他 kind 由 service 拒绝（400）。
+type dismissBatchReq struct {
+	ChatID string   `json:"chatID" validate:"required"`
+	Kinds  []string `json:"kinds"`
+}
+
+// postDismissBatch 一键清理某会话的关注条目。只改本地看板状态，不外发。
+func (a *API) postDismissBatch(ctx context.Context, c *app.RequestContext) {
+	origin, ok := originOrFail(c)
+	if !ok {
+		return
+	}
+	var req dismissBatchReq
+	if err := validatorh.BindJSON(c, &req); err != nil {
+		mw.ErrorResp(c, 400, err.Error())
+		return
+	}
+	n, err := a.svc.DismissBatch(ctx, req.ChatID, req.Kinds, origin)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, map[string]int{"dismissed": n})
+}
+
+// latestDigestResp 是 GET /api/digest/latest 的固定响应形状：没有日报时
+// found=false、digest 为零值对象（而不是 null），前端无需做 null 判断。
+type latestDigestResp struct {
+	Found      bool                       `json:"found"`
+	Digest     service.LatestDigestResult `json:"digest"`
+	LLMEnabled bool                       `json:"llm_enabled"`
+}
+
+// getLatestDigest 返回最近一次持久化的日报；从未生成过时仍是 200，
+// 以 found=false 表达「暂无」，避免 UI 把 404 当成错误。
+func (a *API) getLatestDigest(ctx context.Context, c *app.RequestContext) {
+	d, err := a.svc.LatestDigest(ctx)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	resp := latestDigestResp{LLMEnabled: a.svc.LLMEnabled()}
+	if d != nil {
+		resp.Found = true
+		resp.Digest = *d
+	}
+	mw.SuccessResp(c, resp)
 }

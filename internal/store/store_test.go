@@ -412,3 +412,40 @@ func TestDigestSaveAndGet(t *testing.T) {
 		t.Fatalf("digest rows=%d", count)
 	}
 }
+
+func TestLatestDigestEmptyAndOrdering(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+
+	// 从未生成日报：nil, nil（不当作错误）。
+	got, err := st.LatestDigest(ctx)
+	if err != nil || got != nil {
+		t.Fatalf("empty latest=%+v err=%v", got, err)
+	}
+
+	now := time.Now().Truncate(time.Second)
+	// 故意先写旧的后写新的，验证不是按插入顺序返回最后一行。
+	if err := st.SaveDigest(ctx, Digest{
+		ID: "old", ScopeHash: "old", Model: "m-old", Content: "## 旧日报",
+		CreatedAt: now.Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveDigest(ctx, Digest{
+		ID: "new", ScopeHash: "new", Model: "m-new", Content: "## 新日报",
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err = st.LatestDigest(ctx)
+	if err != nil || got == nil {
+		t.Fatalf("latest=%+v err=%v", got, err)
+	}
+	if got.ID != "new" || got.Content != "## 新日报" || got.Model != "m-new" {
+		t.Fatalf("latest=%+v", got)
+	}
+	if !got.CreatedAt.Equal(now) {
+		t.Fatalf("created_at=%v want %v", got.CreatedAt, now)
+	}
+}

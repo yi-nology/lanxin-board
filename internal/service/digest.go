@@ -54,6 +54,28 @@ type digestCacheEntry struct {
 	expires time.Time
 }
 
+// LatestDigestResult 是 GET /api/digest/latest 的日报载荷。digests 表不记录
+// 是否由 LLM 生成，这里不做推断；UI 用 LLMEnabled 判断当前能力是否开启。
+type LatestDigestResult struct {
+	Markdown    string    `json:"markdown"`
+	Model       string    `json:"model"`
+	GeneratedAt time.Time `json:"generated_at"`
+}
+
+// LatestDigest 返回最近一次持久化的日报；从未生成过时返回 nil, nil，
+// 由 API 映射为 found=false（200，而不是 404）。
+func (s *Service) LatestDigest(ctx context.Context) (*LatestDigestResult, error) {
+	d, err := s.st.LatestDigest(ctx)
+	if err != nil || d == nil {
+		return nil, err
+	}
+	return &LatestDigestResult{Markdown: d.Content, Model: d.Model, GeneratedAt: d.CreatedAt}, nil
+}
+
+// LLMEnabled 报告当前是否配置了可用的 LLM key，供 UI 区分「暂无日报」与
+// 「日报能力未启用」。
+func (s *Service) LLMEnabled() bool { return s.llm != nil && s.llm.Enabled() }
+
 // Digest 生成今日总结。force=true 跳过缓存并重新请求 LLM（预算照常扣减）。
 //
 // 降级顺序：缓存 → LLM（启用且预算允许）→ 规则摘要。规则摘要永远可用，
