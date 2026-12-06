@@ -138,13 +138,15 @@ Claude Code 命令形式：
 claude mcp add lanxin-board -- /abs/path/to/lanxin-board mcp
 ```
 
-工具分级（默认 10 个；`mcp.allow_send=true` 时 11 个）：
+工具分级（默认 12 个；`mcp.allow_send=true` 时 13 个）：
 
 - 只读（默认注册）：`lanxin_state`、`lanxin_attention`、`lanxin_pending`、
   `lanxin_activity`、`lanxin_search`、`lanxin_digest`、`lanxin_health`。
 - 低危变更（默认注册）：`lanxin_refresh`（立即同步）、`lanxin_dismiss`（忽略条目）、
-  `lanxin_item_action`（`action=done|reopen` 标记已处理/重新打开）。三者都只改
-  本地状态，不发送消息。
+  `lanxin_item_action`（`action=done|reopen` 标记已处理/重新打开）、
+  `lanxin_triage`（服务端 LLM 批量分诊，写 advisory 字段、耗预算）、
+  `lanxin_suggest_reply`（单条候选回复草稿，耗预算、**绝不自动发送**）。这些工具
+  不发送消息；`lanxin_triage`/`lanxin_suggest_reply` 在 LLM 未配置时返回明确错误。
 - 危险（**默认不注册**）：`lanxin_reply`（以张易本人身份发送）。仅当
   `mcp.allow_send=true` 时注册；每次调用还要求 `chatID` 精确出现在
   `mcp.send_allowlist` 中。

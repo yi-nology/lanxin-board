@@ -33,7 +33,7 @@ func TestMcpInfo(t *testing.T) {
 	if info.TokenPath != wantToken {
 		t.Fatalf("token_path=%q, want %q", info.TokenPath, wantToken)
 	}
-	if len(info.Tools) != 11 || info.Tools[10].Name != "lanxin_reply" {
+	if len(info.Tools) != 13 || info.Tools[12].Name != "lanxin_reply" {
 		t.Fatalf("tools=%+v", info.Tools)
 	}
 	for _, tool := range info.Tools {
@@ -85,8 +85,8 @@ func TestMcpInfoAllowSendOff(t *testing.T) {
 	if !strings.HasSuffix(info.TokenPath, "board-token") {
 		t.Fatalf("token_path=%q", info.TokenPath)
 	}
-	if len(info.Tools) != 10 {
-		t.Fatalf("tools=%d, want 10 (reply hidden)", len(info.Tools))
+	if len(info.Tools) != 12 {
+		t.Fatalf("tools=%d, want 12 (reply hidden)", len(info.Tools))
 	}
 	if len(info.Resources) != 2 {
 		t.Fatalf("resources=%+v", info.Resources)
