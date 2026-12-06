@@ -353,6 +353,10 @@ test('settings exposes a visual rules form', () => {
   assert.ok(html.includes('id="rules-form"'), 'missing visual rules container');
   assert.ok(html.includes('id="rules-form-save"'), 'missing visual rules save');
   assert.ok(src.includes('RULE_FORM_FIELDS'), 'missing field schema');
+  assert.ok(src.includes('RULE_FORM_GROUPS'), 'missing grouped field schema');
+  assert.ok(src.includes('rule-chat-options'), 'missing chat picker datalist');
+  assert.ok(html.includes('id="rules-presets"'), 'missing preset cards');
+  assert.ok(src.includes('applyPresetNow'), 'missing one-click preset apply');
   assert.ok(src.includes('function renderRuleForm'), 'missing form renderer');
   assert.ok(src.includes('function saveRulesForm'), 'missing form saver');
   assert.ok(src.includes("api('/api/rules/form')"), 'missing form API call');

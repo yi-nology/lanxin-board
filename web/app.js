@@ -389,23 +389,56 @@ let llmStatus = null;
 let rulePresets = null;
 let ruleFormValues = null;
 
-// 可视化表单只暴露最常用字段；高级字段通过「高级 YAML」编辑。
-const RULE_FORM_FIELDS = [
-  { path: ['mute_chats'], label: '静音会话', hint: '匹配会话名或 chatID 的正则' },
-  { path: ['mute_senders'], label: '静音发送人', hint: '匹配发送人显示名' },
-  { path: ['mute_patterns'], label: '静音关键词', hint: '正文命中则不新建关注/待回复' },
-  { path: ['alert_senders'], label: '告警发送人', hint: '这些发送人的消息直接算告警' },
-  { path: ['alert_patterns'], label: '告警关键词', hint: '正文命中任一项算告警' },
-  { path: ['alert_chat_allow'], label: '仅这些会话告警', hint: '非空时只有匹配会话产生告警' },
-  { path: ['alert_chat_deny'], label: '忽略这些会话告警', hint: 'deny 优先于 allow' },
-  { path: ['mention_chat_allow'], label: '仅这些会话 @我', hint: '非空时只有匹配会话产生 @我' },
-  { path: ['mention_chat_deny'], label: '忽略这些会话 @我', hint: 'deny 优先于 allow' },
-  { path: ['pending', 'sender_deny'], label: '待回复忽略发送人', hint: '这些发送人的私聊不生成待回复' },
-  { path: ['pending', 'text_deny'], label: '待回复忽略关键词', hint: '正文命中不生成待回复' },
-  { path: ['activity', 'exclude_chats'], label: '动态隐藏会话', hint: '只影响动态展示' },
-  { path: ['activity', 'exclude_senders'], label: '动态隐藏发送人', hint: '只影响动态展示' },
-  { path: ['activity', 'exclude_patterns'], label: '动态隐藏关键词', hint: '只影响动态展示' },
+// 可视化表单只暴露最常用字段，并按使用场景分组；高级字段通过「高级 YAML」编辑。
+const RULE_FORM_GROUPS = [
+  {
+    title: '静音（不提醒）',
+    hint: '命中后不再新建关注/待回复',
+    fields: [
+      { path: ['mute_chats'], label: '静音会话', hint: '从最近会话选择，或输入会话名/正则', chat: true },
+      { path: ['mute_senders'], label: '静音发送人', hint: '匹配发送人显示名' },
+      { path: ['mute_patterns'], label: '静音关键词', hint: '正文包含即静音，如：广告、心跳' },
+    ],
+  },
+  {
+    title: '告警',
+    hint: '哪些消息进入「需要关注」',
+    fields: [
+      { path: ['alert_senders'], label: '告警发送人', hint: '这些发送人的消息直接算告警' },
+      { path: ['alert_patterns'], label: '告警关键词', hint: '正文命中任一项算告警' },
+      { path: ['alert_chat_allow'], label: '只看这些会话', hint: '非空时只有这些会话产生告警', chat: true },
+      { path: ['alert_chat_deny'], label: '忽略这些会话', hint: '这些会话永不产生告警', chat: true },
+    ],
+  },
+  {
+    title: '@我',
+    hint: '群聊里哪些 @ 需要提醒',
+    fields: [
+      { path: ['mention_chat_allow'], label: '只看这些会话', hint: '非空时只有这些会话产生 @我', chat: true },
+      { path: ['mention_chat_deny'], label: '忽略这些会话', hint: '这些会话永不产生 @我', chat: true },
+    ],
+  },
+  {
+    title: '待回复',
+    hint: '哪些私聊不进入待回复',
+    fields: [
+      { path: ['pending', 'sender_deny'], label: '忽略发送人', hint: '这些发送人的私聊不生成待回复' },
+      { path: ['pending', 'text_deny'], label: '忽略关键词', hint: '正文包含则不生成待回复' },
+    ],
+  },
+  {
+    title: '动态',
+    hint: '只影响动态视图显示，不影响搜索',
+    fields: [
+      { path: ['activity', 'exclude_chats'], label: '隐藏会话', hint: '从最近会话选择，或输入会话名/正则', chat: true },
+      { path: ['activity', 'exclude_senders'], label: '隐藏发送人', hint: '匹配发送人显示名' },
+      { path: ['activity', 'exclude_patterns'], label: '隐藏关键词', hint: '正文包含则从动态隐藏' },
+    ],
+  },
 ];
+const RULE_FORM_FIELDS = RULE_FORM_GROUPS.flatMap(g => g.fields);
+let ruleChats = [];
+const ruleFormLabels = new Map();
 let prevPending = null;
 let notifyInitialized = false;
 const NOTIFY_KEY = 'lb.notify';
@@ -1564,8 +1597,41 @@ function renderSettings() {
 
 // 关注规则编辑器：读取/保存 rules.yaml。保存后由用户重启 daemon 生效，
 // 避免在后台偷偷替换运行中的规则。
+function renderRulePresets() {
+  const box = document.getElementById('rules-presets');
+  if (!box || !rulePresets) return;
+  box.replaceChildren();
+  for (const p of rulePresets) {
+    const card = el('button', 'rules-preset');
+    card.type = 'button';
+    card.appendChild(el('div', 'rules-preset-title', p.title || p.id || ''));
+    card.appendChild(el('div', 'rules-preset-desc', p.description || ''));
+    card.appendChild(el('div', 'rules-preset-apply', '点击应用'));
+    card.title = '点击应用预设（会覆盖当前规则）';
+    card.onclick = () => applyPresetNow(p);
+    box.appendChild(card);
+  }
+}
+
+async function applyPresetNow(preset) {
+  if (!preset || !confirm(`应用「${preset.title || preset.id}」预设？会覆盖当前规则。`)) return;
+  try {
+    const data = await api('/api/rules', {
+      method: 'PUT',
+      body: JSON.stringify({ content: String(preset.content || '') }),
+    });
+    toast(data && data.restart_required ? '预设已保存，重启 daemon 后生效' : '预设已应用并生效', 'ok');
+    await loadRules();
+  } catch (e) {
+    toast('应用预设失败：' + e.message, 'error');
+  }
+}
+
 async function loadRulePresets() {
-  if (rulePresets) return;
+  if (rulePresets) {
+    renderRulePresets();
+    return;
+  }
   const data = await api('/api/rules/presets');
   rulePresets = Array.isArray(data) ? data : [];
   const select = document.getElementById('rules-preset');
@@ -1576,6 +1642,7 @@ async function loadRulePresets() {
     opt.textContent = `${p.title || p.id || ''}${p.description ? ` — ${p.description}` : ''}`;
     select.appendChild(opt);
   }
+  renderRulePresets();
 }
 
 function applyRulePreset(id) {
@@ -1606,6 +1673,32 @@ function ruleFormSet(path, values) {
   cur[path[path.length - 1]] = values;
 }
 
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function decorateRuleChatLabels() {
+  for (const chat of ruleChats) {
+    if (!chat.chatID) continue;
+    ruleFormLabels.set(`^${escapeRegex(chat.chatID)}$`, chat.chatName || chat.chatID);
+  }
+}
+
+async function loadRuleChats() {
+  if (ruleChats.length) return;
+  try {
+    const data = await api('/api/chats?days=30&limit=100');
+    ruleChats = (Array.isArray(data) ? data : []).map(c => ({
+      chatID: String(pick(c, ['chat_id', 'chatID', 'ChatID']) || ''),
+      chatName: String(pick(c, ['chat_name', 'chatName', 'ChatName']) || ''),
+      isGroup: Boolean(pick(c, ['is_group', 'isGroup', 'IsGroup'])),
+    })).filter(c => c.chatID);
+    decorateRuleChatLabels();
+  } catch {
+    ruleChats = [];
+  }
+}
+
 function renderRuleForm() {
   const box = document.getElementById('rules-form');
   if (!box) return;
@@ -1614,53 +1707,84 @@ function renderRuleForm() {
     return;
   }
   box.replaceChildren();
-  for (const field of RULE_FORM_FIELDS) {
-    const values = ruleFormGet(field.path);
-    const card = el('div', 'rule-field');
-    card.appendChild(el('div', 'rule-field-label', field.label));
-    card.appendChild(el('div', 'rule-field-hint', field.hint));
-    const chips = el('div', 'rule-chips');
-    values.forEach((value, idx) => {
-      const chip = el('span', 'rule-chip');
-      chip.appendChild(el('span', null, value));
-      const del = el('button', null, '×');
-      del.type = 'button';
-      del.title = '移除';
-      del.onclick = () => {
-        const next = values.slice();
-        next.splice(idx, 1);
+  const datalist = document.createElement('datalist');
+  datalist.id = 'rule-chat-options';
+  for (const chat of ruleChats) {
+    const opt = document.createElement('option');
+    opt.value = chat.chatName || chat.chatID;
+    opt.label = `${chat.chatName || chat.chatID}${chat.isGroup ? '（群聊）' : '（私聊）'}`;
+    datalist.appendChild(opt);
+  }
+  box.appendChild(datalist);
+
+  for (const group of RULE_FORM_GROUPS) {
+    const section = el('section', 'rule-group');
+    const head = el('div', 'rule-group-head');
+    head.appendChild(el('strong', 'rule-group-title', group.title));
+    head.appendChild(el('span', 'rule-group-hint', group.hint));
+    section.appendChild(head);
+    const grid = el('div', 'rule-group-fields');
+    for (const field of group.fields) {
+      const values = ruleFormGet(field.path);
+      const card = el('div', 'rule-field');
+      card.appendChild(el('div', 'rule-field-label', field.label));
+      card.appendChild(el('div', 'rule-field-hint', field.hint));
+      const chips = el('div', 'rule-chips');
+      if (values.length) values.forEach((value, idx) => {
+        const chip = el('span', 'rule-chip');
+        chip.appendChild(el('span', null, ruleFormLabels.get(value) || value));
+        chip.title = value;
+        const del = el('button', null, '×');
+        del.type = 'button';
+        del.title = '移除';
+        del.onclick = () => {
+          const next = values.slice();
+          next.splice(idx, 1);
+          ruleFormSet(field.path, next);
+          renderRuleForm();
+        };
+        chip.appendChild(del);
+        chips.appendChild(chip);
+      });
+      if (values.length) card.appendChild(chips);
+      const addRow = el('div', 'rule-field-add');
+      const input = el('input', 'search');
+      input.placeholder = field.chat
+        ? '选择最近会话，或输入会话名/正则'
+        : (field.label.includes('发送人') ? '输入发送人名称，如：CI 机器人' : '输入关键词，如：广告、心跳');
+      if (field.chat) input.setAttribute('list', 'rule-chat-options');
+      input.setAttribute('aria-label', `${field.label}规则`);
+      const add = el('button', 'btn', '添加');
+      add.type = 'button';
+      const addValue = () => {
+        let value = input.value.trim();
+        if (!value) return;
+        if (field.chat) {
+          const chat = ruleChats.find(c => c.chatName === value || c.chatID === value);
+          if (chat) {
+            value = `^${escapeRegex(chat.chatID)}$`;
+            ruleFormLabels.set(value, chat.chatName || chat.chatID);
+          }
+        }
+        const next = ruleFormGet(field.path);
+        if (!next.includes(value)) next.push(value);
         ruleFormSet(field.path, next);
         renderRuleForm();
       };
-      chip.appendChild(del);
-      chips.appendChild(chip);
-    });
-    card.appendChild(chips);
-    const addRow = el('div', 'rule-field-add');
-    const input = el('input', 'search');
-    input.placeholder = '输入正则后添加';
-    input.setAttribute('aria-label', `${field.label}规则`);
-    const add = el('button', 'btn', '添加');
-    add.type = 'button';
-    const addValue = () => {
-      const value = input.value.trim();
-      if (!value) return;
-      const next = ruleFormGet(field.path);
-      if (!next.includes(value)) next.push(value);
-      ruleFormSet(field.path, next);
-      renderRuleForm();
-    };
-    add.onclick = addValue;
-    input.addEventListener('keydown', e => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        addValue();
-      }
-    });
-    addRow.appendChild(input);
-    addRow.appendChild(add);
-    card.appendChild(addRow);
-    box.appendChild(card);
+      add.onclick = addValue;
+      input.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          addValue();
+        }
+      });
+      addRow.appendChild(input);
+      addRow.appendChild(add);
+      card.appendChild(addRow);
+      grid.appendChild(card);
+    }
+    section.appendChild(grid);
+    box.appendChild(section);
   }
 }
 
@@ -1669,6 +1793,7 @@ async function loadRulesForm() {
   if (status) status.textContent = '加载中…';
   try {
     const data = await api('/api/rules/form');
+    await loadRuleChats();
     ruleFormValues = data && typeof data === 'object' ? data : {};
     renderRuleForm();
     if (status) status.textContent = '';
