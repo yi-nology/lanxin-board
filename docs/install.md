@@ -89,6 +89,8 @@ lanxin-board daemon
 make service
 ```
 
+安装服务前请先停止前台运行的 daemon（Ctrl-C），避免 8787 端口与单实例锁冲突。
+
 - macOS：`launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.lanxin-board.daemon.plist`
 - Linux：`systemctl --user enable --now lanxin-board.service`
 - 查看状态：
