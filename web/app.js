@@ -1712,9 +1712,8 @@ async function loadRules() {
   try {
     const data = await api('/api/rules');
     editor.value = String(data && data.content || '');
-    status.textContent = data && data.exists
-      ? `已加载 ${data.path || ''}`
-      : `当前使用默认规则${data && data.path ? `（保存后写入 ${data.path}）` : ''}`;
+    status.textContent = data && data.exists ? '已加载规则文件' : '当前使用默认规则';
+    status.title = data && data.path ? data.path : '';
   } catch (e) {
     status.textContent = '加载失败：' + e.message;
   }
