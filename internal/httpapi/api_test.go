@@ -1147,7 +1147,8 @@ func TestRulesAPIGetPutValidateReset(t *testing.T) {
 	}
 	valid := `{"content":"mute_chats: ['^噪音']\nactivity:\n  exclude_patterns: ['^心跳']\n"}`
 	w = jsonReq(h, http.MethodPut, "/api/rules", valid, token)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"saved":true`) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"saved":true`) ||
+		!strings.Contains(w.Body.String(), `"restart_required":false`) {
 		t.Fatalf("save rules: code=%d body=%s", w.Code, w.Body.String())
 	}
 	w = doReq(h, http.MethodGet, "/api/rules", nil, token)

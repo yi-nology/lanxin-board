@@ -140,7 +140,7 @@ lanxin-board rules init       # 写入带注释的默认规则（不覆盖）
 lanxin-board rules validate   # 严格模式校验
 ```
 
-也可以在「设置 → 关注规则」里直接编辑保存；保存时同样严格校验，重启 daemon 后生效。
+也可以在「设置 → 关注规则」里直接编辑保存；保存时同样严格校验，并热替换规则引擎（正在进行的同步轮次结束后生效）。
 
 待回复时效由 `config.yaml` 的 `pending.max_age` 决定：它有 72h 默认值且范围限定为 1h–720h（0 会被拒绝），daemon 启动时总是用它覆盖规则引擎的时效，因此 `rules.yaml` 的 `max_age` 在 daemon 下恒被覆盖、不生效（只有直接调用规则引擎 `rules.Load` 且不传 `max_age` 时才作为回退）。
 

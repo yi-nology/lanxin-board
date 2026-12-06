@@ -11,7 +11,7 @@ lanxin-board 默认只把「告警」「@我」「私聊待回复」放进看板
   未出现的键保留默认值。切片是整值替换，不与默认列表合并。
 - 严格模式：未知键、非法正则、非法 duration 都会拒绝加载，daemon 启动失败并
   给出具体键名。
-- 修改后需要**重启 daemon** 才生效。
+- 通过设置页/API 保存会**热替换**规则引擎，下一轮同步生效；直接手改文件后需要重启 daemon。
 - 命令：
 
 ```bash
@@ -22,7 +22,7 @@ lanxin-board rules validate   # 按 daemon 同样的严格模式校验
 ```
 
 看板「设置 → 关注规则」也可以直接编辑并保存（`GET/PUT /api/rules`）；保存时会
-先按同样严格模式校验，通过后原子写入，**仍需重启 daemon 生效**。
+先按同样严格模式校验，通过后原子写入，并热替换规则引擎（下一轮同步生效）。
 
 示例规则在 [`examples/rules/`](../examples/rules/)：`ops.yaml`（运维）、
 `personal.yaml`（个人降噪）、`release.yaml`（发布/上线）。

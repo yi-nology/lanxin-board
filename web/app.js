@@ -1576,7 +1576,7 @@ async function saveRules(reset) {
       method: 'PUT',
       body: JSON.stringify({ content: reset ? '' : editor.value }),
     });
-    toast(data && data.restart_required ? '已保存，重启 daemon 后生效' : '已保存', 'ok');
+    toast(data && data.restart_required ? '已保存，重启 daemon 后生效' : '规则已保存并生效', 'ok');
     await loadRules();
   } catch (e) {
     toast('保存失败：' + e.message, 'error');

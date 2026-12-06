@@ -62,17 +62,21 @@ type Deps struct {
 	LLM *llmx.Client
 	// Rules 可选注入：提供动态视图过滤与规则提示；nil 时不过滤。
 	Rules *rules.Engine
+	// RulesName 是规则里 @我 判定使用的本人显示名；空时回退 "我"。
+	RulesName string
 }
 
 type Service struct {
-	st     *store.Store
-	syn    *syncer.Syncer
-	hub    *events.Hub
-	audit  *audit.Log
-	lanxin Lanxin
-	cfg    *appconf.Config
-	llm    *llmx.Client
-	rules  *rules.Engine
+	st        *store.Store
+	syn       *syncer.Syncer
+	hub       *events.Hub
+	audit     *audit.Log
+	lanxin    Lanxin
+	cfg       *appconf.Config
+	llm       *llmx.Client
+	rules     *rules.Engine
+	rulesMu   sync.RWMutex
+	rulesName string
 
 	scanMu sync.Mutex
 
@@ -96,6 +100,7 @@ type Service struct {
 func New(d Deps) *Service {
 	s := &Service{st: d.Store, syn: d.Syncer, hub: d.Hub, audit: d.Audit, lanxin: d.Lanxin, cfg: d.Cfg,
 		rules:       d.Rules,
+		rulesName:   d.RulesName,
 		digestCache: make(map[string]digestCacheEntry), suggestCache: make(map[string]suggestCacheEntry)}
 	s.llm = d.LLM
 	if s.llm == nil {
@@ -187,15 +192,28 @@ func (s *Service) Activity(ctx context.Context, days int) ([]store.Message, erro
 	if err != nil {
 		return nil, err
 	}
-	if s.rules != nil {
-		msgs = s.rules.FilterActivity(msgs)
+	if eng := s.currentRules(); eng != nil {
+		msgs = eng.FilterActivity(msgs)
 	}
 	return msgs, nil
 }
 
+func (s *Service) currentRules() *rules.Engine {
+	s.rulesMu.RLock()
+	eng := s.rules
+	s.rulesMu.RUnlock()
+	return eng
+}
+
+func (s *Service) setRules(eng *rules.Engine) {
+	s.rulesMu.Lock()
+	s.rules = eng
+	s.rulesMu.Unlock()
+}
+
 // ActivityFiltered 报告动态视图是否受 rules.yaml 的 activity.exclude_* 过滤。
 func (s *Service) ActivityFiltered() bool {
-	return s.rules != nil && s.rules.HasActivityFilter()
+	return s.currentRules().HasActivityFilter()
 }
 
 // Chats 返回最近活跃会话及消息数，按最后消息时间倒序。days 默认 7
@@ -583,68 +601,94 @@ func (s *Service) Rules() (RulesFile, error) {
 	return RulesFile{Path: path, Exists: false, Content: string(rules.DefaultYAML())}, nil
 }
 
-// SaveRules 校验并原子写入规则文件。空内容表示删除自定义文件、恢复默认。
-// 写入后需要重启 daemon 才会被 syncer 使用。
-func (s *Service) SaveRules(content string) error {
+// SaveRules 校验并原子写入规则文件，成功后热替换 syncer 的规则引擎。
+// 空内容表示删除自定义文件、恢复默认。返回 restartRequired：只有没有 syncer
+// 的嵌入场景才为 true（正常 daemon 可立即生效）。
+func (s *Service) SaveRules(content string) (bool, error) {
 	path := s.RulesFilePath()
 	if path == "" {
-		return bizerr.NewBadRequestError("配置未加载，无法定位规则文件")
+		return true, bizerr.NewBadRequestError("配置未加载，无法定位规则文件")
 	}
 	if len(content) > maxRulesBytes {
-		return bizerr.NewBadRequestError("规则文件过大（上限 64KB）")
+		return true, bizerr.NewBadRequestError("规则文件过大（上限 64KB）")
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return true, err
 	}
-	if strings.TrimSpace(content) == "" {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		return nil
-	}
-	// 用同目录临时文件走与 daemon 完全一致的 LoadWithMaxAge 校验；
-	// 校验通过后再原子替换正式文件。
-	tmp, err := os.CreateTemp(dir, ".rules-validate-*.yaml")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
+	name := strings.TrimSpace(s.rulesName)
+	if name == "" {
+		name = "我"
 	}
 	maxAge := time.Duration(0)
 	if s.cfg != nil {
 		maxAge = s.cfg.Pending.MaxAge
 	}
-	if _, err := rules.LoadWithMaxAge(tmpName, "我", maxAge); err != nil {
-		return bizerr.NewBadRequestError("规则无效: " + err.Error())
+	if strings.TrimSpace(content) == "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return true, err
+		}
+		eng, err := rules.LoadWithMaxAge("", name, maxAge)
+		if err != nil {
+			return true, err
+		}
+		return s.applyRules(eng), nil
+	}
+	// 用同目录临时文件走与 daemon 完全一致的 LoadWithMaxAge 校验；
+	// 校验通过后再原子替换正式文件。
+	tmp, err := os.CreateTemp(dir, ".rules-validate-*.yaml")
+	if err != nil {
+		return true, err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.WriteString(content); err != nil {
+		_ = tmp.Close()
+		return true, err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return true, err
+	}
+	if err := tmp.Close(); err != nil {
+		return true, err
+	}
+	if _, err := rules.LoadWithMaxAge(tmpName, name, maxAge); err != nil {
+		return true, bizerr.NewBadRequestError("规则无效: " + err.Error())
 	}
 	final, err := os.CreateTemp(dir, ".rules-save-*.yaml")
 	if err != nil {
-		return err
+		return true, err
 	}
 	finalName := final.Name()
 	defer func() { _ = os.Remove(finalName) }()
 	if _, err := final.WriteString(content); err != nil {
 		_ = final.Close()
-		return err
+		return true, err
 	}
 	if err := final.Chmod(0o600); err != nil {
 		_ = final.Close()
-		return err
+		return true, err
 	}
 	if err := final.Close(); err != nil {
-		return err
+		return true, err
 	}
-	return os.Rename(finalName, path)
+	if err := os.Rename(finalName, path); err != nil {
+		return true, err
+	}
+	eng, err := rules.LoadWithMaxAge(path, name, maxAge)
+	if err != nil {
+		return true, err
+	}
+	return s.applyRules(eng), nil
+}
+
+// applyRules 更新服务自身的动态过滤引擎，并热替换 syncer（若有）。
+func (s *Service) applyRules(eng *rules.Engine) bool {
+	s.setRules(eng)
+	if s.syn == nil {
+		return true
+	}
+	s.syn.SetRules(eng)
+	return false
 }

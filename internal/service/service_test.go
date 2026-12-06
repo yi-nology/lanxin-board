@@ -593,22 +593,29 @@ func TestRulesFileReadSaveValidateAndReset(t *testing.T) {
 		t.Fatalf("default rules info=%+v", info)
 	}
 	valid := "mute_chats: ['^噪音']\nactivity:\n  exclude_patterns: ['^心跳']\n"
-	if err := svc.SaveRules(valid); err != nil {
+	restart, err := svc.SaveRules(valid)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if restart {
+		t.Fatal("daemon service should hot-apply rules")
+	}
+	if !svc.ActivityFiltered() {
+		t.Fatal("new rules not applied to service")
 	}
 	info, err = svc.Rules()
 	if err != nil || !info.Exists || !strings.Contains(info.Content, "mute_chats") {
 		t.Fatalf("saved rules=%+v err=%v", info, err)
 	}
 	before := info.Content
-	if err := svc.SaveRules("mute_chats: ['[']\n"); err == nil {
+	if _, err := svc.SaveRules("mute_chats: ['[']\n"); err == nil {
 		t.Fatal("invalid regex must fail")
 	}
 	info, _ = svc.Rules()
 	if info.Content != before {
 		t.Fatal("invalid save must not replace file")
 	}
-	if err := svc.SaveRules("  \n"); err != nil {
+	if _, err := svc.SaveRules("  \n"); err != nil {
 		t.Fatal(err)
 	}
 	info, _ = svc.Rules()

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/oekit/concurrency/syncx"
@@ -48,12 +49,13 @@ type RuleEngine interface {
 // 不是并发安全的：必须由调用方（周期循环/手动刷新）用进程内 mutex/单飞
 // 串行化，见 Tick 文档。
 type Syncer struct {
-	src    lanxinsource.Source
-	st     *store.Store
-	eng    RuleEngine
-	hub    *events.Hub
-	cfg    appconf.Sync
-	logger logx.Logger
+	src     lanxinsource.Source
+	st      *store.Store
+	eng     RuleEngine
+	rulesMu sync.RWMutex
+	hub     *events.Hub
+	cfg     appconf.Sync
+	logger  logx.Logger
 
 	// retry 记录拉取失败的会话及其实拉窗口起点（chatID → since）。只要集合
 	// 非空，本轮写回的游标就停在最早的重试起点而不是 now——游标绝不越过任何
@@ -79,6 +81,21 @@ type Syncer struct {
 	// lastWindowStart 是本轮消息窗口起点（cursor-overlap，受 bootstrap 下限
 	// 约束），仅供测试断言窗口裁剪；生产逻辑只写不读。
 	lastWindowStart time.Time
+}
+
+// SetRules 热替换规则引擎。Tick 在开始时取一次快照，替换期间正在跑的 Tick
+// 继续用旧规则，下一轮使用新规则；不会出现半新半旧。
+func (s *Syncer) SetRules(eng RuleEngine) {
+	s.rulesMu.Lock()
+	s.eng = eng
+	s.rulesMu.Unlock()
+}
+
+func (s *Syncer) engine() RuleEngine {
+	s.rulesMu.RLock()
+	eng := s.eng
+	s.rulesMu.RUnlock()
+	return eng
 }
 
 func New(src lanxinsource.Source, st *store.Store, eng RuleEngine, hub *events.Hub, cfg appconf.Sync) *Syncer {
@@ -165,6 +182,7 @@ func (s *Syncer) recordRetry(chatID string, since, floor time.Time) {
 // 重放集合，不中断本轮；全部会话失败时返回 502 BizError。中途出错返回已
 // 计算出的部分 TickResult。
 func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult, error) {
+	eng := s.engine()
 	now := time.Now()
 	since := overrideSince
 	if since.IsZero() {
@@ -262,7 +280,7 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 	failedNow := make(map[string]struct{})
 	var changed []string
 	for _, m := range fresh {
-		ids, err := s.eng.HandleMessage(ctx, s.st, m)
+		ids, err := eng.HandleMessage(ctx, s.st, m)
 		if err != nil {
 			res.Errors++
 			failedNow[m.Key] = struct{}{}
@@ -280,7 +298,7 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 		if _, failed := failedNow[key]; failed {
 			continue // 本轮刚失败，留到下一轮
 		}
-		ids, err := s.eng.HandleMessage(ctx, s.st, m)
+		ids, err := eng.HandleMessage(ctx, s.st, m)
 		if err != nil {
 			res.Errors++
 			s.logger.Error("规则重放失败，继续保留", "chat", m.ChatName, "key", key, logx.ErrKey, err)
@@ -298,14 +316,14 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 		if !ok {
 			continue
 		}
-		ids, err := s.eng.RefreshPending(ctx, s.st, chat.ID, chat.Name, toStoreMessage(last, now), now)
+		ids, err := eng.RefreshPending(ctx, s.st, chat.ID, chat.Name, toStoreMessage(last, now), now)
 		if err != nil {
 			res.ItemChanges = len(changed)
 			return res, err
 		}
 		changed = append(changed, ids...)
 	}
-	expired, err := s.eng.ExpirePending(ctx, s.st, now)
+	expired, err := eng.ExpirePending(ctx, s.st, now)
 	if err != nil {
 		res.ItemChanges = len(changed)
 		return res, err

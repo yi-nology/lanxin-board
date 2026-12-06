@@ -196,7 +196,7 @@
           <h2>关注规则</h2>
           <span id="rules-status" class="hint" aria-live="polite"></span>
         </div>
-        <p class="muted">编辑 <code>rules.yaml</code>：告警/@我、静音、会话范围、待回复与动态过滤。严格模式，未知键或非法正则会拒绝保存；保存后重启 daemon 生效。</p>
+        <p class="muted">编辑 <code>rules.yaml</code>：告警/@我、静音、会话范围、待回复与动态过滤。严格模式，未知键或非法正则会拒绝保存；保存后热替换，下一轮同步生效。</p>
         <textarea id="rules-editor" class="rules-editor" spellcheck="false" aria-label="关注规则 YAML"></textarea>
         <div class="btn-row">
           <button id="rules-reload" class="btn">重新加载</button>

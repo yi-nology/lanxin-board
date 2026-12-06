@@ -414,7 +414,7 @@ func (a *API) getRules(ctx context.Context, c *app.RequestContext) {
 }
 
 // putRules 校验并保存规则文件；空 content 表示恢复默认（删除自定义文件）。
-// 保存后需要重启 daemon 才能让 syncer 使用新规则。
+// daemon 装配了 syncer 时会热替换规则引擎，下一轮同步使用新规则。
 func (a *API) putRules(ctx context.Context, c *app.RequestContext) {
 	var req struct {
 		Content string `json:"content"`
@@ -423,11 +423,12 @@ func (a *API) putRules(ctx context.Context, c *app.RequestContext) {
 		mw.ErrorResp(c, 400, err.Error())
 		return
 	}
-	if err := a.svc.SaveRules(req.Content); err != nil {
+	restartRequired, err := a.svc.SaveRules(req.Content)
+	if err != nil {
 		mw.Fail(ctx, c, err)
 		return
 	}
-	mw.SuccessResp(c, map[string]any{"saved": true, "restart_required": true})
+	mw.SuccessResp(c, map[string]any{"saved": true, "restart_required": restartRequired})
 }
 
 // getMcpInfo 返回 MCP 接入信息（可执行文件、参数、token 路径、工具清单）。
