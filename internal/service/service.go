@@ -16,6 +16,7 @@ import (
 	"lanxin-board/internal/audit"
 	"lanxin-board/internal/events"
 	"lanxin-board/internal/lanxinsource"
+	"lanxin-board/internal/llmx"
 	"lanxin-board/internal/store"
 	"lanxin-board/internal/syncer"
 )
@@ -53,6 +54,8 @@ type Deps struct {
 	Audit  *audit.Log
 	Lanxin Lanxin
 	Cfg    *appconf.Config
+	// LLM 可选注入（测试/嵌入场景）；nil 时按 Cfg.LLM 构造。
+	LLM *llmx.Client
 }
 
 type Service struct {
@@ -62,16 +65,38 @@ type Service struct {
 	audit  *audit.Log
 	lanxin Lanxin
 	cfg    *appconf.Config
+	llm    *llmx.Client
 
 	scanMu sync.Mutex
 
 	syncMu   sync.Mutex
 	lastTick time.Time
 	lastErr  string
+
+	// digestMu 同时保护日报缓存与每日调用预算计数：预算必须在锁内
+	// 读-判-写，否则并发点击会超出上限。
+	digestMu    sync.Mutex
+	digestCache map[string]digestCacheEntry
 }
 
 func New(d Deps) *Service {
-	return &Service{st: d.Store, syn: d.Syncer, hub: d.Hub, audit: d.Audit, lanxin: d.Lanxin, cfg: d.Cfg}
+	s := &Service{st: d.Store, syn: d.Syncer, hub: d.Hub, audit: d.Audit, lanxin: d.Lanxin, cfg: d.Cfg,
+		digestCache: make(map[string]digestCacheEntry)}
+	s.llm = d.LLM
+	if s.llm == nil {
+		var cfg appconf.LLM
+		if d.Cfg != nil {
+			cfg = d.Cfg.LLM
+		}
+		client, err := llmx.New(cfg)
+		if err != nil {
+			// LLM 是可选能力：构造失败只降级为规则摘要，不影响 daemon 启动。
+			logx.WithService("service").Warn("LLM 客户端初始化失败，日报将使用规则摘要", logx.ErrKey, err)
+		} else {
+			s.llm = client
+		}
+	}
+	return s
 }
 
 type ReplyReq struct {

@@ -196,6 +196,25 @@ func (s *Store) MetaSet(ctx context.Context, k, v string) error {
 	return s.db.WithContext(ctx).Save(&Meta{K: k, V: v}).Error
 }
 
+// SaveDigest 写入/覆盖一份日报。digests.id 是日报缓存键（条目集合 + 模型 +
+// prompt 版本的 sha256），同一键重新生成时按主键覆盖。
+func (s *Store) SaveDigest(ctx context.Context, d Digest) error {
+	return s.db.WithContext(ctx).Save(&d).Error
+}
+
+// GetDigest 按 id 读取日报；不存在返回 nil, nil（与 GetItem 同口径）。
+func (s *Store) GetDigest(ctx context.Context, id string) (*Digest, error) {
+	var d Digest
+	err := s.db.WithContext(ctx).Where("id = ?", id).First(&d).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
 func (s *Store) PruneMessages(ctx context.Context, before time.Time) (int64, error) {
 	res := s.db.WithContext(ctx).Where("send_time < ?", before).Delete(&Message{})
 	return res.RowsAffected, res.Error

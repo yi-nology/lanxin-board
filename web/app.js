@@ -123,6 +123,23 @@ export function searchHeader(q, count, days = ACTIVITY_SEARCH_DAYS) {
   return `搜索“${searchQueryText(q)}”：${count} 条（最近 ${days} 天）`;
 }
 
+// 今日总结状态行：LLM 成功显示“LLM 已启用”，降级按原因显示规则摘要。
+export function digestStatusText(res) {
+  if (!res) return '尚未生成';
+  if (res.llm_used) return res.cached ? 'LLM 已启用（缓存）' : 'LLM 已启用';
+  switch (res.llm_status) {
+    case 'disabled': return '规则摘要：LLM 未启用';
+    case 'budget': return '规则摘要：预算已用完';
+    case 'error': return '规则摘要：调用失败';
+    default: return '规则摘要';
+  }
+}
+
+// 按钮文案：生成过一次后变为“重新生成”（force=true 跳过服务端缓存）。
+export function digestButtonText(hasResult) {
+  return hasResult ? '重新生成' : '生成总结';
+}
+
 // MCP 客户端配置片段：command/args 来自 /api/mcp/info（daemon 可执行文件）。
 export function mcpConfigSnippet(info) {
   const command = String((info && info.command) || 'lanxin-board');
@@ -315,6 +332,12 @@ let activitySearchTimer = 0;
 let mcpInfo = null;
 let mcpLoading = false;
 let mcpLoadSeq = 0;
+// 日报只在用户点击时生成；digestResult 为最近一次成功结果，digestError 保留
+// 失败提示（不因页面刷新被“尚未生成”覆盖）。
+let digestResult = null;
+let digestLoading = false;
+let digestError = '';
+const DIGEST_HINT = '点击「生成总结」让 AI 汇总当前待办；未配置 LLM 时自动使用规则摘要。';
 const view = {
   tab: 'overview',
   kind: 'all',
@@ -516,6 +539,49 @@ function setStatus(text) {
   document.getElementById('status').textContent = text;
 }
 
+// 渲染日报面板。markdown 一律走 textContent（禁止 HTML 注入），保留换行
+// 交给 CSS white-space: pre-wrap；按钮/状态在加载与失败时都有明确反馈。
+function renderDigest() {
+  const content = document.getElementById('digest-content');
+  const status = document.getElementById('digest-status');
+  const btn = document.getElementById('digest-generate');
+  if (!content || !status || !btn) return;
+  if (digestResult) {
+    content.textContent = String(digestResult.markdown || '');
+  } else if (!digestLoading) {
+    content.textContent = DIGEST_HINT;
+  }
+  if (digestLoading) status.textContent = '正在生成…';
+  else if (digestError) status.textContent = digestError;
+  else if (digestResult) status.textContent = digestStatusText(digestResult);
+  else status.textContent = '尚未生成';
+  btn.textContent = digestLoading ? '生成中…' : digestButtonText(Boolean(digestResult));
+  btn.disabled = digestLoading;
+}
+
+// 点击生成：首次 force=false（允许命中服务端缓存），已有结果后“重新生成”
+// 传 force=true。生成不会自动发生，避免每次开页消耗 LLM 预算。
+async function generateDigest(force) {
+  if (digestLoading) return;
+  digestLoading = true;
+  digestError = '';
+  const content = document.getElementById('digest-content');
+  if (!digestResult && content) content.textContent = '正在生成总结，请稍候…';
+  renderDigest();
+  try {
+    const res = await api('/api/digest', {
+      method: 'POST',
+      body: JSON.stringify({ force: Boolean(force) }),
+    });
+    digestResult = res || null;
+  } catch (e) {
+    digestError = `生成失败：${e.message}`;
+  } finally {
+    digestLoading = false;
+    renderDigest();
+  }
+}
+
 function renderOverview() {
   const stats = document.getElementById('overview-stats');
   const alerts = attentionItems.filter(i => i.kind === 'alert').length;
@@ -547,6 +613,7 @@ function renderOverview() {
     kv('授权状态', (state.auth || {}).needsAuth ? '需要重新授权' : '正常'),
     kv('refresh 到期', fmtTime((state.auth || {}).refreshExpiry) || '—'),
   );
+  renderDigest();
 }
 
 function statCard(label, value, sub, cls) {
@@ -1036,6 +1103,8 @@ function boot() {
     .then(() => refresh()).catch(e => alert(e.message));
   document.getElementById('scan-full').onclick = () => api('/api/scan', { method: 'POST', body: JSON.stringify({ fullDays: 7 }) })
     .then(() => refresh()).catch(e => alert(e.message));
+  document.getElementById('digest-generate').onclick = () => generateDigest(Boolean(digestResult));
+  renderDigest();
   refresh();
   loadHealth();
   connectSSE();

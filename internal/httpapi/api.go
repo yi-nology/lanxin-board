@@ -65,6 +65,7 @@ func (a *API) Register(h *server.Hertz) {
 	api.POST("/reply", a.postReply)
 	api.POST("/revoke", a.postRevoke)
 	api.POST("/scan", a.postScan)
+	api.POST("/digest", a.postDigest)
 	api.GET("/events", ohertzsse.NewResponder(a.hub, a.hub.Replay).Serve)
 
 	h.GET("/", a.staticFile("index.html", "text/html; charset=utf-8"))
@@ -428,4 +429,22 @@ func (a *API) postScan(ctx context.Context, c *app.RequestContext) {
 		"messages": res.Messages, "chatsActive": res.ChatsActive,
 		"errors": res.Errors, "itemChanges": res.ItemChanges,
 	})
+}
+
+// postDigest 生成今日总结。force=true 跳过缓存并重新调用 LLM；无 key、
+// 超预算或网关失败时 service 返回规则摘要（llm_used=false）。
+func (a *API) postDigest(ctx context.Context, c *app.RequestContext) {
+	var req struct {
+		Force bool `json:"force"`
+	}
+	if err := validatorh.BindJSON(c, &req); err != nil {
+		mw.ErrorResp(c, 400, err.Error())
+		return
+	}
+	res, err := a.svc.Digest(ctx, req.Force)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, res)
 }

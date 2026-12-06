@@ -373,3 +373,42 @@ func TestMetaAndPrune(t *testing.T) {
 		t.Fatalf("prune n=%d err=%v", n, err)
 	}
 }
+
+func TestDigestSaveAndGet(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+
+	if got, err := st.GetDigest(ctx, "missing"); err != nil || got != nil {
+		t.Fatalf("missing digest=%+v err=%v", got, err)
+	}
+	d := Digest{ID: "key-1", ScopeHash: "key-1", Model: "m1", Content: "## 第一版", CreatedAt: now}
+	if err := st.SaveDigest(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetDigest(ctx, d.ID)
+	if err != nil || got == nil {
+		t.Fatalf("get=%+v err=%v", got, err)
+	}
+	if got.Content != d.Content || got.Model != d.Model || got.ScopeHash != d.ScopeHash || !got.CreatedAt.Equal(now) {
+		t.Fatalf("digest=%+v", got)
+	}
+
+	// 同一 id 覆盖：重新生成日报时按主键更新，而不是插入第二行。
+	d.Content = "## 第二版"
+	d.CreatedAt = now.Add(time.Minute)
+	if err := st.SaveDigest(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetDigest(ctx, d.ID)
+	if got.Content != "## 第二版" {
+		t.Fatalf("content=%q", got.Content)
+	}
+	var count int64
+	if err := st.db.WithContext(ctx).Model(&Digest{}).Where("id = ?", d.ID).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("digest rows=%d", count)
+	}
+}

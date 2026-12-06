@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -182,4 +182,40 @@ test('mcpClaudeCommand quotes paths with spaces', () => {
     mcpClaudeCommand({ command: '/opt/my board/lanxin-board', args: ['mcp'] }),
     `claude mcp add lanxin-board -- '/opt/my board/lanxin-board' mcp`,
   );
+});
+
+// 今日总结状态行：成功/缓存/三种降级原因各自有明确文案。
+test('digestStatusText labels LLM and fallback states', () => {
+  assert.equal(digestStatusText(null), '尚未生成');
+  assert.equal(digestStatusText({ llm_used: true, llm_status: 'ok', cached: false }), 'LLM 已启用');
+  assert.equal(digestStatusText({ llm_used: true, llm_status: 'ok', cached: true }), 'LLM 已启用（缓存）');
+  assert.equal(digestStatusText({ llm_used: false, llm_status: 'disabled' }), '规则摘要：LLM 未启用');
+  assert.equal(digestStatusText({ llm_used: false, llm_status: 'budget' }), '规则摘要：预算已用完');
+  assert.equal(digestStatusText({ llm_used: false, llm_status: 'error' }), '规则摘要：调用失败');
+  assert.equal(digestStatusText({ llm_used: false, llm_status: 'other' }), '规则摘要');
+});
+
+test('digestButtonText switches to regenerate after a result', () => {
+  assert.equal(digestButtonText(false), '生成总结');
+  assert.equal(digestButtonText(true), '重新生成');
+});
+
+// 源码护栏：日报面板存在、点击才请求 /api/digest、渲染只用 textContent，
+// 且首屏 boot 只 renderDigest（不发请求），避免自动消耗 LLM 预算。
+test('overview digest panel renders plain text and never auto-calls', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="digest-content"'), 'missing digest content panel');
+  assert.ok(html.includes('id="digest-generate"'), 'missing digest button');
+  assert.ok(html.includes('id="digest-status"'), 'missing digest status line');
+  assert.ok(css.includes('.digest-content') && css.includes('white-space: pre-wrap'), 'digest text must pre-wrap');
+  assert.ok(src.includes("api('/api/digest'"), 'missing /api/digest call');
+  assert.ok(src.includes('body: JSON.stringify({ force: Boolean(force) })'), 'missing force body');
+  assert.ok(src.includes("document.getElementById('digest-generate').onclick"), 'button not wired');
+  assert.ok(src.includes('digestResult.markdown'), 'markdown not rendered from result');
+  assert.ok(!src.includes('innerHTML'), 'digest rendering must not use innerHTML');
+  const bootSrc = src.slice(src.indexOf('function boot()'));
+  assert.ok(bootSrc.includes('onclick = () => generateDigest'), 'digest button not wired in boot');
+  assert.ok(!/\n\s+generateDigest\(/.test(bootSrc), 'boot must not call generateDigest directly');
 });

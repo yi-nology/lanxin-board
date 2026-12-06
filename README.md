@@ -37,6 +37,44 @@ LANXIN_BOARD_CONFIG=/path/to/config.yaml ./lanxin-board daemon
 
 待回复时效由 `config.yaml` 的 `pending.max_age` 决定：它有 72h 默认值且范围限定为 1h–720h（0 会被拒绝），daemon 启动时总是用它覆盖规则引擎的时效，因此 `rules.yaml` 的 `max_age` 在 daemon 下恒被覆盖、不生效（只有直接调用规则引擎 `rules.Load` 且不传 `max_age` 时才作为回退）。
 
+## LLM 日报（P2）
+
+概览页的「今日总结」调用 `POST /api/digest`，对当前 open 条目生成三节摘要
+（要处理/要回复/知会）。LLM 是可选能力：未配置 key、当日预算用完或网关调用
+失败时，自动降级为本地规则摘要（同一接口返回 `llm_used=false`，UI 标注
+“规则摘要”），功能不会不可用。
+
+```yaml
+llm:
+  base_url: https://tokens.kylinos.cn/v1  # OpenAI 兼容网关
+  model: cec-ds-flash
+  api_key_env: LANXIN_BOARD_LLM_KEY       # key 只从环境变量读取
+  include_private: true                   # false 时私聊条目不外送（群聊不受限）
+  daily_call_budget: 200                  # 每日真实调用上限；0 = 禁止调用
+  allow_domains: ["kylinos.cn"]           # urlguard 私网豁免，仅放行该域
+```
+
+```bash
+export LANXIN_BOARD_LLM_KEY=...   # 不设置则始终走规则摘要
+./lanxin-board daemon
+```
+
+- **接口**：`POST /api/digest`，请求体 `{"force":false}`（`true` 跳过缓存重新
+  生成）；返回 `{markdown, llm_used, llm_status, model, generated_at, cached}`，
+  `llm_status` 为 `ok|disabled|budget|error`。接口需要 board token。
+- **缓存**：内存缓存 30 分钟，键为 `sha256(条目 ID+状态 + model + prompt 版本)`；
+  命中缓存不扣预算。LLM 成稿同时写入 `digests` 表，重启后仍保留最近一份。
+- **预算**：`meta` 表按 `llm_calls:YYYY-MM-DD` 计数，调用前在进程内原子
+  read-increment；达到 `daily_call_budget` 后返回规则摘要（`llm_status=budget`）。
+  缓存命中、未启用时的规则摘要都不计数。
+- **隐私**：请求内私聊会话名依次化名为「同事A/同事B/…」，群名依次化名为
+  「群A/群B/…」，正文摘要截断到 500 字；“我”保持原样。`include_private=false`
+  时私聊条目完全不外送。请求/响应正文不写日志；错误只记录状态码/分类。
+- **降级**：规则摘要只在本机生成，保留真实会话名，并在开头标注
+  `（规则摘要：LLM 未启用/预算已用完/调用失败）`。
+- **后续**：LLM 分诊（triage）与建议回复（suggest）尚未实现，属后续 P2 切片；
+  MCP 的 `lanxin_digest` 仍是规则统计工具，尚未接 LLM。
+
 ## 数据与安全
 
 - 数据在 `~/.lanxin-board/`（0700）：SQLite `data/board.db`、审计链 `data/audit.jsonl`、看板 token `board-token`、单实例锁 `data/daemon.lock`、凭证备份 `credential-backup.json`；数据库/审计/token 均 0600。
@@ -90,9 +128,11 @@ claude mcp add lanxin-board -- /abs/path/to/lanxin-board mcp
 最多 100 条；清空关键词即回到最近 2 天的实时动态。
 
 `lanxin_digest` 是基于现有只读 API 的**规则统计**摘要（计数/Top 排序/会话聚合），
-不调用 LLM，也不新增后端路由；`days` 默认 1（1-7），`top` 默认 5（1-20）。LLM
-日报属于 P2，届时再接入。另提供 MCP prompt `lanxin-daily-brief`（今日蓝信简报），
-支持 MCP prompts 的客户端可直接选择，可选参数 `days`（1-7，默认 1）。
+不调用 LLM，也不新增后端路由；`days` 默认 1（1-7），`top` 默认 5（1-20）。P2 的
+LLM 日报目前只在 Web 概览页「今日总结」中提供（`POST /api/digest`，含缓存/预算/
+化名/降级），MCP 尚未接入 LLM，`lanxin_digest` 保持规则统计语义。另提供 MCP
+prompt `lanxin-daily-brief`（今日蓝信简报），支持 MCP prompts 的客户端可直接
+选择，可选参数 `days`（1-7，默认 1）。
 
 ```yaml
 mcp:
@@ -113,9 +153,9 @@ mcp:
 `<<<`/`>>>` 会被替换为全角 `«««`/`»»»`，防止消息提前闭合隔离块。对应 Skill 在
 `skills/lanxin-board/SKILL.md`。
 
-MCP 返回的是**完整消息正文**，没有 P2 的 500 字符截断与 PII 化名控制；请把 MCP
+MCP 返回的是**完整消息正文**，没有 LLM 日报的 500 字符截断与化名控制；请把 MCP
 结果视为敏感数据，不要外发。`lanxin_digest` 只做规则统计（摘要内正文截断到 160
-字符并继续按不可信内容包裹），不是 LLM 日报；LLM 摘要/分诊仍属 P2。
+字符并继续按不可信内容包裹），不是 LLM 日报；LLM 分诊/回复建议仍属后续 P2 切片。
 
 Web 看板通过 `GET /api/mcp/info`（需 board token）获取可执行文件路径、`mcp`
 参数、token 路径、`allow_send`、白名单、工具清单与提示词清单；MCP 设置页直接
@@ -126,5 +166,5 @@ Web 看板通过 `GET /api/mcp/info`（需 board token）获取可执行文件�
 ## P1 范围 / P2 / P3
 
 - P1：同步（bootstrap + 120s tick + 停机补齐）、规则（告警/@我/待回复）、本地看板（SSE 实时）、快捷回复/撤回/忽略/已处理、发送审计链。
-- P2：LLM 分诊/回复建议/日报，密钥规划通过 `LANXIN_BOARD_LLM_KEY`（对应配置 `llm.api_key_env`）提供。**当前代码不含 LLM 分诊。**
+- P2：LLM 分诊/回复建议/日报，密钥通过 `LANXIN_BOARD_LLM_KEY`（对应配置 `llm.api_key_env`）提供。**已实现日报（Web 概览「今日总结」）；分诊与回复建议尚未实现。**
 - P3：MCP stdio 服务端（`lanxin-board mcp`）、`/api/mcp/info` 与 `skills/lanxin-board/SKILL.md`；发送默认关闭。

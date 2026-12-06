@@ -34,6 +34,16 @@
 <main>
   <section id="tab-overview" class="tab">
     <div id="overview-stats" class="stat-grid"></div>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>今日总结</h2>
+        <div class="digest-actions">
+          <span id="digest-status" class="hint" aria-live="polite">尚未生成</span>
+          <button id="digest-generate" class="btn btn-primary">生成总结</button>
+        </div>
+      </div>
+      <div id="digest-content" class="digest-content">点击「生成总结」让 AI 汇总当前待办；未配置 LLM 时自动使用规则摘要。</div>
+    </section>
     <div class="overview-grid">
       <section class="panel">
         <div class="panel-head">

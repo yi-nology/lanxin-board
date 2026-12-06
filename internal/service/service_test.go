@@ -63,6 +63,8 @@ func newService(t *testing.T) (*Service, *fakeLanxin, *store.Store) {
 
 func newServiceWithAudit(t *testing.T) (*Service, *fakeLanxin, *store.Store, string) {
 	t.Helper()
+	// 测试环境必须与宿主机 LLM key 隔离：未显式注入时固定走禁用/规则摘要路径。
+	t.Setenv("LANXIN_BOARD_LLM_KEY", "")
 	st, err := store.Open(filepath.Join(t.TempDir(), "svc.db"))
 	if err != nil {
 		t.Fatal(err)

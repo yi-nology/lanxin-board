@@ -137,6 +137,16 @@ main { max-width: 1120px; margin: 0 auto; padding: 20px 22px 60px; }
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .overview-grid .panel { margin-bottom: 16px; }
 
+/* 今日总结：Markdown 按纯文本展示（换行保留），不解析 HTML。 */
+.digest-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.digest-content {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+  font-size: 13px;
+  min-height: 72px;
+}
+
 .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; font-size: 13px; }
 .kv { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px dashed var(--border); }
 .kv:last-child { border-bottom: 0; }

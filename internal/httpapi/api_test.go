@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"lanxin-board/internal/audit"
 	"lanxin-board/internal/events"
 	"lanxin-board/internal/lanxinsource"
+	"lanxin-board/internal/llmx"
 	"lanxin-board/internal/rules"
 	"lanxin-board/internal/service"
 	"lanxin-board/internal/store"
@@ -78,6 +81,14 @@ func newTestAPIWithConfig(t *testing.T, token string, reauth ReauthFunc, mcpCfg 
 // newTestAPIStack 额外返回 store 与审计文件路径，供端到端断言审计来源。
 func newTestAPIStack(t *testing.T, token string, reauth ReauthFunc, mcpCfg appconf.Mcp) (*API, *server.Hertz, *store.Store, string) {
 	t.Helper()
+	return newTestAPIStackWithCfg(t, token, reauth, &appconf.Config{Mcp: mcpCfg}, nil)
+}
+
+// newTestAPIStackWithCfg 允许覆盖完整配置并注入 LLM 客户端（日报用例）。
+func newTestAPIStackWithCfg(t *testing.T, token string, reauth ReauthFunc, cfg *appconf.Config, llmClient *llmx.Client) (*API, *server.Hertz, *store.Store, string) {
+	t.Helper()
+	// 与宿主机 key 隔离：未显式注入 LLM 时固定走禁用/规则摘要路径。
+	t.Setenv("LANXIN_BOARD_LLM_KEY", "")
 	st, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +106,7 @@ func newTestAPIStack(t *testing.T, token string, reauth ReauthFunc, mcpCfg appco
 		t.Fatal(err)
 	}
 	svc := service.New(service.Deps{Store: st, Syncer: syn, Hub: hub, Audit: al,
-		Lanxin: nopLangxin{}, Cfg: &appconf.Config{Mcp: mcpCfg}})
+		Lanxin: nopLangxin{}, Cfg: cfg, LLM: llmClient})
 	api := New(svc, token, hub, "test", testHost, reauth)
 	h := server.New()
 	api.Register(h)
@@ -642,5 +653,136 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 	}
 	if resp.Data.Prompts[0].Title == "" || resp.Data.Prompts[0].Description == "" {
 		t.Fatalf("prompt metadata incomplete: %+v", resp.Data.Prompts[0])
+	}
+}
+
+// newTestAPIWithLLM 构造一个启用 LLM 的 API 栈（httptest 假网关）。
+func newTestAPIWithLLM(t *testing.T, baseURL, model string, budget int) (*server.Hertz, *store.Store) {
+	t.Helper()
+	t.Setenv("LANXIN_BOARD_TEST_LLM_KEY", "test-key")
+	client, err := llmx.New(appconf.LLM{
+		BaseURL:         baseURL,
+		Model:           model,
+		APIKeyEnv:       "LANXIN_BOARD_TEST_LLM_KEY",
+		AllowDomains:    []string{"127.0.0.1"},
+		DailyCallBudget: budget,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &appconf.Config{
+		Mcp: appconf.Mcp{},
+		LLM: appconf.LLM{Model: model, IncludePrivate: true, DailyCallBudget: budget},
+	}
+	_, h, st, _ := newTestAPIStackWithCfg(t, testToken, nil, cfg, client)
+	return h, st
+}
+
+func postDigestForTest(h *server.Hertz, body string) *ut.ResponseRecorder {
+	return jsonReq(h, http.MethodPost, "/api/digest", body,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+}
+
+type digestResp struct {
+	Code int                  `json:"code"`
+	Data service.DigestResult `json:"data"`
+}
+
+func TestDigestEndpointAuthAndInvalidBody(t *testing.T) {
+	_, h := newTestAPI(t)
+	w := jsonReq(h, http.MethodPost, "/api/digest", `{"force":true}`)
+	if w.Code != 401 {
+		t.Fatalf("no token: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = postDigestForTest(h, `{"force":`)
+	if w.Code != 400 {
+		t.Fatalf("invalid body: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestDigestEndpointDisabledFallback(t *testing.T) {
+	_, h, st, _ := newTestAPIStack(t, testToken, nil, appconf.Mcp{})
+	now := time.Now()
+	err := st.UpsertItem(context.Background(), store.Item{
+		ID: "pending:1", Kind: "pending", ChatID: "p1", ChatName: "王杰东",
+		Title: "方案", Snippet: "还在吗", State: store.StateNew,
+		FirstSeen: now, LastSeen: now, MsgKeys: []string{"k1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := postDigestForTest(h, `{"force":true}`)
+	if w.Code != 200 {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp digestResp
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Code != 0 {
+		t.Fatalf("body=%s", w.Body.String())
+	}
+	if resp.Data.LLMUsed || resp.Data.LLMStatus != "disabled" {
+		t.Fatalf("data=%+v", resp.Data)
+	}
+	if !strings.Contains(resp.Data.Markdown, "（规则摘要：LLM 未启用）") {
+		t.Fatalf("markdown=%s", resp.Data.Markdown)
+	}
+	if !strings.Contains(resp.Data.Markdown, "王杰东") {
+		t.Fatalf("rule digest missing item: %s", resp.Data.Markdown)
+	}
+}
+
+func TestDigestEndpointLLMCacheAndForce(t *testing.T) {
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		content, _ := json.Marshal(map[string]string{"markdown": "# 今日总结\n- 来自假 LLM"})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"content": string(content)}}},
+		})
+	}))
+	defer ts.Close()
+
+	h, st := newTestAPIWithLLM(t, ts.URL, "fake-model", 10)
+	now := time.Now()
+	if err := st.UpsertItem(context.Background(), store.Item{
+		ID: "alert:1", Kind: "alert", ChatID: "g1", ChatName: "项目群",
+		Title: "磁盘不足", Snippet: "pipeline 失败", IsGroup: true, State: store.StateNew,
+		FirstSeen: now, LastSeen: now, MsgKeys: []string{"k1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	first := postDigestForTest(h, `{"force":false}`)
+	if first.Code != 200 {
+		t.Fatalf("first code=%d body=%s", first.Code, first.Body.String())
+	}
+	var r1 digestResp
+	if err := json.Unmarshal(first.Body.Bytes(), &r1); err != nil {
+		t.Fatal(err)
+	}
+	if !r1.Data.LLMUsed || r1.Data.LLMStatus != "ok" || r1.Data.Cached || calls != 1 {
+		t.Fatalf("first=%+v calls=%d", r1.Data, calls)
+	}
+
+	second := postDigestForTest(h, `{"force":false}`)
+	var r2 digestResp
+	if err := json.Unmarshal(second.Body.Bytes(), &r2); err != nil {
+		t.Fatal(err)
+	}
+	if !r2.Data.Cached || calls != 1 {
+		t.Fatalf("second=%+v calls=%d", r2.Data, calls)
+	}
+
+	third := postDigestForTest(h, `{"force":true}`)
+	var r3 digestResp
+	if err := json.Unmarshal(third.Body.Bytes(), &r3); err != nil {
+		t.Fatal(err)
+	}
+	if r3.Data.Cached || calls != 2 || r3.Data.LLMStatus != "ok" {
+		t.Fatalf("third=%+v calls=%d", r3.Data, calls)
 	}
 }
