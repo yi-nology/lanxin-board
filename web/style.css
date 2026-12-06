@@ -259,6 +259,30 @@ main { max-width: 1120px; margin: 0 auto; padding: 20px 22px 60px; }
 .pending-actions .spacer { flex: 1; }
 .char-count { color: var(--muted); font-size: 12px; align-self: center; }
 
+/* triage verdict + AI reply suggestions */
+.tag-verdict { background: #f1f5f9; color: #475569; }
+.tag-needs_reply { background: var(--accent-soft); color: #1d4ed8; }
+.tag-fyi { background: #f0fdf4; color: #15803d; }
+.tag-closed { background: #f1f5f9; color: #64748b; }
+.verdict-reason { margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.suggestions { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 2px; }
+.suggestions-label { color: var(--muted); font-size: 11px; }
+.suggestion {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px dashed #bfdbfe;
+  background: var(--accent-soft);
+  color: #1e3a8a;
+  border-radius: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.suggestion:hover { border-style: solid; background: #dbeafe; }
+
 /* activity */
 .day-head { display: flex; align-items: center; gap: 10px; margin: 18px 0 2px; color: var(--muted); font-size: 12px; }
 .day-head::after { content: ""; flex: 1; height: 1px; background: var(--border); }

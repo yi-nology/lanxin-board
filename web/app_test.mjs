@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -251,4 +251,46 @@ test('app.js wires toasts, notifications, LLM status and MCP resources', () => {
   assert.ok(src.includes('maybeNotifyPending'), 'missing pending notification check');
   assert.ok(src.includes('mcp-resources'), 'missing MCP resources render');
   assert.ok(!src.includes('alert('), 'use toast instead of blocking alert');
+});
+
+test('verdictLabel maps triage verdicts', () => {
+  assert.equal(verdictLabel('needs_reply'), '需回复');
+  assert.equal(verdictLabel('fyi'), '知会');
+  assert.equal(verdictLabel('closed'), '已结束');
+  assert.equal(verdictLabel(''), '未分诊');
+  assert.equal(verdictLabel(undefined), '未分诊');
+  assert.equal(verdictLabel('other'), '未分诊');
+});
+
+test('filterPendingByVerdict filters and keeps all for unknown verdicts', () => {
+  const pending = [
+    { id: 1, llmVerdict: 'needs_reply' },
+    { id: 2, llmVerdict: 'fyi' },
+    { id: 3, llmVerdict: 'closed' },
+    { id: 4, llmVerdict: '' },
+  ];
+  assert.deepEqual(filterPendingByVerdict(pending, 'all').map(i => i.id), [1, 2, 3, 4]);
+  assert.deepEqual(filterPendingByVerdict(pending, 'needs_reply').map(i => i.id), [1]);
+  assert.deepEqual(filterPendingByVerdict(pending, 'fyi').map(i => i.id), [2]);
+  assert.deepEqual(filterPendingByVerdict(pending, 'closed').map(i => i.id), [3]);
+  assert.deepEqual(filterPendingByVerdict(pending, 'none').map(i => i.id), [4]);
+  assert.deepEqual(filterPendingByVerdict(null, 'all'), []);
+  assert.notEqual(filterPendingByVerdict(pending, 'all'), pending, 'must return a copy');
+});
+
+// 源码护栏：分诊/建议必须走本地 API，建议只填入输入框，绝不自动发送；
+// 分诊筛选与 AI 按钮都要在 boot 里接线，且不得重新引入 innerHTML。
+test('app.js wires triage filter, AI suggestions and manual-send guard', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(src.includes("api('/api/triage'"), 'missing triage call');
+  assert.ok(src.includes('/suggest`'), 'missing per-item suggest call');
+  assert.ok(src.includes('filterPendingByVerdict'), 'pending list not filtered by verdict');
+  assert.ok(src.includes("getElementById('triage-run').onclick"), 'triage button not wired');
+  assert.ok(html.includes('data-verdict="needs_reply"'), 'missing pending verdict chips');
+  assert.ok(src.includes('chip.dataset.verdict'), 'missing pending chip handler');
+  assert.ok(src.includes('input.value = text'), 'suggestion click must fill textarea');
+  const suggestFn = src.slice(src.indexOf('async function suggestFor'), src.indexOf('async function runTriage'));
+  assert.ok(suggestFn && !suggestFn.includes("api('/api/reply'"), 'suggest must never send');
+  assert.ok(!src.includes('innerHTML'), 'triage rendering must not use innerHTML');
 });

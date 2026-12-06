@@ -52,6 +52,20 @@ export function kindLabel(kind) {
   return kind || '';
 }
 
+export function verdictLabel(verdict) {
+  if (verdict === 'needs_reply') return '需回复';
+  if (verdict === 'fyi') return '知会';
+  if (verdict === 'closed') return '已结束';
+  return '未分诊';
+}
+
+export function filterPendingByVerdict(items, verdict) {
+  const list = Array.isArray(items) ? items : [];
+  if (!verdict || verdict === 'all') return list.slice();
+  if (verdict === 'none') return list.filter(i => !i.llmVerdict);
+  return list.filter(i => i.llmVerdict === verdict);
+}
+
 // 关注列表筛选：kind 为 all/alert/mention；q 匹配会话名、标题、摘要。
 export function filterAttention(items, kind, q) {
   const keyword = String(q || '').trim().toLowerCase();
@@ -234,6 +248,11 @@ function normItem(raw) {
     severity: String(pick(it, ['severity', 'Severity']) || ''),
     count: Number(pick(it, ['count', 'Count']) || 0) || 0,
     lastSeen: pick(it, ['last_seen', 'lastSeen', 'LastSeen']) || '',
+    llmVerdict: String(pick(it, ['llm_verdict', 'llmVerdict', 'LLMVerdict']) || ''),
+    llmReason: String(pick(it, ['llm_reason', 'llmReason', 'LLMReason']) || ''),
+    llmSuggestions: Array.isArray(pick(it, ['llm_suggestions', 'llmSuggestions', 'LLMSuggestions']))
+      ? pick(it, ['llm_suggestions', 'llmSuggestions', 'LLMSuggestions']).map(String)
+      : [],
   };
 }
 
@@ -359,6 +378,7 @@ const PREF = {
   kind: 'lb.attention.kind',
   sort: 'lb.attention.sort',
   grouped: 'lb.attention.grouped',
+  pendingVerdict: 'lb.pending.verdict',
   tab: 'lb.tab',
 };
 const groupState = new Map();
@@ -368,6 +388,7 @@ const view = {
   q: '',
   sort: 'newest',
   grouped: false,
+  pendingVerdict: 'all',
   attentionLimit: ATTENTION_PAGE,
   activityQ: '',
   activityLimit: ACTIVITY_PAGE,
@@ -380,6 +401,8 @@ function loadPrefs() {
     const sort = localStorage.getItem(PREF.sort);
     if (sort === 'newest' || sort === 'oldest' || sort === 'chat') view.sort = sort;
     view.grouped = localStorage.getItem(PREF.grouped) === '1';
+    const verdict = localStorage.getItem(PREF.pendingVerdict);
+    if (verdict === 'all' || verdict === 'needs_reply' || verdict === 'fyi' || verdict === 'closed' || verdict === 'none') view.pendingVerdict = verdict;
     const tab = localStorage.getItem(PREF.tab);
     if (TABS.includes(tab)) view.tab = tab;
   } catch {
@@ -394,6 +417,7 @@ function savePrefs() {
     localStorage.setItem(PREF.kind, view.kind);
     localStorage.setItem(PREF.sort, view.sort);
     localStorage.setItem(PREF.grouped, view.grouped ? '1' : '0');
+    localStorage.setItem(PREF.pendingVerdict, view.pendingVerdict);
     localStorage.setItem(PREF.tab, view.tab);
   } catch {
     // 忽略隐私模式/配额错误。
@@ -975,8 +999,27 @@ function act(item, action) {
 }
 
 function renderPending() {
+  const filtered = filterPendingByVerdict(pendingItems, view.pendingVerdict);
+  const counts = {
+    all: pendingItems.length,
+    needs_reply: pendingItems.filter(i => i.llmVerdict === 'needs_reply').length,
+    fyi: pendingItems.filter(i => i.llmVerdict === 'fyi').length,
+    closed: pendingItems.filter(i => i.llmVerdict === 'closed').length,
+    none: pendingItems.filter(i => !i.llmVerdict).length,
+  };
+  document.getElementById('count-pending-all').textContent = counts.all || '';
+  document.getElementById('count-pending-needs').textContent = counts.needs_reply || '';
+  document.getElementById('count-pending-fyi').textContent = counts.fyi || '';
+  document.getElementById('count-pending-closed').textContent = counts.closed || '';
+  document.getElementById('count-pending-none').textContent = counts.none || '';
+  document.querySelectorAll('#pending-filters .chip').forEach(chip => {
+    chip.classList.toggle('active', chip.dataset.verdict === view.pendingVerdict);
+  });
   const hint = document.getElementById('pending-hint');
-  hint.textContent = pendingItems.length ? `${pendingItems.length} 条私聊待回复` : '';
+  hint.textContent = pendingItems.length
+    ? `${filtered.length}/${pendingItems.length} 条待回复${view.pendingVerdict === 'all' ? '' : '（已筛选）'}`
+    : '';
+
   const list = document.getElementById('pending-list');
   const drafts = new Map();
   list.querySelectorAll('textarea[data-item-id]').forEach(t => {
@@ -988,7 +1031,11 @@ function renderPending() {
     list.appendChild(emptyBox('没有待回复的私聊', '对方最后一条是文本、且不是结束语/纯链接时，会出现在这里。'));
     return;
   }
-  sortAttention(pendingItems, 'newest').forEach(it => list.appendChild(pendingCard(it)));
+  if (!filtered.length) {
+    list.appendChild(emptyBox('没有符合筛选的待回复', '换一个分诊筛选试试。'));
+    return;
+  }
+  sortAttention(filtered, 'newest').forEach(it => list.appendChild(pendingCard(it)));
   if (drafts.size) {
     list.querySelectorAll('textarea[data-item-id]').forEach(t => {
       const v = drafts.get(t.dataset.itemId);
@@ -1006,23 +1053,46 @@ function pendingCard(item) {
   const card = el('article', 'card');
   const head = el('div', 'card-head');
   head.appendChild(tag('待回复', 'tag-pending'));
+  if (item.llmVerdict) head.appendChild(tag(verdictLabel(item.llmVerdict), `tag-verdict tag-${item.llmVerdict}`));
   head.appendChild(el('div', 'card-title', item.chatName || item.chatID));
   head.appendChild(tag(item.isGroup ? '群聊' : '私聊', 'tag-group'));
   card.appendChild(head);
   card.appendChild(el('div', 'card-meta', `${timeAgo(item.lastSeen)} · ${fmtTime(item.lastSeen)}`));
   card.appendChild(textBlock(item.snippet || '[非文本消息]', 'card-snippet pending-snippet', 4));
+  if (item.llmReason) card.appendChild(el('div', 'verdict-reason', `AI：${item.llmReason}`));
 
   const input = el('textarea', 'pending-reply');
   input.dataset.itemId = item.id; // 供 render() 刷新前后按条目标识找回草稿
   input.placeholder = item.isGroup ? '快捷回复（群聊发送前会二次确认）' : '快捷回复…';
+  if (item.llmSuggestions.length) {
+    const box = el('div', 'suggestions');
+    box.appendChild(el('span', 'suggestions-label', 'AI 建议'));
+    item.llmSuggestions.forEach(text => {
+      const chip = el('button', 'suggestion', text);
+      chip.type = 'button';
+      chip.title = '填入输入框，不会自动发送';
+      chip.onclick = () => {
+        input.value = text;
+        input.dispatchEvent(new Event('input'));
+        input.focus();
+      };
+      box.appendChild(chip);
+    });
+    card.appendChild(box);
+  }
   const actions = el('div', 'pending-actions');
   const counter = el('span', 'char-count', '0 字');
   const send = el('button', 'btn btn-primary', '发送');
+  const suggest = el('button', 'btn', 'AI 建议');
+  suggest.type = 'button';
+  suggest.title = '基于最近消息生成候选回复（仅填入输入框）';
+  suggest.onclick = () => suggestFor(item, suggest);
   const dismiss = actionBtn('忽略', () => act(item, 'dismiss'));
   const done = actionBtn('已处理', () => act(item, 'done'));
   const spacer = el('span', 'spacer');
   actions.appendChild(counter);
   actions.appendChild(spacer);
+  actions.appendChild(suggest);
   actions.appendChild(send);
   actions.appendChild(dismiss);
   actions.appendChild(done);
@@ -1063,6 +1133,64 @@ function pendingCard(item) {
   card.appendChild(input);
   card.appendChild(actions);
   return card;
+}
+
+// 单条 AI 建议：只生成候选文本，填入输入框由用户确认后手动发送；
+// 不会自动发送，也不改变条目状态。
+async function suggestFor(item, btn) {
+  if (btn.disabled) return;
+  if (llmStatus && llmStatus.enabled === false) {
+    toast('LLM 未配置，无法生成建议（设置 LANXIN_BOARD_LLM_KEY 后重启 daemon）', 'error');
+    return;
+  }
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '生成中…';
+  try {
+    const data = await api(`/api/items/${encodeURIComponent(item.id)}/suggest`, { method: 'POST', body: '{}' });
+    item.llmSuggestions = Array.isArray(data && data.suggestions) ? data.suggestions.map(String) : [];
+    if (!item.llmSuggestions.length) {
+      toast('没有生成可用建议', 'info');
+      btn.disabled = false;
+      btn.textContent = old;
+      return;
+    }
+    toast('已生成建议，点击候选填入输入框', 'ok');
+    renderPending();
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = old;
+    toast('生成建议失败：' + e.message, 'error');
+  }
+}
+
+// 批量分诊最近待回复条目；结果只写 advisory 字段，不改变条目状态。
+async function runTriage() {
+  const btn = document.getElementById('triage-run');
+  if (!btn || btn.disabled) return;
+  if (llmStatus && llmStatus.enabled === false) {
+    toast('LLM 未配置，AI 分诊不可用（设置 LANXIN_BOARD_LLM_KEY 后重启 daemon）', 'error');
+    return;
+  }
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '分诊中…';
+  try {
+    const data = await api('/api/triage', { method: 'POST', body: '{}' });
+    const n = Number(data && data.triaged) || 0;
+    if (!n) {
+      toast('没有待分诊的条目', 'info');
+    } else {
+      toast(`已分诊 ${n} 条：需回复 ${Number(data.needs_reply) || 0} / 知会 ${Number(data.fyi) || 0} / 已结束 ${Number(data.closed) || 0}`, 'ok');
+    }
+    await refresh();
+    if (view.tab === 'pending') renderPending();
+  } catch (e) {
+    toast('AI 分诊失败：' + e.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old || 'AI 分诊';
+  }
 }
 
 // R22：快捷回复成功后 2 分钟内可撤回。提示挂在常驻容器上，短于一次状态
@@ -1350,7 +1478,8 @@ function boot() {
     btn.onclick = () => switchTab(btn.dataset.goto);
   });
   document.getElementById('attention-sort').value = view.sort;
-  document.querySelectorAll('.chips .chip').forEach(chip => {
+  // 只看关注页的筛选 chips，避免误绑到待回复页的分诊 chips。
+  document.querySelectorAll('#tab-attention .chips .chip').forEach(chip => {
     chip.classList.toggle('active', chip.dataset.kind === view.kind);
     chip.onclick = () => {
       view.kind = chip.dataset.kind;
@@ -1359,6 +1488,14 @@ function boot() {
       renderAttention();
     };
   });
+  document.querySelectorAll('#pending-filters .chip').forEach(chip => {
+    chip.onclick = () => {
+      view.pendingVerdict = chip.dataset.verdict || 'all';
+      savePrefs();
+      renderPending();
+    };
+  });
+  document.getElementById('triage-run').onclick = runTriage;
   const groupBtn = document.getElementById('attention-group-toggle');
   groupBtn.classList.toggle('active', view.grouped);
   groupBtn.setAttribute('aria-pressed', view.grouped ? 'true' : 'false');

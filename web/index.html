@@ -89,7 +89,15 @@
 
   <section id="tab-pending" class="tab hidden">
     <div class="toolbar">
+      <div class="chips" id="pending-filters" role="group" aria-label="筛选分诊结果">
+        <button data-verdict="all" class="chip active">全部 <span id="count-pending-all"></span></button>
+        <button data-verdict="needs_reply" class="chip">需回复 <span id="count-pending-needs"></span></button>
+        <button data-verdict="fyi" class="chip">知会 <span id="count-pending-fyi"></span></button>
+        <button data-verdict="closed" class="chip">已结束 <span id="count-pending-closed"></span></button>
+        <button data-verdict="none" class="chip">未分诊 <span id="count-pending-none"></span></button>
+      </div>
       <span id="pending-hint" class="hint"></span>
+      <button id="triage-run" class="btn btn-primary">AI 分诊</button>
     </div>
     <div id="pending-list" class="card-list"></div>
   </section>
