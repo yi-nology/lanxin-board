@@ -1,0 +1,7 @@
+# 个人预设：降噪，不看机器播报与推广；保留真人私聊待回复。
+mute_senders: ['^CI 机器人$', '^日报机器人$']
+pending:
+  sender_deny: ['^noreply$', '^no-reply$']
+  text_deny: ['^广告', '^推广']
+activity:
+  exclude_patterns: ['^\[自动\]']

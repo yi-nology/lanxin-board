@@ -23,6 +23,7 @@ lanxin-board rules validate   # 按 daemon 同样的严格模式校验
 
 看板「设置 → 关注规则」也可以直接编辑并保存（`GET/PUT /api/rules`）；保存时会
 先按同样严格模式校验，通过后原子写入，并热替换规则引擎（下一轮同步生效）。
+编辑器上方的「载入预设」可一键填入运维/个人/发布示例，仍需点击保存。
 
 示例规则在 [`examples/rules/`](../examples/rules/)：`ops.yaml`（运维）、
 `personal.yaml`（个人降噪）、`release.yaml`（发布/上线）。

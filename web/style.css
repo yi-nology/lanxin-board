@@ -336,6 +336,7 @@ main { max-width: 1120px; margin: 0 auto; padding: 20px 22px 60px; }
 .setting-line { margin: 8px 0 4px; }
 .token-input { flex: 1 1 220px; min-width: 160px; }
 .rules-panel { grid-column: 1 / -1; }
+.rules-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 8px; }
 .rules-editor {
   width: 100%;
   min-height: 320px;

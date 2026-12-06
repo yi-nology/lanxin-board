@@ -1168,4 +1168,9 @@ func TestRulesAPIGetPutValidateReset(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"exists":false`) {
 		t.Fatalf("reset rules readback: code=%d body=%s", w.Code, w.Body.String())
 	}
+	w = doReq(h, http.MethodGet, "/api/rules/presets", nil, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"ops"`) ||
+		!strings.Contains(w.Body.String(), `"id":"release"`) {
+		t.Fatalf("rule presets: code=%d body=%s", w.Code, w.Body.String())
+	}
 }

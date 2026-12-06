@@ -336,7 +336,10 @@ test('settings exposes a rules.yaml editor with save and reset', () => {
   assert.ok(html.includes('id="rules-editor"'), 'missing rules editor');
   assert.ok(html.includes('id="rules-save"'), 'missing rules save');
   assert.ok(html.includes('id="rules-reset"'), 'missing rules reset');
+  assert.ok(html.includes('id="rules-preset"'), 'missing rules preset selector');
   assert.ok(src.includes("api('/api/rules')"), 'missing rules API call');
+  assert.ok(src.includes('loadRulePresets'), 'missing preset loader');
+  assert.ok(src.includes('applyRulePreset'), 'missing preset apply');
   assert.ok(src.includes("method: 'PUT'"), 'rules save must use PUT');
   assert.ok(src.includes('function loadRules'), 'missing loadRules');
   assert.ok(src.includes('saveRules(true)'), 'reset must go through saveRules');

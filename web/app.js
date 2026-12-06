@@ -386,6 +386,7 @@ let digestError = '';
 let digestLatest = false;
 let digestLLMEnabled = false;
 let llmStatus = null;
+let rulePresets = null;
 let prevPending = null;
 let notifyInitialized = false;
 const NOTIFY_KEY = 'lb.notify';
@@ -1544,11 +1545,35 @@ function renderSettings() {
 
 // 关注规则编辑器：读取/保存 rules.yaml。保存后由用户重启 daemon 生效，
 // 避免在后台偷偷替换运行中的规则。
+async function loadRulePresets() {
+  if (rulePresets) return;
+  const data = await api('/api/rules/presets');
+  rulePresets = Array.isArray(data) ? data : [];
+  const select = document.getElementById('rules-preset');
+  if (!select) return;
+  for (const p of rulePresets) {
+    const opt = document.createElement('option');
+    opt.value = String(p.id || '');
+    opt.textContent = `${p.title || p.id || ''}${p.description ? ` — ${p.description}` : ''}`;
+    select.appendChild(opt);
+  }
+}
+
+function applyRulePreset(id) {
+  const preset = (rulePresets || []).find(p => p.id === id);
+  const editor = document.getElementById('rules-editor');
+  const status = document.getElementById('rules-status');
+  if (!preset || !editor) return;
+  editor.value = String(preset.content || '');
+  if (status) status.textContent = `已载入预设：${preset.title || preset.id}；点击「保存」后生效`;
+}
+
 async function loadRules() {
   const editor = document.getElementById('rules-editor');
   const status = document.getElementById('rules-status');
   if (!editor || !status) return;
   status.textContent = '加载中…';
+  loadRulePresets().catch(() => {});
   try {
     const data = await api('/api/rules');
     editor.value = String(data && data.content || '');
@@ -1798,6 +1823,7 @@ function boot() {
   document.getElementById('rules-reload').onclick = () => loadRules();
   document.getElementById('rules-save').onclick = () => saveRules(false);
   document.getElementById('rules-reset').onclick = () => saveRules(true);
+  document.getElementById('rules-preset').onchange = e => applyRulePreset(e.target.value);
   document.getElementById('scan-now').onclick = () => api('/api/scan', { method: 'POST', body: '{}' })
     .then(() => { toast('同步完成', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
   document.getElementById('scan-full').onclick = () => api('/api/scan', { method: 'POST', body: JSON.stringify({ fullDays: 7 }) })

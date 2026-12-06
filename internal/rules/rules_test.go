@@ -1097,3 +1097,23 @@ func TestExampleRulesLoad(t *testing.T) {
 		}
 	}
 }
+
+func TestPresetsAreValid(t *testing.T) {
+	presets := Presets()
+	if len(presets) != 3 {
+		t.Fatalf("presets=%+v", presets)
+	}
+	dir := t.TempDir()
+	for _, p := range presets {
+		if p.ID == "" || p.Title == "" || p.Content == "" {
+			t.Fatalf("incomplete preset=%+v", p)
+		}
+		path := filepath.Join(dir, p.ID+".yaml")
+		if err := os.WriteFile(path, []byte(p.Content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path, "张易"); err != nil {
+			t.Fatalf("preset %s: %v", p.ID, err)
+		}
+	}
+}

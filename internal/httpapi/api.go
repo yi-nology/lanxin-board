@@ -19,6 +19,7 @@ import (
 	oekit "github.com/oekit/oekit"
 
 	"lanxin-board/internal/events"
+	"lanxin-board/internal/rules"
 	"lanxin-board/internal/service"
 	"lanxin-board/web"
 )
@@ -63,6 +64,7 @@ func (a *API) Register(h *server.Hertz) {
 	api.GET("/auth/status", a.getAuthStatus)
 	api.POST("/auth/reauthorize", a.postReauthorize)
 	api.GET("/rules", a.getRules)
+	api.GET("/rules/presets", a.getRulePresets)
 	api.PUT("/rules", a.putRules)
 	api.POST("/items/dismiss-batch", a.postDismissBatch)
 	api.POST("/items/:id/dismiss", a.itemAction("dismiss"))
@@ -411,6 +413,11 @@ func (a *API) getRules(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	mw.SuccessResp(c, info)
+}
+
+// getRulePresets 返回内嵌的团队预设（运维/个人/发布），供设置页一键载入。
+func (a *API) getRulePresets(_ context.Context, c *app.RequestContext) {
+	mw.SuccessResp(c, rules.Presets())
 }
 
 // putRules 校验并保存规则文件；空 content 表示恢复默认（删除自定义文件）。
