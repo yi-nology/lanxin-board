@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -95,4 +95,21 @@ test('snippetWithoutTitle drops the duplicated headline', () => {
   assert.equal(snippetWithoutTitle('标题', '标题'), '');
   assert.equal(snippetWithoutTitle('标题', '另一段正文'), '另一段正文');
   assert.equal(snippetWithoutTitle('', '正文'), '正文');
+});
+
+test('mcpConfigSnippet builds a valid client config', () => {
+  const cfg = JSON.parse(mcpConfigSnippet({ command: '/opt/my board/lanxin-board', args: ['mcp'] }));
+  assert.deepEqual(cfg, { mcpServers: { 'lanxin-board': { command: '/opt/my board/lanxin-board', args: ['mcp'] } } });
+  const fallback = JSON.parse(mcpConfigSnippet({}));
+  assert.equal(fallback.mcpServers['lanxin-board'].command, 'lanxin-board');
+  assert.deepEqual(fallback.mcpServers['lanxin-board'].args, ['mcp']);
+});
+
+test('mcpClaudeCommand quotes paths with spaces', () => {
+  assert.equal(shellQuote('/tmp/lanxin-board'), '/tmp/lanxin-board');
+  assert.equal(shellQuote('/opt/my board/lanxin-board'), `'/opt/my board/lanxin-board'`);
+  assert.equal(
+    mcpClaudeCommand({ command: '/opt/my board/lanxin-board', args: ['mcp'] }),
+    `claude mcp add lanxin-board -- '/opt/my board/lanxin-board' mcp`,
+  );
 });

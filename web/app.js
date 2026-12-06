@@ -95,6 +95,25 @@ export function groupByDay(messages, now = Date.now()) {
     .map(({ label, items }) => ({ label, items }));
 }
 
+// MCP 客户端配置片段：command/args 来自 /api/mcp/info（daemon 可执行文件）。
+export function mcpConfigSnippet(info) {
+  const command = String((info && info.command) || 'lanxin-board');
+  const args = Array.isArray(info && info.args) && info.args.length ? info.args.map(String) : ['mcp'];
+  return JSON.stringify({ mcpServers: { 'lanxin-board': { command, args } } }, null, 2);
+}
+
+export function shellQuote(value) {
+  const s = String(value || '');
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(s)) return s;
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+export function mcpClaudeCommand(info) {
+  const command = String((info && info.command) || 'lanxin-board');
+  const args = Array.isArray(info && info.args) && info.args.length ? info.args.map(String) : ['mcp'];
+  return `claude mcp add lanxin-board -- ${shellQuote(command)} ${args.map(shellQuote).join(' ')}`;
+}
+
 // 告警标题取自正文首行；展示摘要时去掉重复的标题前缀，避免同一句话出现两次。
 export function snippetWithoutTitle(title, snippet) {
   const t = String(title || '').trim();
@@ -257,6 +276,7 @@ let attentionItems = [];
 let pendingItems = [];
 let health = null;
 let activity = null;
+let mcpInfo = null;
 const view = {
   tab: 'overview',
   kind: 'all',
@@ -293,6 +313,79 @@ async function loadHealth() {
   } catch {
     health = null;
   }
+}
+
+async function loadMcp() {
+  try {
+    mcpInfo = await api('/api/mcp/info');
+    if (view.tab === 'mcp') renderMcp();
+  } catch (e) {
+    mcpInfo = { error: e.message };
+    if (view.tab === 'mcp') renderMcp();
+  }
+}
+
+function renderMcp() {
+  const status = document.getElementById('mcp-status');
+  const config = document.getElementById('mcp-config');
+  const cli = document.getElementById('mcp-cli');
+  const tools = document.getElementById('mcp-tools');
+  const info = mcpInfo;
+  if (!info) {
+    status.replaceChildren(kv('状态', '加载中…'));
+    config.textContent = '加载中…';
+    cli.textContent = '-';
+    tools.replaceChildren();
+    return;
+  }
+  if (info.error) {
+    status.replaceChildren(kv('状态', `不可用：${info.error}`));
+    config.textContent = 'daemon 未运行或 /api/mcp/info 不可用';
+    cli.textContent = '-';
+    tools.replaceChildren();
+    document.getElementById('mcp-tool-count').textContent = '';
+    return;
+  }
+  const allowlist = Array.isArray(info.send_allowlist) ? info.send_allowlist : [];
+  status.replaceChildren(
+    kv('服务端', info.command || 'lanxin-board'),
+    kv('启动参数', (info.args || ['mcp']).join(' ')),
+    kv('board-token', info.token_path || '—'),
+    kv('代发消息', info.allow_send ? `已开启（白名单 ${allowlist.length} 个会话）` : '未开启（默认）'),
+    kv('发送白名单', info.allow_send ? (allowlist.length ? allowlist.join('、') : '空（不会发送）') : '—'),
+  );
+  config.textContent = mcpConfigSnippet(info);
+  cli.textContent = mcpClaudeCommand(info);
+  const list = Array.isArray(info.tools) ? info.tools : [];
+  document.getElementById('mcp-tool-count').textContent = `${list.length} 个工具`;
+  tools.replaceChildren();
+  for (const t of list) {
+    const card = el('div', 'tool-card');
+    const head = el('div', 'tool-head');
+    head.appendChild(el('code', 'tool-name', t.name || ''));
+    head.appendChild(tag(t.read_only ? '只读' : t.destructive ? '危险' : '低危', t.read_only ? 'tag-readonly' : t.destructive ? 'tag-danger' : 'tag-write'));
+    card.appendChild(head);
+    card.appendChild(el('p', 'tool-desc', t.description || ''));
+    tools.appendChild(card);
+  }
+}
+
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  const old = btn.textContent;
+  btn.textContent = '已复制';
+  setTimeout(() => { btn.textContent = old; }, 1500);
 }
 
 function renderAll() {
@@ -735,6 +828,9 @@ function switchTab(name) {
   else if (name === 'activity') {
     renderActivity();
     loadActivity();
+  } else if (name === 'mcp') {
+    renderMcp();
+    if (!mcpInfo || mcpInfo.error) loadMcp();
   } else if (name === 'settings') renderSettings();
 }
 
@@ -775,6 +871,9 @@ function boot() {
     renderActivity();
   };
   document.getElementById('refresh-now').onclick = () => refresh();
+  document.getElementById('mcp-copy').onclick = () => {
+    if (mcpInfo && !mcpInfo.error) copyText(mcpConfigSnippet(mcpInfo), document.getElementById('mcp-copy'));
+  };
   document.getElementById('reauth').onclick = () => api('/api/auth/reauthorize', { method: 'POST', body: '{}' })
     .then(data => alert(data && data.started ? '已发起授权，请在弹出的浏览器里完成' : 'daemon 未装配重授权流程'))
     .catch(e => alert(e.message));

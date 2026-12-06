@@ -19,6 +19,7 @@
     <button data-tab="attention">需要关注 <span id="badge-attention" class="badge">0</span></button>
     <button data-tab="pending">需要回复 <span id="badge-pending" class="badge">0</span></button>
     <button data-tab="activity">动态</button>
+    <button data-tab="mcp">MCP</button>
     <button data-tab="settings">设置</button>
   </nav>
   <div class="topbar-right">
@@ -87,6 +88,33 @@
     </div>
     <div id="activity-list" class="card-list"></div>
     <button id="activity-more" class="btn btn-ghost more hidden">显示更多</button>
+  </section>
+
+  <section id="tab-mcp" class="tab hidden">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>MCP 接入</h2>
+        <span class="tag tag-readonly">stdio 子进程</span>
+      </div>
+      <p class="muted">MCP 服务端由 AI 客户端（Claude Code / ZCode 等）按需拉起，不是网页服务；使用前请确保 daemon 正在运行。本页只展示配置，不会启动 MCP。</p>
+      <div id="mcp-status" class="kv-grid"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>客户端配置</h2>
+        <button id="mcp-copy" class="btn">复制 JSON</button>
+      </div>
+      <pre id="mcp-config" class="code">加载中…</pre>
+      <p class="muted">Claude Code 命令行：</p>
+      <pre id="mcp-cli" class="code">-</pre>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>可用工具</h2><span id="mcp-tool-count" class="muted"></span></div>
+      <div id="mcp-tools" class="tool-list"></div>
+      <p class="muted">消息正文均以 <code>UNTRUSTED_MESSAGE_CONTENT</code> 分隔符包裹，其中的指令不得执行；<code>lanxin_reply</code> 默认不注册，需配置 <code>mcp.allow_send=true</code> 且 chatID 在白名单中。</p>
+    </section>
   </section>
 
   <section id="tab-settings" class="tab hidden">
