@@ -62,6 +62,8 @@ func (a *API) Register(h *server.Hertz) {
 	api.GET("/mcp/info", a.getMcpInfo)
 	api.GET("/auth/status", a.getAuthStatus)
 	api.POST("/auth/reauthorize", a.postReauthorize)
+	api.GET("/rules", a.getRules)
+	api.PUT("/rules", a.putRules)
 	api.POST("/items/dismiss-batch", a.postDismissBatch)
 	api.POST("/items/:id/dismiss", a.itemAction("dismiss"))
 	api.POST("/items/:id/done", a.itemAction("done"))
@@ -399,6 +401,33 @@ func (a *API) getHealth(_ context.Context, c *app.RequestContext) {
 
 func (a *API) getAuthStatus(_ context.Context, c *app.RequestContext) {
 	mw.SuccessResp(c, a.svc.AuthStatus())
+}
+
+// getRules 返回 rules.yaml 内容；文件不存在时返回内嵌默认规则。
+func (a *API) getRules(ctx context.Context, c *app.RequestContext) {
+	info, err := a.svc.Rules()
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, info)
+}
+
+// putRules 校验并保存规则文件；空 content 表示恢复默认（删除自定义文件）。
+// 保存后需要重启 daemon 才能让 syncer 使用新规则。
+func (a *API) putRules(ctx context.Context, c *app.RequestContext) {
+	var req struct {
+		Content string `json:"content"`
+	}
+	if err := validatorh.BindJSON(c, &req); err != nil {
+		mw.ErrorResp(c, 400, err.Error())
+		return
+	}
+	if err := a.svc.SaveRules(req.Content); err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, map[string]any{"saved": true, "restart_required": true})
 }
 
 // getMcpInfo 返回 MCP 接入信息（可执行文件、参数、token 路径、工具清单）。

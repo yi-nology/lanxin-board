@@ -89,9 +89,13 @@ func newTestAPIStackWithCfg(t *testing.T, token string, reauth ReauthFunc, cfg *
 	t.Helper()
 	// 与宿主机 key 隔离：未显式注入 LLM 时固定走禁用/规则摘要路径。
 	t.Setenv("LANXIN_BOARD_LLM_KEY", "")
-	st, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
+	dbPath := filepath.Join(t.TempDir(), "api.db")
+	st, err := store.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg != nil && cfg.Store.DSN == "" {
+		cfg.Store.DSN = dbPath
 	}
 	if err := st.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
@@ -106,7 +110,7 @@ func newTestAPIStackWithCfg(t *testing.T, token string, reauth ReauthFunc, cfg *
 		t.Fatal(err)
 	}
 	svc := service.New(service.Deps{Store: st, Syncer: syn, Hub: hub, Audit: al,
-		Lanxin: nopLangxin{}, Cfg: cfg, LLM: llmClient})
+		Lanxin: nopLangxin{}, Cfg: cfg, LLM: llmClient, Rules: eng})
 	api := New(svc, token, hub, "test", testHost, reauth)
 	h := server.New()
 	api.Register(h)
@@ -1130,5 +1134,37 @@ func TestChatRoutesAndItemContext(t *testing.T) {
 	w = doReq(h, http.MethodGet, "/api/items/missing/context", nil, token)
 	if w.Code != 404 {
 		t.Fatalf("missing context: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestRulesAPIGetPutValidateReset(t *testing.T) {
+	_, h, _, _ := newTestAPIStack(t, testToken, nil, appconf.Mcp{})
+	token := ut.Header{Key: "X-Board-Token", Value: testToken}
+
+	w := doReq(h, http.MethodGet, "/api/rules", nil, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "alert_patterns") {
+		t.Fatalf("default rules: code=%d body=%s", w.Code, w.Body.String())
+	}
+	valid := `{"content":"mute_chats: ['^噪音']\nactivity:\n  exclude_patterns: ['^心跳']\n"}`
+	w = jsonReq(h, http.MethodPut, "/api/rules", valid, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"saved":true`) {
+		t.Fatalf("save rules: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doReq(h, http.MethodGet, "/api/rules", nil, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "mute_chats") ||
+		!strings.Contains(w.Body.String(), `"exists":true`) {
+		t.Fatalf("saved rules: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = jsonReq(h, http.MethodPut, "/api/rules", `{"content":"mute_chats: ['[']\n"}`, token)
+	if w.Code != 400 {
+		t.Fatalf("invalid rules: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = jsonReq(h, http.MethodPut, "/api/rules", `{"content":""}`, token)
+	if w.Code != 200 {
+		t.Fatalf("reset rules: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doReq(h, http.MethodGet, "/api/rules", nil, token)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"exists":false`) {
+		t.Fatalf("reset rules readback: code=%d body=%s", w.Code, w.Body.String())
 	}
 }

@@ -4,6 +4,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"lanxin-board/internal/events"
 	"lanxin-board/internal/lanxinsource"
 	"lanxin-board/internal/llmx"
+	"lanxin-board/internal/rules"
 	"lanxin-board/internal/store"
 	"lanxin-board/internal/syncer"
 )
@@ -57,6 +60,8 @@ type Deps struct {
 	Cfg    *appconf.Config
 	// LLM 可选注入（测试/嵌入场景）；nil 时按 Cfg.LLM 构造。
 	LLM *llmx.Client
+	// Rules 可选注入：提供动态视图过滤与规则提示；nil 时不过滤。
+	Rules *rules.Engine
 }
 
 type Service struct {
@@ -67,6 +72,7 @@ type Service struct {
 	lanxin Lanxin
 	cfg    *appconf.Config
 	llm    *llmx.Client
+	rules  *rules.Engine
 
 	scanMu sync.Mutex
 
@@ -89,6 +95,7 @@ type Service struct {
 
 func New(d Deps) *Service {
 	s := &Service{st: d.Store, syn: d.Syncer, hub: d.Hub, audit: d.Audit, lanxin: d.Lanxin, cfg: d.Cfg,
+		rules:       d.Rules,
 		digestCache: make(map[string]digestCacheEntry), suggestCache: make(map[string]suggestCacheEntry)}
 	s.llm = d.LLM
 	if s.llm == nil {
@@ -131,6 +138,8 @@ type StateDTO struct {
 	Items  []store.Item            `json:"items"`
 	Auth   lanxinsource.AuthStatus `json:"auth"`
 	Sync   SyncStatus              `json:"sync"`
+	// ActivityFiltered 表示动态视图被 rules.yaml 的 activity.exclude_* 过滤。
+	ActivityFiltered bool `json:"activity_filtered"`
 }
 
 type Counts struct {
@@ -158,10 +167,11 @@ func (s *Service) State(ctx context.Context) (StateDTO, error) {
 		return StateDTO{}, err
 	}
 	return StateDTO{
-		Items:  open,
-		Auth:   s.AuthStatus(),
-		Sync:   s.SyncStatus(),
-		Counts: Counts{Attention: int(alert + mention), Pending: int(pending)},
+		Items:            open,
+		Auth:             s.AuthStatus(),
+		Sync:             s.SyncStatus(),
+		Counts:           Counts{Attention: int(alert + mention), Pending: int(pending)},
+		ActivityFiltered: s.ActivityFiltered(),
 	}, nil
 }
 
@@ -173,7 +183,19 @@ func (s *Service) Activity(ctx context.Context, days int) ([]store.Message, erro
 	if days <= 0 || days > 30 {
 		days = 2
 	}
-	return s.st.Activity(ctx, time.Now().AddDate(0, 0, -days), 500)
+	msgs, err := s.st.Activity(ctx, time.Now().AddDate(0, 0, -days), 500)
+	if err != nil {
+		return nil, err
+	}
+	if s.rules != nil {
+		msgs = s.rules.FilterActivity(msgs)
+	}
+	return msgs, nil
+}
+
+// ActivityFiltered 报告动态视图是否受 rules.yaml 的 activity.exclude_* 过滤。
+func (s *Service) ActivityFiltered() bool {
+	return s.rules != nil && s.rules.HasActivityFilter()
 }
 
 // Chats 返回最近活跃会话及消息数，按最后消息时间倒序。days 默认 7
@@ -525,4 +547,104 @@ func (s *Service) Prune(ctx context.Context) error {
 	}
 	_, err := s.st.PruneItems(ctx, cutoff)
 	return err
+}
+
+const maxRulesBytes = 64 << 10
+
+// RulesFile 是 GET /api/rules 的返回：规则文件路径、是否存在、当前内容。
+// 文件不存在时 Content 返回内嵌默认规则，供设置页直接展示/编辑。
+type RulesFile struct {
+	Path    string `json:"path"`
+	Exists  bool   `json:"exists"`
+	Content string `json:"content"`
+}
+
+// RulesFilePath 与 daemon 使用同一算法：rules.yaml 在 data 目录的上一级。
+func (s *Service) RulesFilePath() string {
+	if s.cfg == nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(appconf.BoardTokenPath(s.cfg.Store.DSN)), "rules.yaml")
+}
+
+// Rules 读取规则文件；不存在时返回默认规则内容。
+func (s *Service) Rules() (RulesFile, error) {
+	path := s.RulesFilePath()
+	if path == "" {
+		return RulesFile{}, bizerr.NewBadRequestError("配置未加载，无法定位规则文件")
+	}
+	b, err := os.ReadFile(path)
+	if err == nil {
+		return RulesFile{Path: path, Exists: true, Content: string(b)}, nil
+	}
+	if !os.IsNotExist(err) {
+		return RulesFile{}, err
+	}
+	return RulesFile{Path: path, Exists: false, Content: string(rules.DefaultYAML())}, nil
+}
+
+// SaveRules 校验并原子写入规则文件。空内容表示删除自定义文件、恢复默认。
+// 写入后需要重启 daemon 才会被 syncer 使用。
+func (s *Service) SaveRules(content string) error {
+	path := s.RulesFilePath()
+	if path == "" {
+		return bizerr.NewBadRequestError("配置未加载，无法定位规则文件")
+	}
+	if len(content) > maxRulesBytes {
+		return bizerr.NewBadRequestError("规则文件过大（上限 64KB）")
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if strings.TrimSpace(content) == "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	// 用同目录临时文件走与 daemon 完全一致的 LoadWithMaxAge 校验；
+	// 校验通过后再原子替换正式文件。
+	tmp, err := os.CreateTemp(dir, ".rules-validate-*.yaml")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.WriteString(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	maxAge := time.Duration(0)
+	if s.cfg != nil {
+		maxAge = s.cfg.Pending.MaxAge
+	}
+	if _, err := rules.LoadWithMaxAge(tmpName, "我", maxAge); err != nil {
+		return bizerr.NewBadRequestError("规则无效: " + err.Error())
+	}
+	final, err := os.CreateTemp(dir, ".rules-save-*.yaml")
+	if err != nil {
+		return err
+	}
+	finalName := final.Name()
+	defer func() { _ = os.Remove(finalName) }()
+	if _, err := final.WriteString(content); err != nil {
+		_ = final.Close()
+		return err
+	}
+	if err := final.Chmod(0o600); err != nil {
+		_ = final.Close()
+		return err
+	}
+	if err := final.Close(); err != nil {
+		return err
+	}
+	return os.Rename(finalName, path)
 }

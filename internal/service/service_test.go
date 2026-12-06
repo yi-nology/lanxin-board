@@ -544,3 +544,75 @@ func assertForbidden(t *testing.T, err error, want string) {
 		t.Fatalf("message %q does not contain %q", be.Message, want)
 	}
 }
+
+func TestActivityUsesRulesFilter(t *testing.T) {
+	svc, _, st := newService(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	if _, err := st.InsertMessages(ctx, []store.Message{
+		{Key: "a", ChatID: "c1", ChatName: "产品群", Sender: "同事", SendTime: now.Add(-time.Hour), Type: "text", Text: "心跳"},
+		{Key: "b", ChatID: "c2", ChatName: "运维群", Sender: "bot", SendTime: now.Add(-time.Hour), Type: "text", Text: "有效"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := rules.New(rules.Config{Activity: rules.ActivityRules{ExcludePatterns: []string{"心跳"}}}, "张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.rules = eng
+	msgs, err := svc.Activity(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].Key != "b" {
+		t.Fatalf("activity=%+v", msgs)
+	}
+	if !svc.ActivityFiltered() {
+		t.Fatal("ActivityFiltered=false")
+	}
+	stt, err := svc.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stt.ActivityFiltered {
+		t.Fatal("state.activity_filtered=false")
+	}
+}
+
+func TestRulesFileReadSaveValidateAndReset(t *testing.T) {
+	svc, _, _ := newService(t)
+	path := svc.RulesFilePath()
+	if path == "" {
+		t.Fatal("empty rules path")
+	}
+	info, err := svc.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Exists || !strings.Contains(info.Content, "alert_patterns") {
+		t.Fatalf("default rules info=%+v", info)
+	}
+	valid := "mute_chats: ['^噪音']\nactivity:\n  exclude_patterns: ['^心跳']\n"
+	if err := svc.SaveRules(valid); err != nil {
+		t.Fatal(err)
+	}
+	info, err = svc.Rules()
+	if err != nil || !info.Exists || !strings.Contains(info.Content, "mute_chats") {
+		t.Fatalf("saved rules=%+v err=%v", info, err)
+	}
+	before := info.Content
+	if err := svc.SaveRules("mute_chats: ['[']\n"); err == nil {
+		t.Fatal("invalid regex must fail")
+	}
+	info, _ = svc.Rules()
+	if info.Content != before {
+		t.Fatal("invalid save must not replace file")
+	}
+	if err := svc.SaveRules("  \n"); err != nil {
+		t.Fatal(err)
+	}
+	info, _ = svc.Rules()
+	if info.Exists || !strings.Contains(info.Content, "alert_patterns") {
+		t.Fatalf("reset rules=%+v", info)
+	}
+}

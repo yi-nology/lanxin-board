@@ -305,6 +305,7 @@ function normState(raw) {
       lastTick: pick(sync, ['lastTick', 'LastTick']) || '',
       lastErr: String(pick(sync, ['lastErr', 'LastErr']) || ''),
     },
+    activityFiltered: Boolean(pick(s, ['activity_filtered', 'ActivityFiltered'])),
   };
 }
 
@@ -1397,7 +1398,7 @@ function renderActivity() {
     renderActivitySearch(list, hint, more, q);
     return;
   }
-  hint.textContent = '';
+  hint.textContent = state.activityFiltered ? '动态已按 rules.yaml 的 activity 规则过滤' : '';
   more.classList.toggle('hidden', true);
   if (activity === null) {
     list.replaceChildren(el('div', 'muted', '加载中…'));
@@ -1541,6 +1542,53 @@ function renderSettings() {
   }
 }
 
+// 关注规则编辑器：读取/保存 rules.yaml。保存后由用户重启 daemon 生效，
+// 避免在后台偷偷替换运行中的规则。
+async function loadRules() {
+  const editor = document.getElementById('rules-editor');
+  const status = document.getElementById('rules-status');
+  if (!editor || !status) return;
+  status.textContent = '加载中…';
+  try {
+    const data = await api('/api/rules');
+    editor.value = String(data && data.content || '');
+    status.textContent = data && data.exists
+      ? `已加载 ${data.path || ''}`
+      : `当前使用默认规则${data && data.path ? `（保存后写入 ${data.path}）` : ''}`;
+  } catch (e) {
+    status.textContent = '加载失败：' + e.message;
+  }
+}
+
+async function saveRules(reset) {
+  const editor = document.getElementById('rules-editor');
+  const status = document.getElementById('rules-status');
+  const save = document.getElementById('rules-save');
+  if (!editor || !status) return;
+  if (reset && !confirm('恢复默认规则？将删除自定义 rules.yaml，重启 daemon 后生效。')) return;
+  const old = save ? save.textContent : '';
+  if (save) {
+    save.disabled = true;
+    save.textContent = '校验中…';
+  }
+  try {
+    const data = await api('/api/rules', {
+      method: 'PUT',
+      body: JSON.stringify({ content: reset ? '' : editor.value }),
+    });
+    toast(data && data.restart_required ? '已保存，重启 daemon 后生效' : '已保存', 'ok');
+    await loadRules();
+  } catch (e) {
+    toast('保存失败：' + e.message, 'error');
+    if (status) status.textContent = '未保存：' + e.message;
+  } finally {
+    if (save) {
+      save.disabled = false;
+      save.textContent = old || '保存';
+    }
+  }
+}
+
 // 本机访问令牌恢复：令牌只写 localStorage，不发往任何第三方；保存前先
 // 用 /api/state 校验，避免把错误值存下来后反复 401。
 async function saveBoardToken() {
@@ -1659,6 +1707,7 @@ function switchTab(name, updateURL = true) {
   } else if (name === 'settings') {
     renderSettings();
     loadLLMStatus();
+    loadRules();
   }
 }
 
@@ -1746,6 +1795,9 @@ function boot() {
     .catch(e => toast(e.message, 'error'));
   document.getElementById('token-save').onclick = saveBoardToken;
   document.getElementById('token-clear').onclick = clearBoardToken;
+  document.getElementById('rules-reload').onclick = () => loadRules();
+  document.getElementById('rules-save').onclick = () => saveRules(false);
+  document.getElementById('rules-reset').onclick = () => saveRules(true);
   document.getElementById('scan-now').onclick = () => api('/api/scan', { method: 'POST', body: '{}' })
     .then(() => { toast('同步完成', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
   document.getElementById('scan-full').onclick = () => api('/api/scan', { method: 'POST', body: JSON.stringify({ fullDays: 7 }) })

@@ -19,6 +19,7 @@ import (
 	"lanxin-board/internal/doctor"
 	"lanxin-board/internal/lanxinsource"
 	"lanxin-board/internal/mcpserver"
+	"lanxin-board/internal/rules"
 )
 
 var version = "dev"
@@ -40,6 +41,7 @@ func main() {
 			{Name: "daemon", Summary: "常驻：同步 + 规则 + 本地看板", Run: runDaemon},
 			{Name: "auth", Summary: "蓝信授权 login/code/status", Run: runAuth},
 			{Name: "doctor", Summary: "检查安装、授权、daemon 与 LLM 环境", Run: runDoctor},
+			{Name: "rules", Summary: "查看/校验/初始化关注规则", Run: runRules},
 			{Name: "audit", Summary: "发送审计链 verify", Run: runAudit},
 			{Name: "mcp", Summary: "MCP stdio 服务端（给 AI 客户端）", Run: runMcp},
 		},
@@ -141,6 +143,79 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return cli.ExitError
 	}
 	return cli.ExitOK
+}
+
+// rulesFilePath 与 daemon 一致：rules.yaml 放在 data 目录的上一级。
+func rulesFilePath(cfg *appconf.Config) string {
+	return filepath.Join(filepath.Dir(appconf.BoardTokenPath(cfg.Store.DSN)), "rules.yaml")
+}
+
+// runRules 让关注规则成为可发现、可校验的配置：show/path/validate/init。
+func runRules(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprintln(stdout, "用法: lanxin-board rules [show | path | validate | init]")
+		return cli.ExitOK
+	}
+	fs := cli.NewFlagSet("rules", stderr)
+	rest, code := cli.ParseFlags(fs, args)
+	if code != cli.ExitOK {
+		return code
+	}
+	sub := "show"
+	if len(rest) > 0 {
+		sub = rest[0]
+	}
+	cfg, ok := loadCfg(stderr)
+	if !ok {
+		return cli.ExitError
+	}
+	path := rulesFilePath(cfg)
+	switch sub {
+	case "path":
+		fmt.Fprintln(stdout, path)
+		return cli.ExitOK
+	case "show":
+		if b, err := os.ReadFile(path); err == nil {
+			_, _ = stdout.Write(b)
+			if len(b) == 0 || b[len(b)-1] != '\n' {
+				fmt.Fprintln(stdout)
+			}
+			return cli.ExitOK
+		} else if !os.IsNotExist(err) {
+			fmt.Fprintln(stderr, "读取规则失败:", err)
+			return cli.ExitError
+		}
+		_, _ = stdout.Write(rules.DefaultYAML())
+		return cli.ExitOK
+	case "validate":
+		if _, err := rules.LoadWithMaxAge(path, "我", cfg.Pending.MaxAge); err != nil {
+			fmt.Fprintln(stderr, "规则无效:", err)
+			return cli.ExitError
+		}
+		fmt.Fprintln(stdout, "规则有效:", path)
+		return cli.ExitOK
+	case "init":
+		if _, err := os.Stat(path); err == nil {
+			fmt.Fprintln(stderr, "规则文件已存在，未覆盖:", path)
+			return cli.ExitError
+		} else if !os.IsNotExist(err) {
+			fmt.Fprintln(stderr, "读取规则文件失败:", err)
+			return cli.ExitError
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			fmt.Fprintln(stderr, "创建目录失败:", err)
+			return cli.ExitError
+		}
+		if err := os.WriteFile(path, rules.DefaultYAML(), 0o600); err != nil {
+			fmt.Fprintln(stderr, "写入规则失败:", err)
+			return cli.ExitError
+		}
+		fmt.Fprintln(stdout, "已写入默认规则:", path)
+		return cli.ExitOK
+	default:
+		fmt.Fprintln(stderr, "用法: lanxin-board rules [show | path | validate | init]")
+		return cli.ExitUsage
+	}
 }
 
 // runMcp 启动 stdio MCP 服务端：不构造 lanxinsource，也不向 stdout 打印

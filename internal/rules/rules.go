@@ -42,6 +42,33 @@ type Config struct {
 	MentionPattern string   `yaml:"mention_pattern"`
 	ClosePatterns  []string `yaml:"close_patterns"`
 	MaxAge         string   `yaml:"max_age" default:"72h"`
+
+	// 通用过滤/范围配置。列表项都是 Go 正则；chat 匹配 chatID 或会话名，
+	// sender 匹配发送人，text 匹配正文。空列表表示不启用该过滤。
+	MuteChats        []string      `yaml:"mute_chats"`
+	MuteSenders      []string      `yaml:"mute_senders"`
+	MutePatterns     []string      `yaml:"mute_patterns"`
+	AlertChatAllow   []string      `yaml:"alert_chat_allow"`
+	AlertChatDeny    []string      `yaml:"alert_chat_deny"`
+	MentionChatAllow []string      `yaml:"mention_chat_allow"`
+	MentionChatDeny  []string      `yaml:"mention_chat_deny"`
+	Pending          PendingRules  `yaml:"pending"`
+	Activity         ActivityRules `yaml:"activity"`
+}
+
+// PendingRules 控制哪些私聊消息可以生成待回复条目。
+// 群聊仍不生成 pending：避免把群聊噪音误判成必须逐条回复的事项。
+type PendingRules struct {
+	SenderDeny []string `yaml:"sender_deny"`
+	TextDeny   []string `yaml:"text_deny"`
+}
+
+// ActivityRules 控制「动态」视图隐藏哪些消息。只影响动态列表，不影响
+// 消息入库、搜索或条目的上下文。
+type ActivityRules struct {
+	ExcludeChats    []string `yaml:"exclude_chats"`
+	ExcludeSenders  []string `yaml:"exclude_senders"`
+	ExcludePatterns []string `yaml:"exclude_patterns"`
 }
 
 // ItemStore 是规则引擎需要的条目存储能力（internal/store.Store 已满足）。
@@ -68,6 +95,24 @@ type Engine struct {
 	corrRes   []*regexp.Regexp
 	closeRe   *regexp.Regexp
 	linkRe    *regexp.Regexp
+
+	muteChatRe              *regexp.Regexp
+	muteSenderRe            *regexp.Regexp
+	muteTextRe              *regexp.Regexp
+	alertChatAllowRe        *regexp.Regexp
+	alertChatDenyRe         *regexp.Regexp
+	mentionChatAllowRe      *regexp.Regexp
+	mentionChatDenyRe       *regexp.Regexp
+	pendingSenderDenyRe     *regexp.Regexp
+	pendingTextDenyRe       *regexp.Regexp
+	activityChatExcludeRe   *regexp.Regexp
+	activitySenderExcludeRe *regexp.Regexp
+	activityTextExcludeRe   *regexp.Regexp
+}
+
+// DefaultYAML 返回内嵌默认规则的副本（供 CLI init/show 使用）。
+func DefaultYAML() []byte {
+	return append([]byte(nil), defaultYAML...)
 }
 
 // defaultConfig 解码内嵌 rules.default.yaml 并补齐 struct tag 默认值。
@@ -149,6 +194,13 @@ func New(cfg Config, meName string) (*Engine, error) {
 		}
 		return regexp.Compile("(" + strings.Join(ps, ")|(") + ")")
 	}
+	compileNamed := func(name string, ps []string) (*regexp.Regexp, error) {
+		re, err := compile(ps)
+		if err != nil {
+			return nil, fmt.Errorf("rules: %s: %w", name, err)
+		}
+		return re, nil
+	}
 	alertRe, err := compile(cfg.AlertPatterns)
 	if err != nil {
 		return nil, err
@@ -169,15 +221,75 @@ func New(cfg Config, meName string) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mention pattern: %w", err)
 	}
+	muteChatRe, err := compileNamed("mute_chats", cfg.MuteChats)
+	if err != nil {
+		return nil, err
+	}
+	muteSenderRe, err := compileNamed("mute_senders", cfg.MuteSenders)
+	if err != nil {
+		return nil, err
+	}
+	muteTextRe, err := compileNamed("mute_patterns", cfg.MutePatterns)
+	if err != nil {
+		return nil, err
+	}
+	alertChatAllowRe, err := compileNamed("alert_chat_allow", cfg.AlertChatAllow)
+	if err != nil {
+		return nil, err
+	}
+	alertChatDenyRe, err := compileNamed("alert_chat_deny", cfg.AlertChatDeny)
+	if err != nil {
+		return nil, err
+	}
+	mentionChatAllowRe, err := compileNamed("mention_chat_allow", cfg.MentionChatAllow)
+	if err != nil {
+		return nil, err
+	}
+	mentionChatDenyRe, err := compileNamed("mention_chat_deny", cfg.MentionChatDeny)
+	if err != nil {
+		return nil, err
+	}
+	pendingSenderDenyRe, err := compileNamed("pending.sender_deny", cfg.Pending.SenderDeny)
+	if err != nil {
+		return nil, err
+	}
+	pendingTextDenyRe, err := compileNamed("pending.text_deny", cfg.Pending.TextDeny)
+	if err != nil {
+		return nil, err
+	}
+	activityChatExcludeRe, err := compileNamed("activity.exclude_chats", cfg.Activity.ExcludeChats)
+	if err != nil {
+		return nil, err
+	}
+	activitySenderExcludeRe, err := compileNamed("activity.exclude_senders", cfg.Activity.ExcludeSenders)
+	if err != nil {
+		return nil, err
+	}
+	activityTextExcludeRe, err := compileNamed("activity.exclude_patterns", cfg.Activity.ExcludePatterns)
+	if err != nil {
+		return nil, err
+	}
 	e := &Engine{
-		cfg:       cfg,
-		maxAge:    maxAge,
-		senders:   map[string]struct{}{},
-		alertRe:   alertRe,
-		resolveRe: resolveRe,
-		mentionRe: mentionRe,
-		closeRe:   closeRe,
-		linkRe:    regexp.MustCompile(`^https?://\S+$`),
+		cfg:                     cfg,
+		maxAge:                  maxAge,
+		senders:                 map[string]struct{}{},
+		alertRe:                 alertRe,
+		resolveRe:               resolveRe,
+		mentionRe:               mentionRe,
+		closeRe:                 closeRe,
+		linkRe:                  regexp.MustCompile(`^https?://\S+$`),
+		muteChatRe:              muteChatRe,
+		muteSenderRe:            muteSenderRe,
+		muteTextRe:              muteTextRe,
+		alertChatAllowRe:        alertChatAllowRe,
+		alertChatDenyRe:         alertChatDenyRe,
+		mentionChatAllowRe:      mentionChatAllowRe,
+		mentionChatDenyRe:       mentionChatDenyRe,
+		pendingSenderDenyRe:     pendingSenderDenyRe,
+		pendingTextDenyRe:       pendingTextDenyRe,
+		activityChatExcludeRe:   activityChatExcludeRe,
+		activitySenderExcludeRe: activitySenderExcludeRe,
+		activityTextExcludeRe:   activityTextExcludeRe,
 	}
 	for _, s := range cfg.AlertSenders {
 		e.senders[s] = struct{}{}
@@ -298,7 +410,7 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 		}
 	}
 
-	if m.IsGroup && e.mentionRe.MatchString(m.Text) {
+	if m.IsGroup && e.mentionAllowed(m) && e.mentionRe.MatchString(m.Text) {
 		id := "mention:" + m.Key
 		it := store.Item{
 			ID: id, Kind: "mention", ChatID: m.ChatID, ChatName: m.ChatName, IsGroup: true,
@@ -317,7 +429,8 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 // RefreshPending 根据私聊最后一条消息生成待回复条目。now 用于时效判定。
 func (e *Engine) RefreshPending(ctx context.Context, st ItemStore, chatID, chatName string, last store.Message, now time.Time) ([]string, error) {
 	if last.IsGroup || last.SenderIsMe ||
-		(last.Type != "" && last.Type != "text") || e.isClosedText(last.Text) {
+		(last.Type != "" && last.Type != "text") || e.isClosedText(last.Text) ||
+		!e.pendingAllowed(last) {
 		return nil, nil
 	}
 	if now.Sub(last.SendTime) > e.maxAge {
@@ -374,10 +487,90 @@ func (e *Engine) ExpirePending(ctx context.Context, st ItemStore, now time.Time)
 }
 
 func (e *Engine) isAlert(m store.Message) bool {
+	if !e.alertAllowed(m) {
+		return false
+	}
 	if _, ok := e.senders[m.Sender]; ok {
 		return true
 	}
 	return e.alertRe != nil && e.alertRe.MatchString(m.Text)
+}
+
+func matchesAny(re *regexp.Regexp, values ...string) bool {
+	if re == nil {
+		return false
+	}
+	for _, v := range values {
+		if re.MatchString(v) {
+			return true
+		}
+	}
+	return false
+}
+
+func chatMatches(re *regexp.Regexp, m store.Message) bool {
+	return matchesAny(re, m.ChatID, m.ChatName)
+}
+
+// muted 是全局静音：命中后不创建新的 alert/mention/pending；已有条目仍可
+// 通过本人回复/成功消息正常化解。
+func (e *Engine) muted(m store.Message) bool {
+	return chatMatches(e.muteChatRe, m) ||
+		matchesAny(e.muteSenderRe, m.Sender) ||
+		matchesAny(e.muteTextRe, m.Text)
+}
+
+func (e *Engine) alertAllowed(m store.Message) bool {
+	if e.muted(m) {
+		return false
+	}
+	if chatMatches(e.alertChatDenyRe, m) {
+		return false
+	}
+	return e.alertChatAllowRe == nil || chatMatches(e.alertChatAllowRe, m)
+}
+
+func (e *Engine) mentionAllowed(m store.Message) bool {
+	if e.muted(m) {
+		return false
+	}
+	if chatMatches(e.mentionChatDenyRe, m) {
+		return false
+	}
+	return e.mentionChatAllowRe == nil || chatMatches(e.mentionChatAllowRe, m)
+}
+
+func (e *Engine) pendingAllowed(m store.Message) bool {
+	return !e.muted(m) &&
+		!matchesAny(e.pendingSenderDenyRe, m.Sender) &&
+		!matchesAny(e.pendingTextDenyRe, m.Text)
+}
+
+func (e *Engine) activityExcluded(m store.Message) bool {
+	return chatMatches(e.activityChatExcludeRe, m) ||
+		matchesAny(e.activitySenderExcludeRe, m.Sender) ||
+		matchesAny(e.activityTextExcludeRe, m.Text)
+}
+
+// FilterActivity 按 activity.exclude_* 规则过滤动态列表；只影响展示，不改库。
+func (e *Engine) FilterActivity(msgs []store.Message) []store.Message {
+	if e == nil {
+		return msgs
+	}
+	out := make([]store.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if e.activityExcluded(m) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// HasActivityFilter 报告是否配置了动态过滤（供 UI/API 展示提示）。
+func (e *Engine) HasActivityFilter() bool {
+	return e != nil && (e.activityChatExcludeRe != nil ||
+		e.activitySenderExcludeRe != nil || e.activityTextExcludeRe != nil)
 }
 
 // alertTarget 计算告警条目的 ID 与归并键。

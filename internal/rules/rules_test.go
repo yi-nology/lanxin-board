@@ -961,3 +961,139 @@ func TestAlertDoneIgnoresOlderReopenMessage(t *testing.T) {
 		t.Fatalf("count=%d, want 3", it.Count)
 	}
 }
+
+func TestAttentionMuteAndChatScope(t *testing.T) {
+	ctx := context.Background()
+	cfg := Config{
+		AlertPatterns:    []string{"告警"},
+		MuteChats:        []string{"^muted"},
+		MuteSenders:      []string{"^bot$"},
+		MutePatterns:     []string{"忽略"},
+		AlertChatAllow:   []string{"^ops"},
+		AlertChatDeny:    []string{"^ops-deny"},
+		MentionChatAllow: []string{"^ops"},
+	}
+	e, err := New(cfg, "张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newFake()
+	cases := []struct {
+		name string
+		m    store.Message
+		want int
+	}{
+		{"muted chat", msg("muted-1", true, false, "同事", "告警：磁盘"), 0},
+		{"muted sender", msg("ops-1", true, false, "bot", "告警：磁盘"), 0},
+		{"muted text", msg("ops-1", true, false, "同事", "告警：忽略这条"), 0},
+		{"outside allow", msg("other-1", true, false, "同事", "告警：磁盘"), 0},
+		{"deny wins", msg("ops-deny", true, false, "同事", "告警：磁盘"), 0},
+		{"allowed", msg("ops-2", true, false, "同事", "告警：磁盘"), 1},
+	}
+	for _, tc := range cases {
+		before := len(st.items)
+		changed, err := e.HandleMessage(ctx, st, tc.m)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := len(changed); got != tc.want {
+			t.Fatalf("%s: changed=%d want %d items=%+v", tc.name, got, tc.want, st.items)
+		}
+		if tc.want == 0 && len(st.items) != before {
+			t.Fatalf("%s: unexpected item created", tc.name)
+		}
+	}
+
+	// @我同样受 mute 与 mention 会话范围约束。
+	if changed, _ := e.HandleMessage(ctx, st, msg("other-2", true, false, "同事", "@张易 看下")); len(changed) != 0 {
+		t.Fatalf("mention outside allow list created: %v", changed)
+	}
+}
+
+func TestPendingSenderAndTextDeny(t *testing.T) {
+	ctx := context.Background()
+	e, err := New(Config{
+		ClosePatterns: []string{"^收到$"},
+		Pending:       PendingRules{SenderDeny: []string{"^noreply$"}, TextDeny: []string{"广告"}},
+	}, "张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.Local)
+	mk := func(sender, text string) store.Message {
+		return store.Message{Key: "k-" + text, ChatID: "c1", ChatName: "c1",
+			Sender: sender, Type: "text", Text: text, SendTime: now.Add(-time.Hour)}
+	}
+	for _, tc := range []struct {
+		name string
+		last store.Message
+	}{
+		{"sender", mk("noreply", "请确认")},
+		{"text", mk("同事", "这是广告")},
+		{"close", mk("同事", "收到")},
+		{"mine", func() store.Message { m := mk("我", "请确认"); m.SenderIsMe = true; return m }()},
+	} {
+		st := newFake()
+		changed, err := e.RefreshPending(ctx, st, "c1", "c1", tc.last, now)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(changed) != 0 {
+			t.Fatalf("%s: should not create pending: %v", tc.name, changed)
+		}
+	}
+	st := newFake()
+	changed, err := e.RefreshPending(ctx, st, "c1", "c1", mk("同事", "请确认上线时间"), now)
+	if err != nil || len(changed) != 1 {
+		t.Fatalf("normal pending changed=%v err=%v", changed, err)
+	}
+}
+
+func TestActivityFilter(t *testing.T) {
+	e, err := New(Config{
+		Activity: ActivityRules{
+			ExcludeChats:    []string{"^alert-group$"},
+			ExcludeSenders:  []string{"^bot$"},
+			ExcludePatterns: []string{"心跳"},
+		},
+	}, "张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.HasActivityFilter() {
+		t.Fatal("HasActivityFilter=false")
+	}
+	msgs := []store.Message{
+		{Key: "1", ChatID: "alert-group", ChatName: "告警群", Sender: "甲", Text: "正常"},
+		{Key: "2", ChatID: "chat", ChatName: "产品群", Sender: "bot", Text: "正常"},
+		{Key: "3", ChatID: "chat", ChatName: "产品群", Sender: "甲", Text: "心跳"},
+		{Key: "4", ChatID: "chat", ChatName: "产品群", Sender: "甲", Text: "有效消息"},
+	}
+	got := e.FilterActivity(msgs)
+	if len(got) != 1 || got[0].Key != "4" {
+		t.Fatalf("filtered=%+v", got)
+	}
+	// 不修改输入切片。
+	if len(msgs) != 4 {
+		t.Fatalf("input mutated: %d", len(msgs))
+	}
+}
+
+func TestInvalidFilterRegex(t *testing.T) {
+	if _, err := New(Config{MuteChats: []string{"["}}, "张易"); err == nil ||
+		!strings.Contains(err.Error(), "mute_chats") {
+		t.Fatalf("invalid regex err=%v", err)
+	}
+}
+
+func TestExampleRulesLoad(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "examples", "rules", "*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("example rules not found: %v %v", files, err)
+	}
+	for _, f := range files {
+		if _, err := Load(f, "张易"); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+	}
+}

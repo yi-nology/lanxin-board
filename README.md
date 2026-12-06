@@ -127,6 +127,21 @@ LANXIN_BOARD_CONFIG=/path/to/config.yaml ./lanxin-board daemon
 
 规则可由 `~/.lanxin-board/rules.yaml`（可选）覆盖内嵌的 `rules.default.yaml`：未出现的键沿用默认值，出现的键按整值覆盖（例如 `alert_patterns` 整体替换，不与默认列表合并）；同样为严格模式，未知键会拒绝启动。
 
+除了告警/共现/@我/结束语，还可以配置 `mute_chats`/`mute_senders`/`mute_patterns`
+全局静音、`alert_chat_allow|deny`/`mention_chat_allow|deny` 会话范围、
+`pending.sender_deny|text_deny` 待回复过滤，以及 `activity.exclude_*` 动态视图
+过滤。完整字段表、语义和运维/个人/发布预设见 [docs/rules.md](docs/rules.md) 与
+[examples/rules](examples/rules)；命令：
+
+```bash
+lanxin-board rules path       # 规则文件路径
+lanxin-board rules show       # 当前规则（无文件时显示默认规则）
+lanxin-board rules init       # 写入带注释的默认规则（不覆盖）
+lanxin-board rules validate   # 严格模式校验
+```
+
+也可以在「设置 → 关注规则」里直接编辑保存；保存时同样严格校验，重启 daemon 后生效。
+
 待回复时效由 `config.yaml` 的 `pending.max_age` 决定：它有 72h 默认值且范围限定为 1h–720h（0 会被拒绝），daemon 启动时总是用它覆盖规则引擎的时效，因此 `rules.yaml` 的 `max_age` 在 daemon 下恒被覆盖、不生效（只有直接调用规则引擎 `rules.Load` 且不传 `max_age` 时才作为回退）。
 
 ## LLM 日报（P2）
@@ -195,7 +210,7 @@ MCP 的 `lanxin-triage` prompt 仍是客户端模型侧的轻量流程，不调�
 
 ## 数据与安全
 
-- 数据在 `~/.lanxin-board/`（0700）：SQLite `data/board.db`、审计链 `data/audit.jsonl`、看板 token `board-token`、单实例锁 `data/daemon.lock`、凭证备份 `credential-backup.json`；数据库/审计/token 均 0600。
+- 数据在 `~/.lanxin-board/`（0700）：SQLite `data/board.db`、审计链 `data/audit.jsonl`、看板 token `board-token`、单实例锁 `data/daemon.lock`、凭证备份 `credential-backup.json`；数据库/审计/token 均 0600。可选规则文件 `rules.yaml` 由设置页/CLI 写入时也是 0600。
 - `credential-backup.json`（0600）：蓝信 app 凭证备份；app 凭证缺失时启动自动恢复。
 - 消息默认保留 30 天，daemon 每日 03:30 清理（改 `store.retention_days` 调整）。
 - 本地 API 需要 board token（请求头 `X-Board-Token`；页面 URL 的 `#k` 自动带入）。只有 SSE `/api/events` 接受 `?k=` 查询参数（浏览器 EventSource 不能带自定义头），其他 `/api/*` 路由不接受 query token。所有 `/api/*` 请求校验 Host，带 Origin 的请求要求完整同源（scheme://host:port，端口不同即跨源），跨源与 DNS rebinding 请求被拒绝；页面响应带 `X-Frame-Options: DENY` 与 `Content-Security-Policy: frame-ancestors 'none'`。

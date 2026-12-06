@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -132,5 +134,40 @@ func TestDoctorHelpShortCircuitsToUsage(t *testing.T) {
 		if !strings.Contains(out.String(), "用法: lanxin-board doctor") {
 			t.Fatalf("doctor %s stdout=%q", arg, out.String())
 		}
+	}
+}
+
+func TestRulesInitShowValidate(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	cfg := "store:\n  dsn: \"" + filepath.Join(dir, "data", "board.db") + "\"\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LANXIN_BOARD_CONFIG", cfgPath)
+	run := func(args ...string) (int, string, string) {
+		var out, errb bytes.Buffer
+		code := runRules(context.Background(), args, &out, &errb)
+		return code, out.String(), errb.String()
+	}
+	if code, _, errText := run("init"); code != cli.ExitOK {
+		t.Fatalf("init: code=%d err=%s", code, errText)
+	}
+	rulesPath := filepath.Join(dir, "rules.yaml")
+	raw, err := os.ReadFile(rulesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "alert_patterns") || !strings.Contains(string(raw), "activity:") {
+		t.Fatalf("default rules missing schema:\n%s", raw)
+	}
+	if code, out, errText := run("validate"); code != cli.ExitOK || !strings.Contains(out, "规则有效") {
+		t.Fatalf("validate: code=%d out=%s err=%s", code, out, errText)
+	}
+	if code, out, _ := run("show"); code != cli.ExitOK || !strings.Contains(out, "mute_chats") {
+		t.Fatalf("show: code=%d out=%s", code, out)
+	}
+	if code, _, _ := run("init"); code == cli.ExitOK {
+		t.Fatal("second init must not overwrite")
 	}
 }

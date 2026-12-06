@@ -159,6 +159,7 @@ test('app.js searches via /api/search with debounce and stale guard', () => {
   assert.ok(src.includes('scheduleActivitySearch'), 'input handler must schedule search');
   assert.ok(src.includes('搜索中…'), 'missing pending state');
   assert.ok(src.includes('groupByDay(activitySearch.items)'), 'search results must keep day grouping');
+  assert.ok(src.includes('activityFiltered'), 'missing activity filter hint');
   assert.ok(!src.includes('innerHTML'), 'search rendering must not use innerHTML');
 });
 
@@ -326,4 +327,18 @@ test('app.js wires triage filter, AI suggestions and manual-send guard', () => {
   const suggestFn = src.slice(src.indexOf('async function suggestFor'), src.indexOf('async function runTriage'));
   assert.ok(suggestFn && !suggestFn.includes("api('/api/reply'"), 'suggest must never send');
   assert.ok(!src.includes('innerHTML'), 'triage rendering must not use innerHTML');
+});
+
+// 关注规则编辑器：内容必须来自 /api/rules，保存走 PUT；只能是 textarea 纯文本。
+test('settings exposes a rules.yaml editor with save and reset', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="rules-editor"'), 'missing rules editor');
+  assert.ok(html.includes('id="rules-save"'), 'missing rules save');
+  assert.ok(html.includes('id="rules-reset"'), 'missing rules reset');
+  assert.ok(src.includes("api('/api/rules')"), 'missing rules API call');
+  assert.ok(src.includes("method: 'PUT'"), 'rules save must use PUT');
+  assert.ok(src.includes('function loadRules'), 'missing loadRules');
+  assert.ok(src.includes('saveRules(true)'), 'reset must go through saveRules');
+  assert.ok(!src.includes('innerHTML'), 'rules editor must not use innerHTML');
 });

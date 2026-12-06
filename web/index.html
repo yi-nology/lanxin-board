@@ -191,6 +191,19 @@
         <p id="llm-status" class="setting-line">-</p>
         <p class="muted">配置 <code>LANXIN_BOARD_LLM_KEY</code> 后重启 daemon；未配置时使用规则摘要。</p>
       </section>
+      <section class="panel rules-panel">
+        <div class="panel-head">
+          <h2>关注规则</h2>
+          <span id="rules-status" class="hint" aria-live="polite"></span>
+        </div>
+        <p class="muted">编辑 <code>rules.yaml</code>：告警/@我、静音、会话范围、待回复与动态过滤。严格模式，未知键或非法正则会拒绝保存；保存后重启 daemon 生效。</p>
+        <textarea id="rules-editor" class="rules-editor" spellcheck="false" aria-label="关注规则 YAML"></textarea>
+        <div class="btn-row">
+          <button id="rules-reload" class="btn">重新加载</button>
+          <button id="rules-save" class="btn btn-primary">保存</button>
+          <button id="rules-reset" class="btn btn-danger">恢复默认</button>
+        </div>
+      </section>
       <section class="panel">
         <h2>通知</h2>
         <label class="check-line"><input id="notify-toggle" type="checkbox"> 新待回复时发送桌面通知</label>

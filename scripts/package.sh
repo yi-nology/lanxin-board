@@ -39,6 +39,9 @@ for target in "${targets[@]}"; do
 	fs_atomic_copy "$ROOT_DIR/README.md" "$dir/README.md" || die "$SK_ERR" "复制 README 失败"
 	fs_ensure_dir "$dir/docs" || die "$SK_ERR" "创建 docs 目录失败"
 	fs_atomic_copy "$ROOT_DIR/docs/install.md" "$dir/docs/install.md" || die "$SK_ERR" "复制安装文档失败"
+	fs_atomic_copy "$ROOT_DIR/docs/rules.md" "$dir/docs/rules.md" || die "$SK_ERR" "复制规则文档失败"
+	fs_ensure_dir "$dir/examples/rules" || die "$SK_ERR" "创建规则示例目录失败"
+	run cp "$ROOT_DIR"/examples/rules/*.yaml "$dir/examples/rules/"
 	fs_ensure_dir "$dir/skills/lanxin-board" || die "$SK_ERR" "创建 skills 目录失败"
 	fs_atomic_copy "$ROOT_DIR/skills/lanxin-board/SKILL.md" "$dir/skills/lanxin-board/SKILL.md" ||
 		die "$SK_ERR" "复制 SKILL 失败"
