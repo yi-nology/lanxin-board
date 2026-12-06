@@ -1752,9 +1752,7 @@ function renderSettings() {
     } else if (auth.needsAuth) {
       authStatus.textContent = '需要重新授权';
     } else {
-      const who = auth.name
-        ? `${auth.name}${auth.staffID ? `（${auth.staffID}）` : ''}`
-        : auth.staffID ? `（${auth.staffID}）` : '';
+      const who = auth.name || (auth.staffID ? `staff ${auth.staffID.slice(0, 8)}…` : '');
       authStatus.textContent = who ? `已授权 · ${who}` : '已授权';
     }
   }
