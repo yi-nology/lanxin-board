@@ -75,7 +75,10 @@ func (b *board) digest(ctx context.Context, _ *mcp.CallToolRequest, in digestIn)
 		return nil, digestOut{}, err
 	}
 
-	return nil, digestOut{Markdown: buildDigest(days, top, st, alerts, mentions, pending, msgs)}, nil
+	md := buildDigest(days, top, st, alerts, mentions, pending, msgs)
+	// 文本内容直接给 Markdown，便于模型阅读；structuredContent 仍保留
+	// {"markdown": ...} 供程序化消费。
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: md}}}, digestOut{Markdown: md}, nil
 }
 
 // buildDigest 是纯函数，便于测试固定数据下的段落、计数与排序。
