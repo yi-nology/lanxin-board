@@ -2,6 +2,88 @@
 
 蓝信关注看板：哪些需要我关注、哪些需要我回复、今天发生了什么。
 
+## 安装（从 0 到 1）
+
+更完整的首次运行、服务模式与故障排查见 [docs/install.md](docs/install.md)。
+
+### 前置条件
+
+- macOS 或 Linux；本地能访问蓝信网关与公司 LLM 网关。
+- 源码安装需要 Go 1.26+；也可以直接用 `make dist` 生成的发布包（内含二进制）。
+- 首次授权需要浏览器完成蓝信 OAuth；refresh token 约 30 天后硬过期。
+
+### 一键安装（源码）
+
+```bash
+cd lanxin-board
+./scripts/install.sh
+```
+
+脚本会：
+
+1. `go build` 并安装到 `~/.local/bin/lanxin-board`；
+2. 创建 `~/.lanxin-board/`（0700）与默认 `config.yaml`（0600，已存在则保留）；
+3. 生成 MCP 配置片段 `~/.lanxin-board/mcp.json`，并打印 Claude Code 注册命令；
+4. 交互终端下执行 `lanxin-board auth login`（已授权则跳过）；
+5. 可选安装用户级后台服务（`--service`）。
+
+常用选项：
+
+```bash
+./scripts/install.sh --no-auth                 # 先装好，稍后自己授权
+./scripts/install.sh --service                 # 安装并启动 launchd/systemd 用户服务
+./scripts/install.sh --mcp-claude              # 若已安装 claude CLI，自动注册 MCP
+./scripts/install.sh --dry-run                 # 只打印操作，不落盘
+./scripts/install.sh --uninstall               # 停服务并删除二进制，保留数据
+./scripts/install.sh --uninstall --purge       # 连数据目录一起删（谨慎）
+```
+
+安装完成后：
+
+```bash
+lanxin-board doctor          # 检查配置、权限、授权、daemon、LLM 环境
+lanxin-board daemon          # 前台启动；终端会打印带 #k= 的看板地址
+```
+
+`doctor` 支持 `-json`，适合脚本/排障；`WARN` 不影响基本使用，`FAIL` 会以非 0 退出。
+
+### 发布包安装
+
+```bash
+tar -xzf lanxin-board_<version>_<os>_<arch>.tar.gz
+cd lanxin-board_<version>_<os>_<arch>
+./scripts/install.sh
+```
+
+发布包自带二进制，脚本不会重新构建。macOS 如果提示“无法验证开发者”，可执行
+`xattr -d com.apple.quarantine ./lanxin-board` 后再运行。
+
+### 服务模式
+
+- macOS：生成 `~/Library/LaunchAgents/com.lanxin-board.daemon.plist`，`RunAtLoad`+`KeepAlive`。
+- Linux：生成 `~/.config/systemd/user/lanxin-board.service`，`systemctl --user enable --now`。
+- 服务模式**不会继承当前 shell 的 `LANXIN_BOARD_LLM_KEY`**；需要 LLM 时请在前台
+  运行，或手动把 key 配到 launchd/systemd 的环境里。Linux 注销后仍要运行可执行
+  `loginctl enable-linger "$USER"`。
+- 日志：macOS `~/.lanxin-board/logs/daemon.log`；Linux `journalctl --user -u lanxin-board -f`。
+
+### 开发常用命令
+
+```bash
+make build      # 生成 ./lanxin-board
+make test       # Go 全仓 + 前端 node:test
+make install    # 构建后安装到 ~/.local/bin
+make dist       # 生成 darwin/linux × amd64/arm64 发布包
+```
+
+### 手动安装（最短路径）
+
+```bash
+go build -o lanxin-board ./cmd/lanxin-board
+./lanxin-board auth login
+./lanxin-board daemon
+```
+
 ## 快速开始
 
 ```bash
@@ -23,6 +105,7 @@ go build -o lanxin-board ./cmd/lanxin-board
 
 ```bash
 ./lanxin-board auth status     # staff、token 到期时间、剩余天数、needs_auth
+./lanxin-board doctor          # 配置/权限/授权/daemon/LLM 自检；-json 机器可读
 ./lanxin-board audit verify    # 校验发送审计哈希链
 LANXIN_BOARD_CONFIG=/path/to/config.yaml ./lanxin-board daemon
 ```

@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/oekit/pkg/cli"
@@ -13,6 +16,7 @@ import (
 	"lanxin-board/internal/appconf"
 	"lanxin-board/internal/audit"
 	"lanxin-board/internal/daemon"
+	"lanxin-board/internal/doctor"
 	"lanxin-board/internal/lanxinsource"
 	"lanxin-board/internal/mcpserver"
 )
@@ -35,6 +39,7 @@ func main() {
 		Commands: []cli.Command{
 			{Name: "daemon", Summary: "常驻：同步 + 规则 + 本地看板", Run: runDaemon},
 			{Name: "auth", Summary: "蓝信授权 login/code/status", Run: runAuth},
+			{Name: "doctor", Summary: "检查安装、授权、daemon 与 LLM 环境", Run: runDoctor},
 			{Name: "audit", Summary: "发送审计链 verify", Run: runAudit},
 			{Name: "mcp", Summary: "MCP stdio 服务端（给 AI 客户端）", Run: runMcp},
 		},
@@ -71,6 +76,68 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	if err := daemon.Run(ctx, cfg, version, stdout); err != nil {
 		fmt.Fprintln(stderr, "daemon:", err)
+		return cli.ExitError
+	}
+	return cli.ExitOK
+}
+
+// runDoctor 只读检查安装环境；不创建文件、不发起蓝信请求、不打印密钥。
+func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprintln(stdout, "用法: lanxin-board doctor [-json]")
+		return cli.ExitOK
+	}
+	fs := cli.NewFlagSet("doctor", stderr)
+	asJSON := fs.Bool("json", false, "以 JSON 输出检查结果")
+	rest, code := cli.ParseFlags(fs, args)
+	if code != cli.ExitOK {
+		return code
+	}
+	if len(rest) > 0 {
+		fmt.Fprintln(stderr, "用法: lanxin-board doctor [-json]")
+		return cli.ExitUsage
+	}
+	cfg, err := appconf.Load(configPath())
+	if err != nil {
+		report := doctor.Report{ConfigPath: configPath(), Checks: []doctor.Check{{
+			Name: "config", Status: doctor.StatusFail, Detail: err.Error(),
+		}}}
+		if *asJSON {
+			_ = json.NewEncoder(stdout).Encode(report)
+		} else {
+			fmt.Fprintln(stderr, "配置加载失败:", err)
+		}
+		return cli.ExitError
+	}
+	deps := doctor.Deps{
+		ConfigPath: configPath(),
+		Cfg:        cfg,
+		HTTPClient: &http.Client{Timeout: 3 * time.Second},
+		Getenv:     os.Getenv,
+	}
+	if src, serr := lanxinsource.New(cfg.Lanxin); serr != nil {
+		deps.AuthStatus = func() (lanxinsource.AuthStatus, error) { return lanxinsource.AuthStatus{}, serr }
+	} else {
+		deps.AuthStatus = func() (lanxinsource.AuthStatus, error) { return src.AuthStatus(), nil }
+	}
+	report := doctor.Run(ctx, deps)
+	if *asJSON {
+		if err := json.NewEncoder(stdout).Encode(report); err != nil {
+			fmt.Fprintln(stderr, "输出失败:", err)
+			return cli.ExitError
+		}
+	} else {
+		fmt.Fprintf(stdout, "lanxin-board doctor\n配置: %s\n\n", report.ConfigPath)
+		for _, c := range report.Checks {
+			fmt.Fprintf(stdout, "[%-4s] %-18s %s\n", strings.ToUpper(string(c.Status)), c.Name, c.Detail)
+		}
+		if report.Failed() {
+			fmt.Fprintln(stdout, "\n发现需要处理的问题；修复后重新运行 doctor。")
+		} else {
+			fmt.Fprintln(stdout, "\n检查完成；WARN 项不影响基本使用。")
+		}
+	}
+	if report.Failed() {
 		return cli.ExitError
 	}
 	return cli.ExitOK

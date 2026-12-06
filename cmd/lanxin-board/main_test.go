@@ -121,3 +121,16 @@ func TestRemainingDays(t *testing.T) {
 		t.Fatalf("73h remainingDays=%d, want 3", got)
 	}
 }
+
+func TestDoctorHelpShortCircuitsToUsage(t *testing.T) {
+	for _, arg := range []string{"--help", "-h", "-help"} {
+		var out, errb bytes.Buffer
+		code := runDoctor(context.Background(), []string{arg}, &out, &errb)
+		if code != cli.ExitOK {
+			t.Fatalf("doctor %s: exit=%d, want %d", arg, code, cli.ExitOK)
+		}
+		if !strings.Contains(out.String(), "用法: lanxin-board doctor") {
+			t.Fatalf("doctor %s stdout=%q", arg, out.String())
+		}
+	}
+}
