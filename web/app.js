@@ -337,16 +337,54 @@ let mcpLoadSeq = 0;
 let digestResult = null;
 let digestLoading = false;
 let digestError = '';
+let digestLatest = false;
+let digestLLMEnabled = false;
 const DIGEST_HINT = '点击「生成总结」让 AI 汇总当前待办；未配置 LLM 时自动使用规则摘要。';
+const TABS = ['overview', 'attention', 'pending', 'activity', 'mcp', 'settings'];
+const PREF = {
+  kind: 'lb.attention.kind',
+  sort: 'lb.attention.sort',
+  grouped: 'lb.attention.grouped',
+  tab: 'lb.tab',
+};
+const groupState = new Map();
 const view = {
   tab: 'overview',
   kind: 'all',
   q: '',
   sort: 'newest',
+  grouped: false,
   attentionLimit: ATTENTION_PAGE,
   activityQ: '',
   activityLimit: ACTIVITY_PAGE,
 };
+
+function loadPrefs() {
+  try {
+    const kind = localStorage.getItem(PREF.kind);
+    if (kind === 'all' || kind === 'alert' || kind === 'mention') view.kind = kind;
+    const sort = localStorage.getItem(PREF.sort);
+    if (sort === 'newest' || sort === 'oldest' || sort === 'chat') view.sort = sort;
+    view.grouped = localStorage.getItem(PREF.grouped) === '1';
+    const tab = localStorage.getItem(PREF.tab);
+    if (TABS.includes(tab)) view.tab = tab;
+  } catch {
+    // localStorage 不可用时使用默认值。
+  }
+  const fromURL = new URLSearchParams(location.search).get('tab');
+  if (TABS.includes(fromURL)) view.tab = fromURL;
+}
+
+function savePrefs() {
+  try {
+    localStorage.setItem(PREF.kind, view.kind);
+    localStorage.setItem(PREF.sort, view.sort);
+    localStorage.setItem(PREF.grouped, view.grouped ? '1' : '0');
+    localStorage.setItem(PREF.tab, view.tab);
+  } catch {
+    // 忽略隐私模式/配额错误。
+  }
+}
 
 async function refresh() {
   try {
@@ -497,8 +535,11 @@ function renderAll() {
 }
 
 function renderNav() {
-  document.getElementById('badge-attention').textContent = state.counts.attention || 0;
-  document.getElementById('badge-pending').textContent = state.counts.pending || 0;
+  const attention = state.counts.attention || 0;
+  const pending = state.counts.pending || 0;
+  document.getElementById('badge-attention').textContent = attention;
+  document.getElementById('badge-pending').textContent = pending;
+  document.title = attention || pending ? `(${attention}/${pending}) 蓝信关注看板` : '蓝信关注看板';
 }
 
 function renderHeader() {
@@ -553,8 +594,9 @@ function renderDigest() {
   }
   if (digestLoading) status.textContent = '正在生成…';
   else if (digestError) status.textContent = digestError;
+  else if (digestLatest) status.textContent = `上次生成：${fmtTime(digestResult.generated_at) || '—'}${digestLLMEnabled ? ' · LLM 已启用' : ' · 规则摘要'}`;
   else if (digestResult) status.textContent = digestStatusText(digestResult);
-  else status.textContent = '尚未生成';
+  else status.textContent = digestLLMEnabled ? '尚未生成' : '尚未生成 · LLM 未配置';
   btn.textContent = digestLoading ? '生成中…' : digestButtonText(Boolean(digestResult));
   btn.disabled = digestLoading;
 }
@@ -574,12 +616,32 @@ async function generateDigest(force) {
       body: JSON.stringify({ force: Boolean(force) }),
     });
     digestResult = res || null;
+    digestLatest = false;
   } catch (e) {
     digestError = `生成失败：${e.message}`;
   } finally {
     digestLoading = false;
     renderDigest();
   }
+}
+
+// 打开页面时只取已落库的最近一次日报，不触发 LLM（不消耗预算）。
+async function loadLatestDigest() {
+  try {
+    const res = await api('/api/digest/latest');
+    digestLLMEnabled = Boolean(res && res.llm_enabled);
+    if (res && res.found && res.digest && res.digest.markdown) {
+      digestResult = {
+        markdown: res.digest.markdown,
+        model: res.digest.model,
+        generated_at: res.digest.generated_at,
+      };
+      digestLatest = true;
+    }
+  } catch {
+    // daemon 暂不可用时保留“尚未生成”提示。
+  }
+  renderDigest();
 }
 
 function renderOverview() {
@@ -655,27 +717,116 @@ function emptyBox(title, sub) {
 function renderAttention() {
   const attention = filterAttention(attentionItems, view.kind, view.q);
   const sorted = sortAttention(attention, view.sort);
-  const shown = sorted.slice(0, view.attentionLimit);
 
   document.getElementById('count-all').textContent = attentionItems.length || '';
   document.getElementById('count-mention').textContent = attentionItems.filter(i => i.kind === 'mention').length || '';
   document.getElementById('count-alert').textContent = attentionItems.filter(i => i.kind === 'alert').length || '';
-  document.querySelectorAll('.chips .chip').forEach(chip => chip.classList.toggle('active', chip.dataset.kind === view.kind));
+  document.querySelectorAll('.chips .chip').forEach(chip => {
+    if (chip.dataset.kind) chip.classList.toggle('active', chip.dataset.kind === view.kind);
+  });
+  const groupBtn = document.getElementById('attention-group-toggle');
+  if (groupBtn) {
+    groupBtn.classList.toggle('active', view.grouped);
+    groupBtn.setAttribute('aria-pressed', view.grouped ? 'true' : 'false');
+  }
 
-  const total = state.counts.attention || attentionItems.length;
+  const list = document.getElementById('attention-list');
   const hint = document.getElementById('attention-hint');
+  const more = document.getElementById('attention-more');
+  list.replaceChildren();
+
+  if (view.grouped) {
+    const groups = groupAttentionByChat(sorted);
+    hint.textContent = `共 ${sorted.length} 条 · ${groups.length} 个会话（按会话折叠）`;
+    more.classList.add('hidden');
+    if (!groups.length) {
+      list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警或 @我。'));
+      return;
+    }
+    groups.forEach(g => list.appendChild(attentionGroupCard(g)));
+    return;
+  }
+
+  const shown = sorted.slice(0, view.attentionLimit);
+  const total = state.counts.attention || attentionItems.length;
   if (view.q || view.kind !== 'all') hint.textContent = `匹配 ${sorted.length} 条 · 显示 ${shown.length} 条`;
   else if (total > attentionItems.length) hint.textContent = `共 ${total} 条，已加载最近 ${attentionItems.length} 条 · 显示 ${shown.length} 条`;
   else hint.textContent = `共 ${sorted.length} 条 · 显示 ${shown.length} 条`;
-
-  const list = document.getElementById('attention-list');
-  list.replaceChildren();
   if (!shown.length) {
     list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警或 @我。'));
   } else {
     shown.forEach(it => list.appendChild(attentionCard(it)));
   }
-  document.getElementById('attention-more').classList.toggle('hidden', shown.length >= sorted.length);
+  more.classList.toggle('hidden', shown.length >= sorted.length);
+}
+
+export function groupAttentionByChat(items) {
+  const map = new Map();
+  for (const it of items) {
+    const key = it.chatID || it.chatName || 'unknown';
+    let g = map.get(key);
+    if (!g) {
+      g = { key, chatID: it.chatID, chatName: it.chatName || it.chatID, isGroup: it.isGroup, items: [], latest: it.lastSeen };
+      map.set(key, g);
+    }
+    g.items.push(it);
+    if (it.isGroup) g.isGroup = true;
+    if ((Date.parse(it.lastSeen) || 0) > (Date.parse(g.latest) || 0)) g.latest = it.lastSeen;
+  }
+  return [...map.values()].sort((a, b) => (Date.parse(b.latest) || 0) - (Date.parse(a.latest) || 0));
+}
+
+function attentionGroupCard(g) {
+  const wrap = el('section', 'group-card');
+  const head = el('div', 'group-head');
+  head.appendChild(el('div', 'group-title', g.chatName));
+  if (g.isGroup) head.appendChild(tag('群', 'tag-group'));
+  head.appendChild(tag(`${g.items.length} 条`, 'tag-count'));
+  head.appendChild(el('span', 'muted', timeAgo(g.latest)));
+  const spacer = el('span', 'spacer');
+  head.appendChild(spacer);
+  const expanded = groupState.has(g.key) ? groupState.get(g.key) : g.items.length <= 3;
+  const toggle = el('button', 'btn btn-ghost', expanded ? '收起' : '展开');
+  toggle.onclick = () => {
+    groupState.set(g.key, !expanded);
+    renderAttention();
+  };
+  head.appendChild(toggle);
+  const dismiss = el('button', 'btn btn-danger', '忽略本会话');
+  dismiss.onclick = () => dismissGroup(g);
+  head.appendChild(dismiss);
+  wrap.appendChild(head);
+
+  const body = el('div', 'group-items');
+  const visible = expanded ? g.items : g.items.slice(0, 2);
+  visible.forEach(it => body.appendChild(attentionCard(it)));
+  if (!expanded && g.items.length > visible.length) {
+    const more = el('button', 'link-btn', `还有 ${g.items.length - visible.length} 条，展开`);
+    more.onclick = () => {
+      groupState.set(g.key, true);
+      renderAttention();
+    };
+    body.appendChild(more);
+  }
+  wrap.appendChild(body);
+  return wrap;
+}
+
+function dismissGroup(g) {
+  if (!g.chatID) {
+    alert('该会话缺少 chatID，无法批量忽略');
+    return;
+  }
+  if (!confirm(`忽略「${g.chatName}」的 ${g.items.length} 条关注？`)) return;
+  const kinds = [...new Set(g.items.map(i => i.kind))];
+  api('/api/items/dismiss-batch', {
+    method: 'POST',
+    body: JSON.stringify({ chatID: g.chatID, kinds }),
+  }).then(res => {
+    if (res && res.dismissed === 0) alert('没有可忽略的条目');
+    groupState.delete(g.key);
+    refresh();
+  }).catch(e => alert(e.message));
 }
 
 function attentionCard(item) {
@@ -1031,7 +1182,8 @@ function connectSSE() {
   };
 }
 
-function switchTab(name) {
+function switchTab(name, updateURL = true) {
+  if (!TABS.includes(name)) name = 'overview';
   view.tab = name;
   document.querySelectorAll('#tabs button').forEach(b => {
     const active = b.dataset.tab === name;
@@ -1041,6 +1193,16 @@ function switchTab(name) {
   });
   document.querySelectorAll('.tab').forEach(t => t.classList.add('hidden'));
   document.getElementById('tab-' + name).classList.remove('hidden');
+  if (updateURL) {
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set('tab', name);
+      history.replaceState(null, '', u);
+    } catch {
+      // 非浏览器环境忽略。
+    }
+  }
+  savePrefs();
   if (name === 'overview') renderOverview();
   else if (name === 'attention') renderAttention();
   else if (name === 'pending') renderPending();
@@ -1056,19 +1218,32 @@ function switchTab(name) {
 }
 
 function boot() {
+  loadPrefs();
   document.querySelectorAll('#tabs button').forEach(btn => {
     btn.onclick = () => switchTab(btn.dataset.tab);
   });
   document.querySelectorAll('[data-goto]').forEach(btn => {
     btn.onclick = () => switchTab(btn.dataset.goto);
   });
+  document.getElementById('attention-sort').value = view.sort;
   document.querySelectorAll('.chips .chip').forEach(chip => {
+    chip.classList.toggle('active', chip.dataset.kind === view.kind);
     chip.onclick = () => {
       view.kind = chip.dataset.kind;
       view.attentionLimit = ATTENTION_PAGE;
+      savePrefs();
       renderAttention();
     };
   });
+  const groupBtn = document.getElementById('attention-group-toggle');
+  groupBtn.classList.toggle('active', view.grouped);
+  groupBtn.setAttribute('aria-pressed', view.grouped ? 'true' : 'false');
+  groupBtn.onclick = () => {
+    view.grouped = !view.grouped;
+    groupState.clear();
+    savePrefs();
+    renderAttention();
+  };
   document.getElementById('attention-search').addEventListener('input', e => {
     view.q = e.target.value;
     view.attentionLimit = ATTENTION_PAGE;
@@ -1076,6 +1251,7 @@ function boot() {
   });
   document.getElementById('attention-sort').addEventListener('change', e => {
     view.sort = e.target.value;
+    savePrefs();
     renderAttention();
   });
   document.getElementById('attention-more').onclick = () => {
@@ -1104,8 +1280,25 @@ function boot() {
   document.getElementById('scan-full').onclick = () => api('/api/scan', { method: 'POST', body: JSON.stringify({ fullDays: 7 }) })
     .then(() => refresh()).catch(e => alert(e.message));
   document.getElementById('digest-generate').onclick = () => generateDigest(Boolean(digestResult));
+  document.addEventListener('keydown', e => {
+    const active = document.activeElement;
+    const tag = active && active.tagName;
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (active && active.isContentEditable);
+    if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === 'k') {
+      e.preventDefault();
+      switchTab('attention');
+      document.getElementById('attention-search').focus();
+      return;
+    }
+    if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && String(e.key).toLowerCase() === 'r') {
+      e.preventDefault();
+      refresh();
+    }
+  });
+  switchTab(view.tab, false);
   renderDigest();
   refresh();
+  loadLatestDigest();
   loadHealth();
   connectSSE();
   setInterval(refresh, 30000);

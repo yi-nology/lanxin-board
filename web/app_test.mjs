@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -218,4 +218,27 @@ test('overview digest panel renders plain text and never auto-calls', () => {
   const bootSrc = src.slice(src.indexOf('function boot()'));
   assert.ok(bootSrc.includes('onclick = () => generateDigest'), 'digest button not wired in boot');
   assert.ok(!/\n\s+generateDigest\(/.test(bootSrc), 'boot must not call generateDigest directly');
+});
+
+test('groupAttentionByChat groups by chat and orders by latest', () => {
+  const items = [
+    { chatID: 'g1', chatName: '告警群', kind: 'alert', lastSeen: '2026-12-06T02:00:00+08:00' },
+    { chatID: 'u1', chatName: '同事A', kind: 'pending', lastSeen: '2026-12-06T03:00:00+08:00' },
+    { chatID: 'g1', chatName: '告警群', kind: 'alert', lastSeen: '2026-12-06T04:00:00+08:00' },
+  ];
+  const groups = groupAttentionByChat(items);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].chatID, 'g1');
+  assert.equal(groups[0].items.length, 2);
+  assert.equal(groups[0].latest, '2026-12-06T04:00:00+08:00');
+  assert.equal(groups[1].chatID, 'u1');
+});
+
+test('app.js wires grouped attention, batch dismiss, prefs and shortcuts', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes("'/api/items/dismiss-batch'"), 'missing batch dismiss call');
+  assert.ok(src.includes('attention-group-toggle'), 'missing group toggle wiring');
+  assert.ok(src.includes('loadPrefs'), 'missing filter/tab persistence');
+  assert.ok(src.includes("e.metaKey || e.ctrlKey"), 'missing keyboard shortcut handling');
+  assert.ok(src.includes('loadLatestDigest'), 'missing latest digest load');
 });

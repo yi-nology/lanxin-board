@@ -228,6 +228,29 @@ main { max-width: 1120px; margin: 0 auto; padding: 20px 22px 60px; }
 .actions { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
 .actions .btn { padding: 5px 11px; font-size: 13px; }
 
+/* attention grouped by chat */
+.group-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+.group-title { font-weight: 650; word-break: break-word; }
+.group-head .spacer { flex: 1; }
+.group-head .btn { padding: 5px 10px; font-size: 13px; }
+.group-items { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
+.group-items .card { box-shadow: none; }
+
 /* pending */
 .pending-snippet { margin: 8px 0; }
 .pending-reply { width: 100%; min-height: 54px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--surface); }
