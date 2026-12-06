@@ -9,6 +9,8 @@
 ### 前置条件
 
 - macOS 或 Linux；本地能访问蓝信网关与公司 LLM 网关。
+- 已安装并配置 `lansenger` CLI（`~/.lansenger/sdk_state.json` 有 app 凭证）；
+  `lanxin-board` 复用它登录蓝信，不单独保存 app_secret。
 - 源码安装需要 Go 1.26+；也可以直接用 `make dist` 生成的发布包（内含二进制）。
 - 首次授权需要浏览器完成蓝信 OAuth；refresh token 约 30 天后硬过期。
 

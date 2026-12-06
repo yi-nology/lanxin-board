@@ -9,6 +9,7 @@
 | --- | --- |
 | 系统 | macOS 12+ 或 Linux（x86_64 / arm64） |
 | Go（源码安装） | 1.26+，`go version` 可用 |
+| 蓝信 CLI | 已安装并配置 `lansenger`，`~/.lansenger/sdk_state.json` 有 app 凭证 |
 | 蓝信 | 已有可登录账号；首次授权需要浏览器 |
 | 网络 | 能访问蓝信网关；如用 LLM，还需访问 `tokens.kylinos.cn` |
 | 端口 | 默认 `127.0.0.1:8787` 未被占用 |
