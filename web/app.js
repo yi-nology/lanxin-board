@@ -1601,7 +1601,9 @@ async function saveRules(reset) {
       method: 'PUT',
       body: JSON.stringify({ content: reset ? '' : editor.value }),
     });
-    toast(data && data.restart_required ? '已保存，重启 daemon 后生效' : '规则已保存并生效', 'ok');
+    toast(reset ? '已恢复默认规则' : (data && data.restart_required ? '已保存，重启 daemon 后生效' : '规则已保存并生效'), 'ok');
+    const select = document.getElementById('rules-preset');
+    if (select) select.value = '';
     await loadRules();
   } catch (e) {
     toast('保存失败：' + e.message, 'error');
