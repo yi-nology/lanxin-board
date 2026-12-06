@@ -4,7 +4,7 @@
 
 ## 安装（从 0 到 1）
 
-更完整的首次运行、服务模式与故障排查见 [docs/install.md](docs/install.md)。
+日常使用说明见 [docs/user-guide.md](docs/user-guide.md)；首次运行、服务模式与故障排查见 [docs/install.md](docs/install.md)。
 
 ### 前置条件
 

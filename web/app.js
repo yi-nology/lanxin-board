@@ -201,26 +201,38 @@ function hasStoredToken() {
 }
 
 let boardUnauthorized = false;
+let refreshRetryTimer = 0;
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    ...opts,
-    headers: { 'Content-Type': 'application/json', 'X-Board-Token': token(), ...(opts.headers || {}) },
-  });
-  let body = {};
+  const { timeoutMs = 15000, ...fetchOpts } = opts;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    body = await res.json();
-  } catch {
-    body = {};
+    const res = await fetch(path, {
+      ...fetchOpts,
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', 'X-Board-Token': token(), ...(fetchOpts.headers || {}) },
+    });
+    let body = {};
+    try {
+      body = await res.json();
+    } catch {
+      body = {};
+    }
+    if (res.status === 401) {
+      boardUnauthorized = true;
+      if (typeof document !== 'undefined') renderBanners();
+    } else if (res.ok && body.code === 0) {
+      boardUnauthorized = false;
+    }
+    if (!res.ok || body.code !== 0) throw new Error(body.message || `HTTP ${res.status}`);
+    return body.data;
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('请求超时');
+    throw e;
+  } finally {
+    clearTimeout(timer);
   }
-  if (res.status === 401) {
-    boardUnauthorized = true;
-    if (typeof document !== 'undefined') renderBanners();
-  } else if (res.ok && body.code === 0) {
-    boardUnauthorized = false;
-  }
-  if (!res.ok || body.code !== 0) throw new Error(body.message || `HTTP ${res.status}`);
-  return body.data;
 }
 
 const el = (tag, cls, text) => {
@@ -512,6 +524,10 @@ function savePrefs() {
 }
 
 async function refresh() {
+  if (refreshRetryTimer) {
+    clearTimeout(refreshRetryTimer);
+    refreshRetryTimer = 0;
+  }
   try {
     const [st, alerts, mentions, pending] = await Promise.all([
       api('/api/state'),
@@ -529,7 +545,17 @@ async function refresh() {
     if (view.tab === 'activity') loadActivity();
     if (view.tab === 'mcp') loadMcp();
   } catch (e) {
-    setStatus(boardUnauthorized ? '未授权：请在设置中粘贴令牌' : '加载失败：' + e.message);
+    if (boardUnauthorized) {
+      setStatus('未授权：请在设置中粘贴令牌');
+      return;
+    }
+    setStatus(`连接 daemon 失败：${e.message}（3 秒后重试）`);
+    if (!refreshRetryTimer) {
+      refreshRetryTimer = setTimeout(() => {
+        refreshRetryTimer = 0;
+        refresh();
+      }, 3000);
+    }
   }
 }
 
@@ -865,6 +891,7 @@ async function generateDigest(force) {
     const res = await api('/api/digest', {
       method: 'POST',
       body: JSON.stringify({ force: Boolean(force) }),
+      timeoutMs: 120000,
     });
     digestResult = res || null;
     digestLatest = false;
@@ -950,7 +977,7 @@ async function syncFromOnboarding() {
     btn.textContent = '同步中…';
   }
   try {
-    await api('/api/scan', { method: 'POST', body: '{}' });
+    await api('/api/scan', { method: 'POST', body: '{}', timeoutMs: 75000 });
     toast('同步完成', 'ok');
     await refresh();
   } catch (e) {
@@ -963,16 +990,47 @@ async function syncFromOnboarding() {
   }
 }
 
+function renderOverviewHero() {
+  const hero = document.getElementById('overview-hero');
+  if (!hero) return;
+  if (boardUnauthorized || !hasStoredToken()) {
+    hero.classList.add('hidden');
+    return;
+  }
+  hero.classList.remove('hidden');
+  const attention = Number(state.counts && state.counts.attention) || attentionItems.length || 0;
+  const pending = Number(state.counts && state.counts.pending) || pendingItems.length || 0;
+  const groups = new Set(attentionItems.map(i => i.chatID || i.chatName).filter(Boolean)).size;
+  const hour = new Date().getHours();
+  const greeting = hour < 11 ? '早上好' : hour < 13 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
+  const who = state.auth && state.auth.name ? `，${state.auth.name}` : '';
+  let title;
+  if (!attention && !pending) title = `${greeting}${who}，暂时没有需要处理的事`;
+  else if (attention && pending) title = `${greeting}${who}，${groups || '若干'} 个群有 ${attention} 条关注，${pending} 条待回复`;
+  else if (attention) title = `${greeting}${who}，${groups || '若干'} 个群有 ${attention} 条关注`;
+  else title = `${greeting}${who}，有 ${pending} 条待回复`;
+  const sync = state.sync && state.sync.lastTick;
+  const sub = sync
+    ? `最近同步 ${timeAgo(sync)} · 明细已按群分组，消息只在本机处理`
+    : '正在建立首次同步，请稍候…';
+  document.getElementById('hero-title').textContent = title;
+  document.getElementById('hero-sub').textContent = sub;
+}
+
 function renderOverview() {
+  renderOverviewHero();
   const stats = document.getElementById('overview-stats');
+  const counts = state.counts || {};
+  const sync = state.sync || {};
+  const auth = state.auth || {};
   const alerts = attentionItems.filter(i => i.kind === 'alert').length;
   const mentions = attentionItems.filter(i => i.kind === 'mention').length;
-  const left = daysLeft((state.auth || {}).refreshExpiry);
+  const left = daysLeft(auth.refreshExpiry);
   stats.replaceChildren(
-    statCard('需要关注', state.counts.attention ?? attentionItems.length, `${alerts} 告警 · ${mentions} @我（已加载）`, 'attention'),
-    statCard('需要回复', state.counts.pending ?? pendingItems.length, '私聊待回复', 'pending'),
-    statCard('上次同步', state.sync.lastTick ? timeAgo(state.sync.lastTick) : '—', state.sync.lastErr ? '同步异常' : '自动同步正常', ''),
-    statCard('授权剩余', left === null ? '—' : `${Math.max(0, left)} 天`, (state.auth || {}).needsAuth ? '需要重新授权' : 'refresh token', ''),
+    statCard('需要关注', counts.attention ?? attentionItems.length, `${alerts} 告警 · ${mentions} @我（已加载）`, 'attention'),
+    statCard('需要回复', counts.pending ?? pendingItems.length, '私聊待回复', 'pending'),
+    statCard('上次同步', sync.lastTick ? timeAgo(sync.lastTick) : '—', sync.lastErr ? '同步异常' : '自动同步正常', ''),
+    statCard('授权剩余', left === null ? '—' : `${Math.max(0, left)} 天`, auth.needsAuth ? '需要重新授权' : 'refresh token', ''),
   );
 
   const pendingBox = document.getElementById('overview-pending');
@@ -989,10 +1047,10 @@ function renderOverview() {
 
   const healthBox = document.getElementById('overview-health');
   healthBox.replaceChildren(
-    kv('最近一次同步', fmtTime(state.sync.lastTick) || '—'),
-    kv('同步状态', state.sync.lastErr ? '异常' : '正常'),
-    kv('授权状态', (state.auth || {}).needsAuth ? '需要重新授权' : '正常'),
-    kv('refresh 到期', fmtTime((state.auth || {}).refreshExpiry) || '—'),
+    kv('最近一次同步', fmtTime(sync.lastTick) || '—'),
+    kv('同步状态', sync.lastErr ? '异常' : '正常'),
+    kv('授权状态', auth.needsAuth ? '需要重新授权' : '正常'),
+    kv('refresh 到期', fmtTime(auth.refreshExpiry) || '—'),
   );
   renderDigest();
 }
@@ -1381,6 +1439,7 @@ function pendingCard(item, grouped = false) {
     try {
       const data = await api('/api/reply', {
         method: 'POST',
+        timeoutMs: 30000,
         body: JSON.stringify({
           chatID: item.chatID,
           chatName: item.chatName,
@@ -1419,7 +1478,7 @@ async function suggestFor(item, btn) {
   btn.disabled = true;
   btn.textContent = '生成中…';
   try {
-    const data = await api(`/api/items/${encodeURIComponent(item.id)}/suggest`, { method: 'POST', body: '{}' });
+    const data = await api(`/api/items/${encodeURIComponent(item.id)}/suggest`, { method: 'POST', body: '{}', timeoutMs: 120000 });
     item.llmSuggestions = Array.isArray(data && data.suggestions) ? data.suggestions.map(String) : [];
     if (!item.llmSuggestions.length) {
       toast('没有生成可用建议', 'info');
@@ -1449,7 +1508,7 @@ async function runTriage() {
   btn.disabled = true;
   btn.textContent = '分诊中…';
   try {
-    const data = await api('/api/triage', { method: 'POST', body: '{}' });
+    const data = await api('/api/triage', { method: 'POST', body: '{}', timeoutMs: 120000 });
     const n = Number(data && data.triaged) || 0;
     if (!n) {
       toast('没有待分诊的条目', 'info');
@@ -1842,7 +1901,7 @@ async function submitAuthCode() {
     btn.textContent = '兑换中…';
   }
   try {
-    await api('/api/auth/login/code', { method: 'POST', body: JSON.stringify({ code }) });
+    await api('/api/auth/login/code', { method: 'POST', body: JSON.stringify({ code }), timeoutMs: 30000 });
     stopAuthPolling();
     if (input) input.value = '';
     const box = document.getElementById('auth-code-box');
@@ -2407,6 +2466,17 @@ function boot() {
     view.activityLimit += ACTIVITY_PAGE;
     renderActivity();
   };
+  const helpDialog = document.getElementById('help-dialog');
+  document.getElementById('help-open').onclick = () => {
+    if (helpDialog && typeof helpDialog.showModal === 'function') helpDialog.showModal();
+    else if (helpDialog) helpDialog.setAttribute('open', '');
+  };
+  document.getElementById('help-close').onclick = () => helpDialog && helpDialog.close();
+  if (helpDialog) {
+    helpDialog.addEventListener('click', e => {
+      if (e.target === helpDialog) helpDialog.close();
+    });
+  }
   document.getElementById('refresh-now').onclick = async () => {
     const btn = document.getElementById('refresh-now');
     if (btn.disabled) return;
@@ -2450,9 +2520,9 @@ function boot() {
   document.getElementById('rules-save').onclick = () => saveRules(false);
   document.getElementById('rules-reset').onclick = () => saveRules(true);
   document.getElementById('rules-preset').onchange = e => applyRulePreset(e.target.value);
-  document.getElementById('scan-now').onclick = () => api('/api/scan', { method: 'POST', body: '{}' })
+  document.getElementById('scan-now').onclick = () => api('/api/scan', { method: 'POST', body: '{}', timeoutMs: 75000 })
     .then(() => { toast('同步完成', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
-  document.getElementById('scan-full').onclick = () => api('/api/scan', { method: 'POST', body: JSON.stringify({ fullDays: 7 }) })
+  document.getElementById('scan-full').onclick = () => api('/api/scan', { method: 'POST', body: JSON.stringify({ fullDays: 7 }), timeoutMs: 75000 })
     .then(() => { toast('已重建 7 天基线', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
   document.getElementById('digest-generate').onclick = () => generateDigest(Boolean(digestResult));
   document.getElementById('digest-copy').onclick = () => {
@@ -2476,6 +2546,10 @@ function boot() {
     if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && String(e.key).toLowerCase() === 'r') {
       e.preventDefault();
       refresh();
+    }
+    if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === '?') {
+      e.preventDefault();
+      if (helpDialog) helpDialog.showModal();
     }
   });
   switchTab(view.tab, false);

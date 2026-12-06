@@ -136,6 +136,29 @@ main { max-width: 1120px; margin: 0 auto; padding: 26px 26px 72px; }
 .stat.attention .value { color: var(--danger); }
 .stat.pending .value { color: var(--accent); }
 
+.overview-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  padding: 22px 24px;
+  margin-bottom: 18px;
+  border-radius: 16px;
+  color: #fff;
+  background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 58%, #3b82f6 100%);
+  box-shadow: 0 10px 30px rgba(37, 99, 235, .18);
+}
+.hero-copy { min-width: 0; }
+.hero-kicker { margin: 0 0 6px; font-size: 12px; color: rgba(255, 255, 255, .72); }
+.hero-copy h2 { margin: 0 0 6px; font-size: 22px; line-height: 1.35; }
+.hero-sub { margin: 0; font-size: 13px; color: rgba(255, 255, 255, .82); }
+.hero-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.hero-actions .btn { background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .35); color: #fff; }
+.hero-actions .btn:hover { background: rgba(255, 255, 255, .24); border-color: #fff; }
+.hero-actions .btn-primary { background: #fff; border-color: #fff; color: #1d4ed8; }
+.hero-actions .btn-primary:hover { background: #eff6ff; border-color: #eff6ff; color: #1e40af; }
+
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .overview-grid .panel { margin-bottom: 16px; }
 
@@ -406,6 +429,12 @@ main { max-width: 1120px; margin: 0 auto; padding: 26px 26px 72px; }
 .tag-danger { background: var(--danger-soft); color: #b91c1c; }
 p code { background: #eef2f7; border-radius: 4px; padding: 0 4px; font-size: 12px; }
 
+.help-dialog { width: min(780px, calc(100vw - 32px)); max-height: min(80vh, 720px); border: 0; border-radius: 16px; padding: 20px 22px; box-shadow: 0 24px 80px rgba(15, 23, 42, .28); color: var(--text); }
+.help-dialog::backdrop { background: rgba(15, 23, 42, .38); backdrop-filter: blur(2px); }
+.help-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.help-grid h3 { margin: 0 0 4px; font-size: 13px; }
+.help-grid p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+
 .empty { text-align: center; color: var(--muted); padding: 32px 16px; }
 .empty strong { display: block; color: var(--text); font-size: 14px; margin-bottom: 4px; }
 
@@ -422,6 +451,10 @@ p code { background: #eef2f7; border-radius: 4px; padding: 0 4px; font-size: 12p
   main { padding: 18px 16px 60px; }
 }
 @media (max-width: 520px) {
+  .overview-hero { padding: 16px; }
+  .hero-copy h2 { font-size: 18px; }
+  .hero-actions { width: 100%; }
+  .hero-actions .btn { flex: 1 1 120px; }
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat { min-height: 74px; padding: 11px 12px; }
   .stat .value { font-size: 22px; }

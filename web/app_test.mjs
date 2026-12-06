@@ -416,3 +416,25 @@ test('grouping controls for attention, pending and activity', () => {
   assert.ok(html.includes('id="activity-chat"'), 'missing activity chat filter');
   assert.ok(src.includes('function filterActivityChat'), 'missing activity chat filter helper');
 });
+
+// 稳定性：请求有超时，连接失败自动重试；首屏有执行摘要，帮助入口可用。
+test('app.js has request timeout, retry and executive hero/help', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(src.includes('AbortController'), 'missing request timeout');
+  assert.ok(src.includes("new Error('请求超时')"), 'missing timeout error');
+  assert.ok(src.includes('refreshRetryTimer'), 'missing refresh retry');
+  assert.ok(html.includes('id="overview-hero"'), 'missing overview hero');
+  assert.ok(src.includes('function renderOverviewHero'), 'missing hero renderer');
+  assert.ok(html.includes('id="help-dialog"'), 'missing help dialog');
+  assert.ok(src.includes("e.key === '?'"), 'missing help shortcut');
+});
+
+// 回归：首屏直接打开概览时 state.sync/auth 还是 null，不能解引用崩溃。
+test('overview render guards initial empty state', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('function renderOverview()'), src.indexOf('function statCard'));
+  assert.ok(fn.includes('const sync = state.sync || {}'), 'overview must guard state.sync');
+  assert.ok(fn.includes('const auth = state.auth || {}'), 'overview must guard state.auth');
+  assert.ok(fn.includes('const counts = state.counts || {}'), 'overview must guard state.counts');
+});

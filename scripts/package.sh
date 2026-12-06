@@ -40,6 +40,7 @@ for target in "${targets[@]}"; do
 	fs_ensure_dir "$dir/docs" || die "$SK_ERR" "创建 docs 目录失败"
 	fs_atomic_copy "$ROOT_DIR/docs/install.md" "$dir/docs/install.md" || die "$SK_ERR" "复制安装文档失败"
 	fs_atomic_copy "$ROOT_DIR/docs/rules.md" "$dir/docs/rules.md" || die "$SK_ERR" "复制规则文档失败"
+	fs_atomic_copy "$ROOT_DIR/docs/user-guide.md" "$dir/docs/user-guide.md" || die "$SK_ERR" "复制使用手册失败"
 	fs_ensure_dir "$dir/examples/rules" || die "$SK_ERR" "创建规则示例目录失败"
 	run cp "$ROOT_DIR"/examples/rules/*.yaml "$dir/examples/rules/"
 	fs_ensure_dir "$dir/skills/lanxin-board" || die "$SK_ERR" "创建 skills 目录失败"

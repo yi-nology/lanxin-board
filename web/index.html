@@ -25,6 +25,7 @@
   <div class="topbar-right">
     <span id="sync-dot" class="dot" title="同步状态" aria-hidden="true"></span>
     <span id="status" class="status" aria-live="polite"></span>
+    <button id="help-open" class="btn btn-ghost" title="使用帮助">帮助</button>
     <button id="refresh-now" class="btn btn-ghost" title="立即刷新页面数据">刷新</button>
   </div>
 </header>
@@ -34,6 +35,17 @@
 <div id="toast-bar" class="toast-bar" aria-live="polite"></div>
 <main>
   <section id="tab-overview" class="tab">
+    <section id="overview-hero" class="overview-hero">
+      <div class="hero-copy">
+        <p class="hero-kicker">本地运行 · 消息不离开这台电脑</p>
+        <h2 id="hero-title">正在读取看板…</h2>
+        <p id="hero-sub" class="hero-sub">连接本机 daemon</p>
+      </div>
+      <div class="hero-actions">
+        <button class="btn" data-goto="attention">查看关注</button>
+        <button class="btn btn-primary" data-goto="pending">去回复</button>
+      </div>
+    </section>
     <section id="onboarding" class="panel onboarding hidden">
       <div class="panel-head">
         <h2>开始使用</h2>
@@ -258,6 +270,20 @@
     </div>
   </section>
 </main>
+<dialog id="help-dialog" class="help-dialog">
+  <div class="panel-head">
+    <h2>使用帮助</h2>
+    <button id="help-close" class="btn" type="button">关闭</button>
+  </div>
+  <div class="help-grid">
+    <section><h3>概览</h3><p>顶部数字是需要关注和待回复的总量；「今日总结」可生成一句话结论，支持复制。</p></section>
+    <section><h3>需要关注</h3><p>默认按群分组。群头显示告警、@我 和最新时间；大群默认收起，点「展开」看明细，也可以整组忽略。</p></section>
+    <section><h3>需要回复</h3><p>按会话分组。输入回复后点发送；群聊会二次确认，发送后 2 分钟内可撤回。</p></section>
+    <section><h3>动态</h3><p>按天查看最近消息；可以用会话下拉只看某个群，也可以搜索最近 30 天。</p></section>
+    <section><h3>授权</h3><p>设置页「蓝信授权」支持浏览器授权和手动授权码。refresh token 约 30 天到期，需重新授权一次。</p></section>
+    <section><h3>隐私</h3><p>数据只在本机处理，默认只监听 127.0.0.1；MCP 是可选能力，需 AI 客户端主动连接。</p></section>
+  </div>
+</dialog>
 <script type="module" src="/app.js"></script>
 </body>
 </html>
