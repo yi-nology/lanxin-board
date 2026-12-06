@@ -1,5 +1,10 @@
 // 蓝信关注看板前端（ES module）。纯函数导出给 node --test。
 const TOKEN_KEY = 'lanxin-board-token';
+const ATTENTION_PAGE = 60;
+const ACTIVITY_PAGE = 80;
+const REVOKE_WINDOW_MS = 2 * 60 * 1000;
+const SSE_REPLAY_WINDOW_MS = 800;
+const SSE_DEBOUNCE_MS = 150;
 
 export function splitLinks(text) {
   const re = /https?:\/\/[^\s]+/g;
@@ -33,6 +38,70 @@ export function syncErrorText(lastErr) {
   const text = String(lastErr).trim();
   if (!text) return '';
   return `同步失败：${text}`;
+}
+
+export function kindLabel(kind) {
+  if (kind === 'alert') return '告警';
+  if (kind === 'mention') return '@我';
+  if (kind === 'pending') return '待回复';
+  return kind || '';
+}
+
+// 关注列表筛选：kind 为 all/alert/mention；q 匹配会话名、标题、摘要。
+export function filterAttention(items, kind, q) {
+  const keyword = String(q || '').trim().toLowerCase();
+  return (Array.isArray(items) ? items : []).filter(it => {
+    if (kind && kind !== 'all' && it.kind !== kind) return false;
+    if (!keyword) return true;
+    return [it.chatName, it.title, it.snippet].some(v => String(v || '').toLowerCase().includes(keyword));
+  });
+}
+
+// 关注列表排序：newest/oldest/chat。返回新数组，不改原数据。
+export function sortAttention(items, mode) {
+  const list = (Array.isArray(items) ? items : []).slice();
+  const ts = it => Date.parse(it.lastSeen) || 0;
+  if (mode === 'oldest') return list.sort((a, b) => ts(a) - ts(b));
+  if (mode === 'chat') return list.sort((a, b) => String(a.chatName || '').localeCompare(String(b.chatName || ''), 'zh') || ts(b) - ts(a));
+  return list.sort((a, b) => ts(b) - ts(a));
+}
+
+// 动态按自然日分组；输入须为消息数组（可乱序）。返回 [{label, items}]，日期新的在前。
+export function groupByDay(messages, now = Date.now()) {
+  const dayKey = t => {
+    const d = new Date(t);
+    return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  };
+  const today = new Date(now);
+  const yest = new Date(now);
+  yest.setDate(yest.getDate() - 1);
+  const groups = new Map();
+  for (const m of (Array.isArray(messages) ? messages : [])) {
+    const t = Date.parse(m.sendTime);
+    const d = new Date(t);
+    let label = `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+    if (Number.isNaN(t)) label = '未知日期';
+    else if (dayKey(t) === dayKey(today.getTime())) label = '今天';
+    else if (dayKey(t) === dayKey(yest.getTime())) label = '昨天';
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(m);
+  }
+  const order = new Map();
+  let i = 0;
+  for (const label of groups.keys()) order.set(label, i++);
+  return [...groups.entries()]
+    .map(([label, items]) => ({ label, items: items.slice().sort((a, b) => (Date.parse(b.sendTime) || 0) - (Date.parse(a.sendTime) || 0)), rank: order.get(label) }))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ label, items }) => ({ label, items }));
+}
+
+// 告警标题取自正文首行；展示摘要时去掉重复的标题前缀，避免同一句话出现两次。
+export function snippetWithoutTitle(title, snippet) {
+  const t = String(title || '').trim();
+  const s = String(snippet || '').trim();
+  if (!t || !s || s === t) return s === t ? '' : s;
+  if (s.startsWith(t)) return s.slice(t.length).replace(/^[\s:：\-–—·|]+/, '').trim();
+  return s;
 }
 
 function token() {
@@ -117,13 +186,11 @@ function normState(raw) {
   const s = raw || {};
   const counts = s.counts || s.Counts || {};
   const sync = s.sync || s.Sync || {};
-  const items = s.items || s.Items;
   return {
     counts: {
       attention: Number(pick(counts, ['attention', 'Attention']) || 0) || 0,
       pending: Number(pick(counts, ['pending', 'Pending']) || 0) || 0,
     },
-    items: Array.isArray(items) ? items.map(normItem) : [],
     auth: normAuth(s.auth || s.Auth),
     sync: {
       lastTick: pick(sync, ['lastTick', 'LastTick']) || '',
@@ -148,12 +215,6 @@ function appendRichText(container, text) {
   }
 }
 
-function renderMessageText(container, text) {
-  const div = el('div', 'snippet');
-  appendRichText(div, text || '[非文本消息]');
-  container.appendChild(div);
-}
-
 function fmtTime(iso) {
   if (!iso) return '';
   const t = Date.parse(iso);
@@ -164,7 +225,349 @@ function fmtTime(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-const REVOKE_WINDOW_MS = 2 * 60 * 1000;
+function daysLeft(iso) {
+  const t = Date.parse(iso);
+  if (!t) return null;
+  return Math.ceil((t - Date.now()) / 86400000);
+}
+
+function textBlock(text, cls = 'card-snippet', limit = 3) {
+  const box = el('div', cls);
+  appendRichText(box, text || '');
+  const raw = String(text || '');
+  if (raw.length < 160 || raw.split('\n').length <= limit) return box;
+  box.classList.add('clamp');
+  const btn = el('button', 'link-btn expand', '展开');
+  btn.onclick = () => {
+    const collapsed = box.classList.toggle('clamp');
+    btn.textContent = collapsed ? '展开' : '收起';
+  };
+  const wrap = el('div');
+  wrap.appendChild(box);
+  wrap.appendChild(btn);
+  return wrap;
+}
+
+function tag(text, cls) {
+  return el('span', `tag ${cls || ''}`.trim(), text);
+}
+
+let state = { counts: {}, auth: null, sync: null };
+let attentionItems = [];
+let pendingItems = [];
+let health = null;
+let activity = null;
+const view = {
+  tab: 'overview',
+  kind: 'all',
+  q: '',
+  sort: 'newest',
+  attentionLimit: ATTENTION_PAGE,
+  activityQ: '',
+  activityLimit: ACTIVITY_PAGE,
+};
+
+async function refresh() {
+  try {
+    const [st, alerts, mentions, pending] = await Promise.all([
+      api('/api/state'),
+      api('/api/items?kind=alert&state=new'),
+      api('/api/items?kind=mention&state=new'),
+      api('/api/items?kind=pending&state=new'),
+    ]);
+    state = normState(st);
+    const toItems = data => (Array.isArray(data) ? data.map(normItem) : []);
+    attentionItems = [...toItems(mentions), ...toItems(alerts)];
+    pendingItems = toItems(pending);
+    renderAll();
+    if (view.tab === 'activity') loadActivity();
+  } catch (e) {
+    setStatus('加载失败：' + e.message);
+  }
+}
+
+async function loadHealth() {
+  try {
+    health = await api('/api/health');
+    if (view.tab === 'settings') renderSettings();
+  } catch {
+    health = null;
+  }
+}
+
+function renderAll() {
+  renderNav();
+  renderHeader();
+  renderBanners();
+  if (view.tab === 'overview') renderOverview();
+  else if (view.tab === 'attention') renderAttention();
+  else if (view.tab === 'pending') renderPending();
+  else if (view.tab === 'settings') renderSettings();
+}
+
+function renderNav() {
+  document.getElementById('badge-attention').textContent = state.counts.attention || 0;
+  document.getElementById('badge-pending').textContent = state.counts.pending || 0;
+}
+
+function renderHeader() {
+  const dot = document.getElementById('sync-dot');
+  const auth = state.auth || {};
+  const sync = state.sync || {};
+  dot.className = 'dot';
+  if (sync.lastErr) {
+    dot.classList.add('bad');
+    setStatus('同步异常');
+  } else if (auth.needsAuth) {
+    dot.classList.add('warn');
+    setStatus('授权待更新');
+  } else if (sync.lastTick) {
+    dot.classList.add('ok');
+    setStatus(`已同步 ${timeAgo(sync.lastTick)}`);
+  } else {
+    setStatus('');
+  }
+}
+
+function renderBanners() {
+  const auth = state.auth || {};
+  const banner = document.getElementById('auth-banner');
+  if (auth.needsAuth) {
+    banner.textContent = '蓝信授权即将/已经过期，请到「设置」重新授权。';
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+  const syncBanner = document.getElementById('sync-banner');
+  const syncText = syncErrorText(state.sync && state.sync.lastErr);
+  syncBanner.textContent = syncText;
+  syncBanner.classList.toggle('hidden', !syncText);
+}
+
+function setStatus(text) {
+  document.getElementById('status').textContent = text;
+}
+
+function renderOverview() {
+  const stats = document.getElementById('overview-stats');
+  const alerts = attentionItems.filter(i => i.kind === 'alert').length;
+  const mentions = attentionItems.filter(i => i.kind === 'mention').length;
+  const left = daysLeft((state.auth || {}).refreshExpiry);
+  stats.replaceChildren(
+    statCard('需要关注', state.counts.attention ?? attentionItems.length, `${alerts} 告警 · ${mentions} @我（已加载）`, 'attention'),
+    statCard('需要回复', state.counts.pending ?? pendingItems.length, '私聊待回复', 'pending'),
+    statCard('上次同步', state.sync.lastTick ? timeAgo(state.sync.lastTick) : '—', state.sync.lastErr ? '同步异常' : '自动同步正常', ''),
+    statCard('授权剩余', left === null ? '—' : `${Math.max(0, left)} 天`, (state.auth || {}).needsAuth ? '需要重新授权' : 'refresh token', ''),
+  );
+
+  const pendingBox = document.getElementById('overview-pending');
+  pendingBox.replaceChildren();
+  const recentPending = sortAttention(pendingItems, 'newest').slice(0, 3);
+  if (!recentPending.length) pendingBox.appendChild(emptyBox('没有待回复', '私聊需要你回复时会出现在这里。'));
+  recentPending.forEach(it => pendingBox.appendChild(miniCard(it, 'pending')));
+
+  const attentionBox = document.getElementById('overview-attention');
+  attentionBox.replaceChildren();
+  const recentAttention = sortAttention(attentionItems, 'newest').slice(0, 5);
+  if (!recentAttention.length) attentionBox.appendChild(emptyBox('暂无关注', '告警与 @我 会出现在这里。'));
+  recentAttention.forEach(it => attentionBox.appendChild(miniCard(it, 'attention')));
+
+  const healthBox = document.getElementById('overview-health');
+  healthBox.replaceChildren(
+    kv('最近一次同步', fmtTime(state.sync.lastTick) || '—'),
+    kv('同步状态', state.sync.lastErr ? '异常' : '正常'),
+    kv('授权状态', (state.auth || {}).needsAuth ? '需要重新授权' : '正常'),
+    kv('refresh 到期', fmtTime((state.auth || {}).refreshExpiry) || '—'),
+  );
+}
+
+function statCard(label, value, sub, cls) {
+  const box = el('div', `stat ${cls}`.trim());
+  box.appendChild(el('div', 'label', label));
+  box.appendChild(el('div', 'value', String(value)));
+  box.appendChild(el('div', 'sub', sub));
+  return box;
+}
+
+function miniCard(item, kind) {
+  const card = el('div', 'card');
+  const head = el('div', 'card-head');
+  head.appendChild(tag(kindLabel(item.kind), item.kind === 'mention' ? 'tag-mention' : 'tag-alert'));
+  head.appendChild(el('div', 'card-title', item.title || item.chatName));
+  card.appendChild(head);
+  card.appendChild(el('div', 'card-meta', `${item.chatName || ''} · ${timeAgo(item.lastSeen)}`));
+  if (kind === 'pending' && item.snippet) card.appendChild(textBlock(item.snippet, 'muted', 2));
+  const go = el('button', 'link-btn', kind === 'pending' ? '去回复 →' : '查看 →');
+  go.onclick = () => switchTab(kind === 'pending' ? 'pending' : 'attention');
+  card.appendChild(go);
+  return card;
+}
+
+function kv(k, v) {
+  const row = el('div', 'kv');
+  row.appendChild(el('span', 'k', k));
+  row.appendChild(el('span', 'v', String(v)));
+  return row;
+}
+
+function emptyBox(title, sub) {
+  const box = el('div', 'empty');
+  box.appendChild(el('strong', null, title));
+  box.appendChild(el('span', null, sub));
+  return box;
+}
+
+function renderAttention() {
+  const attention = filterAttention(attentionItems, view.kind, view.q);
+  const sorted = sortAttention(attention, view.sort);
+  const shown = sorted.slice(0, view.attentionLimit);
+
+  document.getElementById('count-all').textContent = attentionItems.length || '';
+  document.getElementById('count-mention').textContent = attentionItems.filter(i => i.kind === 'mention').length || '';
+  document.getElementById('count-alert').textContent = attentionItems.filter(i => i.kind === 'alert').length || '';
+  document.querySelectorAll('.chips .chip').forEach(chip => chip.classList.toggle('active', chip.dataset.kind === view.kind));
+
+  const total = state.counts.attention || attentionItems.length;
+  const hint = document.getElementById('attention-hint');
+  if (view.q || view.kind !== 'all') hint.textContent = `匹配 ${sorted.length} 条 · 显示 ${shown.length} 条`;
+  else if (total > attentionItems.length) hint.textContent = `共 ${total} 条，已加载最近 ${attentionItems.length} 条 · 显示 ${shown.length} 条`;
+  else hint.textContent = `共 ${sorted.length} 条 · 显示 ${shown.length} 条`;
+
+  const list = document.getElementById('attention-list');
+  list.replaceChildren();
+  if (!shown.length) {
+    list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警或 @我。'));
+  } else {
+    shown.forEach(it => list.appendChild(attentionCard(it)));
+  }
+  document.getElementById('attention-more').classList.toggle('hidden', shown.length >= sorted.length);
+}
+
+function attentionCard(item) {
+  const card = el('article', 'card' + (item.severity === 'high' ? ' sev-high' : ''));
+  const head = el('div', 'card-head');
+  head.appendChild(tag(kindLabel(item.kind), item.kind === 'mention' ? 'tag-mention' : 'tag-alert'));
+  head.appendChild(el('div', 'card-title', item.title || item.chatName));
+  card.appendChild(head);
+  const meta = el('div', 'card-meta');
+  meta.appendChild(el('span', null, item.chatName || ''));
+  if (item.isGroup) meta.appendChild(tag('群', 'tag-group'));
+  meta.appendChild(el('span', null, timeAgo(item.lastSeen)));
+  meta.appendChild(el('span', null, fmtTime(item.lastSeen)));
+  if (item.count > 1) meta.appendChild(tag(`×${item.count}`, 'tag-count'));
+  card.appendChild(meta);
+  if (item.snippet) {
+    const body = snippetWithoutTitle(item.title, item.snippet);
+    if (body) card.appendChild(textBlock(body));
+  }
+  const actions = el('div', 'actions');
+  actions.appendChild(actionBtn('忽略', () => act(item, 'dismiss')));
+  actions.appendChild(actionBtn('已处理', () => act(item, 'done')));
+  card.appendChild(actions);
+  return card;
+}
+
+function actionBtn(text, fn) {
+  const b = el('button', 'btn', text);
+  b.onclick = fn;
+  return b;
+}
+
+function act(item, action) {
+  return api(`/api/items/${encodeURIComponent(item.id)}/${action}`, { method: 'POST', body: '{}' })
+    .then(() => refresh())
+    .catch(e => alert(e.message));
+}
+
+function renderPending() {
+  const hint = document.getElementById('pending-hint');
+  hint.textContent = pendingItems.length ? `${pendingItems.length} 条私聊待回复` : '';
+  const list = document.getElementById('pending-list');
+  const drafts = new Map();
+  list.querySelectorAll('textarea[data-item-id]').forEach(t => {
+    if (t.disabled || !t.dataset.itemId || !t.value) return;
+    drafts.set(t.dataset.itemId, t.value);
+  });
+  list.replaceChildren();
+  if (!pendingItems.length) {
+    list.appendChild(emptyBox('没有待回复的私聊', '对方最后一条是文本、且不是结束语/纯链接时，会出现在这里。'));
+    return;
+  }
+  sortAttention(pendingItems, 'newest').forEach(it => list.appendChild(pendingCard(it)));
+  if (drafts.size) {
+    list.querySelectorAll('textarea[data-item-id]').forEach(t => {
+      const v = drafts.get(t.dataset.itemId);
+      if (v === undefined) return;
+      t.value = v;
+      const send = t.parentElement && t.parentElement.querySelector('button');
+      if (send) send.disabled = false;
+      const counter = t.parentElement && t.parentElement.querySelector('.char-count');
+      if (counter) counter.textContent = `${t.value.length} 字`;
+    });
+  }
+}
+
+function pendingCard(item) {
+  const card = el('article', 'card');
+  const head = el('div', 'card-head');
+  head.appendChild(tag('待回复', 'tag-pending'));
+  head.appendChild(el('div', 'card-title', item.chatName || item.chatID));
+  head.appendChild(tag(item.isGroup ? '群聊' : '私聊', 'tag-group'));
+  card.appendChild(head);
+  card.appendChild(el('div', 'card-meta', `${timeAgo(item.lastSeen)} · ${fmtTime(item.lastSeen)}`));
+  card.appendChild(textBlock(item.snippet || '[非文本消息]', 'card-snippet pending-snippet', 4));
+
+  const input = el('textarea', 'pending-reply');
+  input.dataset.itemId = item.id; // 供 render() 刷新前后按条目标识找回草稿
+  input.placeholder = item.isGroup ? '快捷回复（群聊发送前会二次确认）' : '快捷回复…';
+  const actions = el('div', 'pending-actions');
+  const counter = el('span', 'char-count', '0 字');
+  const send = el('button', 'btn btn-primary', '发送');
+  const dismiss = actionBtn('忽略', () => act(item, 'dismiss'));
+  const done = actionBtn('已处理', () => act(item, 'done'));
+  const spacer = el('span', 'spacer');
+  actions.appendChild(counter);
+  actions.appendChild(spacer);
+  actions.appendChild(send);
+  actions.appendChild(dismiss);
+  actions.appendChild(done);
+  input.addEventListener('input', () => { counter.textContent = `${input.value.length} 字`; });
+  input.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      send.click();
+    }
+  });
+  send.onclick = async () => {
+    if (!input.value.trim()) return;
+    if (item.isGroup && !confirm(`发送到群「${item.chatName}」？\n\n${input.value}`)) return;
+    send.disabled = true;
+    try {
+      const data = await api('/api/reply', {
+        method: 'POST',
+        body: JSON.stringify({
+          chatID: item.chatID,
+          chatName: item.chatName,
+          isGroup: item.isGroup,
+          text: input.value,
+          confirm: true,
+        }),
+      });
+      send.textContent = '已发送';
+      input.disabled = true;
+      if (data && data.msgID) {
+        addRevokeNotice({ msgID: data.msgID, chatID: item.chatID, chatName: item.chatName, isGroup: item.isGroup });
+      }
+      refresh();
+    } catch (e) {
+      send.disabled = false;
+      alert('发送失败：' + e.message);
+    }
+  };
+  card.appendChild(input);
+  card.appendChild(actions);
+  return card;
+}
 
 // R22：快捷回复成功后 2 分钟内可撤回。提示挂在常驻容器上，短于一次状态
 // 刷新周期也不会被卡片重渲染冲掉；到时或撤回成功后自行移除。
@@ -173,7 +576,7 @@ function addRevokeNotice(info) {
   if (!bar) return;
   const box = el('div', 'revoke-notice');
   box.appendChild(el('span', null, `已回复「${info.chatName || info.chatID}」`));
-  const btn = el('button', null, '撤回 (120)');
+  const btn = el('button', 'btn', '撤回 (120)');
   box.appendChild(btn);
   bar.appendChild(box);
   const deadline = Date.now() + REVOKE_WINDOW_MS;
@@ -208,138 +611,77 @@ function addRevokeNotice(info) {
   };
 }
 
-function appendCard(parent, item, opts = {}) {
-  const card = el('div', 'card' + (item.severity === 'high' ? ' high' : ''));
-  card.appendChild(el('div', 'title', item.title || item.chatName));
-  card.appendChild(el('div', 'meta', `${item.chatName || ''} · ${timeAgo(item.lastSeen)} · ${item.kind}${item.count > 1 ? ' ×' + item.count : ''}`));
-  if (item.snippet) {
-    const snip = el('div', 'snippet');
-    appendRichText(snip, item.snippet);
-    card.appendChild(snip);
-  }
-  const actions = el('div', 'actions');
-  if (item.kind === 'pending' && opts.quickReply) {
-    const input = el('textarea');
-    input.dataset.itemId = item.id; // 供 render() 刷新前后按条目标识找回草稿
-    input.placeholder = '快捷回复（群聊需再确认）';
-    const send = el('button', null, '发送');
-    send.onclick = async () => {
-      if (!input.value.trim()) return;
-      if (item.isGroup && !confirm(`发送到群「${item.chatName}」？\n\n${input.value}`)) return;
-      send.disabled = true;
-      try {
-        const data = await api('/api/reply', {
-          method: 'POST',
-          body: JSON.stringify({
-            chatID: item.chatID,
-            chatName: item.chatName,
-            isGroup: item.isGroup,
-            text: input.value,
-            confirm: true,
-          }),
-        });
-        send.textContent = '已发送';
-        input.disabled = true;
-        if (data && data.msgID) {
-          addRevokeNotice({ msgID: data.msgID, chatID: item.chatID, chatName: item.chatName, isGroup: item.isGroup });
-        }
-      } catch (e) {
-        send.disabled = false;
-        alert('发送失败：' + e.message);
-      }
-    };
-    actions.appendChild(input);
-    actions.appendChild(send);
-  }
-  const dismiss = el('button', null, '忽略');
-  dismiss.onclick = () => api(`/api/items/${encodeURIComponent(item.id)}/dismiss`, { method: 'POST', body: '{}' })
-    .then(() => refresh()).catch(e => alert(e.message));
-  const done = el('button', null, '已处理');
-  done.onclick = () => api(`/api/items/${encodeURIComponent(item.id)}/done`, { method: 'POST', body: '{}' })
-    .then(() => refresh()).catch(e => alert(e.message));
-  actions.appendChild(dismiss);
-  actions.appendChild(done);
-  card.appendChild(actions);
-  parent.appendChild(card);
-}
-
-let state = { counts: {}, items: [], auth: null, sync: null };
-
-async function refresh() {
-  try {
-    state = normState(await api('/api/state'));
-    render();
-    setStatus('');
-  } catch (e) {
-    setStatus('加载失败：' + e.message);
-  }
-}
-
-function render() {
-  const counts = document.getElementById('counts');
-  counts.replaceChildren(
-    el('div', 'card', `需要关注 ${state.counts.attention || 0} · 需要回复 ${state.counts.pending || 0}`),
-  );
-  const attention = document.getElementById('attention-list');
-  attention.replaceChildren();
-  state.items.filter(i => i.kind === 'alert' || i.kind === 'mention').forEach(i => appendCard(attention, i));
-  const pending = document.getElementById('pending-list');
-  // 刷新会 replaceChildren 重建卡片；先按条目 id 记住未发送的输入，重建后
-  // 原样填回（仅内存，不写 localStorage）。已发送/禁用的 textarea 不算草稿。
-  const drafts = new Map();
-  pending.querySelectorAll('textarea[data-item-id]').forEach(t => {
-    if (t.disabled || !t.dataset.itemId || !t.value) return;
-    drafts.set(t.dataset.itemId, t.value);
-  });
-  pending.replaceChildren();
-  state.items.filter(i => i.kind === 'pending').forEach(i => appendCard(pending, i, { quickReply: true }));
-  if (drafts.size) {
-    pending.querySelectorAll('textarea[data-item-id]').forEach(t => {
-      const v = drafts.get(t.dataset.itemId);
-      if (v === undefined) return;
-      t.value = v;
-      const send = t.parentElement && t.parentElement.querySelector('button');
-      if (send) send.disabled = false; // 恢复的草稿必须仍可发送
-    });
-  }
-  const auth = state.auth || {};
-  document.getElementById('auth-status').textContent =
-    `refresh 到期：${fmtTime(auth.refreshExpiry) || '-'}；${auth.needsAuth ? '需要重新授权' : '正常'}`;
-  const banner = document.getElementById('auth-banner');
-  if (auth.needsAuth) {
-    banner.textContent = '蓝信授权即将/已经过期，请到「设置」重新授权。';
-    banner.classList.remove('hidden');
-  } else {
-    banner.classList.add('hidden');
-  }
-  const syncBanner = document.getElementById('sync-banner');
-  const syncText = syncErrorText(state.sync && state.sync.lastErr);
-  syncBanner.textContent = syncText;
-  syncBanner.classList.toggle('hidden', !syncText);
-}
-
-function setStatus(text) {
-  document.getElementById('status').textContent = text;
-}
-
 async function loadActivity() {
-  const list = document.getElementById('activity-list');
-  list.replaceChildren();
   try {
     const msgs = await api('/api/activity?days=2');
-    (Array.isArray(msgs) ? msgs : []).map(normMessage).forEach(m => {
-      const card = el('div', 'card');
-      card.appendChild(el('div', 'meta', `${m.chatName} · ${m.sender} · ${timeAgo(m.sendTime)}`));
-      renderMessageText(card, m.text);
-      list.appendChild(card);
-    });
+    activity = (Array.isArray(msgs) ? msgs : []).map(normMessage);
+    if (view.tab === 'activity') renderActivity();
   } catch (e) {
-    list.replaceChildren(el('div', 'muted', '加载失败：' + e.message));
+    activity = [];
+    if (view.tab === 'activity') {
+      const list = document.getElementById('activity-list');
+      list.replaceChildren(emptyBox('加载失败', e.message));
+    }
   }
 }
 
-const SSE_REPLAY_WINDOW_MS = 800;
-const SSE_DEBOUNCE_MS = 150;
+function renderActivity() {
+  if (!activity) {
+    document.getElementById('activity-list').replaceChildren(el('div', 'muted', '加载中…'));
+    return;
+  }
+  const q = view.activityQ.trim().toLowerCase();
+  const filtered = q
+    ? activity.filter(m => [m.chatName, m.sender, m.text].some(v => String(v || '').toLowerCase().includes(q)))
+    : activity;
+  const shown = filtered.slice(0, view.activityLimit);
+  const list = document.getElementById('activity-list');
+  list.replaceChildren();
+  if (!shown.length) {
+    list.appendChild(emptyBox('没有匹配的动态', q ? '换个关键词试试。' : '最近 2 天没有消息。'));
+    document.getElementById('activity-more').classList.add('hidden');
+    return;
+  }
+  const groups = groupByDay(shown);
+  for (const group of groups) {
+    const head = el('div', 'day-head');
+    head.appendChild(el('span', null, group.label));
+    head.appendChild(el('span', 'muted', `${group.items.length} 条`));
+    list.appendChild(head);
+    for (const m of group.items) list.appendChild(messageCard(m));
+  }
+  document.getElementById('activity-more').classList.toggle('hidden', shown.length >= filtered.length);
+}
+
+function messageCard(m) {
+  const card = el('article', 'card');
+  const meta = el('div', 'msg-meta');
+  meta.appendChild(el('span', 'msg-sender', m.sender || '未知发送人'));
+  meta.appendChild(el('span', null, m.chatName || ''));
+  meta.appendChild(el('span', null, timeAgo(m.sendTime)));
+  meta.appendChild(el('span', null, fmtTime(m.sendTime)));
+  card.appendChild(meta);
+  card.appendChild(textBlock(m.text || '[非文本消息]', 'card-snippet', 5));
+  return card;
+}
+
+function renderSettings() {
+  const auth = state.auth || {};
+  const left = daysLeft(auth.refreshExpiry);
+  document.getElementById('auth-status').textContent =
+    `refresh 到期：${fmtTime(auth.refreshExpiry) || '-'}${left === null ? '' : `（剩余 ${Math.max(0, left)} 天）`} · ${auth.needsAuth ? '需要重新授权' : '正常'}`;
+  const sync = state.sync || {};
+  document.getElementById('sync-status').textContent =
+    `最近同步：${fmtTime(sync.lastTick) || '-'}${sync.lastErr ? ` · 异常：${sync.lastErr}` : ' · 正常'}`;
+  const info = document.getElementById('version-info');
+  if (health) {
+    const modules = Array.isArray(health.oekit_versions) ? health.oekit_versions.length : (health.oekit_modules || 0);
+    info.textContent = `版本 ${health.version || 'dev'} · oekit 模块 ${modules} 个`;
+  } else {
+    info.textContent = '版本信息加载中…';
+  }
+}
+
 let refreshTimer = 0;
 let replayTimer = 0;
 let replaying = false;
@@ -377,15 +719,62 @@ function connectSSE() {
   };
 }
 
+function switchTab(name) {
+  view.tab = name;
+  document.querySelectorAll('#tabs button').forEach(b => {
+    const active = b.dataset.tab === name;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('.tab').forEach(t => t.classList.add('hidden'));
+  document.getElementById('tab-' + name).classList.remove('hidden');
+  if (name === 'overview') renderOverview();
+  else if (name === 'attention') renderAttention();
+  else if (name === 'pending') renderPending();
+  else if (name === 'activity') {
+    renderActivity();
+    loadActivity();
+  } else if (name === 'settings') renderSettings();
+}
+
 function boot() {
-  document.querySelectorAll('nav button').forEach(btn => {
-    btn.onclick = () => {
-      document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b === btn));
-      document.querySelectorAll('.tab').forEach(t => t.classList.add('hidden'));
-      document.getElementById('tab-' + btn.dataset.tab).classList.remove('hidden');
-      if (btn.dataset.tab === 'activity') loadActivity();
+  document.querySelectorAll('#tabs button').forEach(btn => {
+    btn.onclick = () => switchTab(btn.dataset.tab);
+  });
+  document.querySelectorAll('[data-goto]').forEach(btn => {
+    btn.onclick = () => switchTab(btn.dataset.goto);
+  });
+  document.querySelectorAll('.chips .chip').forEach(chip => {
+    chip.onclick = () => {
+      view.kind = chip.dataset.kind;
+      view.attentionLimit = ATTENTION_PAGE;
+      renderAttention();
     };
   });
+  document.getElementById('attention-search').addEventListener('input', e => {
+    view.q = e.target.value;
+    view.attentionLimit = ATTENTION_PAGE;
+    renderAttention();
+  });
+  document.getElementById('attention-sort').addEventListener('change', e => {
+    view.sort = e.target.value;
+    renderAttention();
+  });
+  document.getElementById('attention-more').onclick = () => {
+    view.attentionLimit += ATTENTION_PAGE;
+    renderAttention();
+  };
+  document.getElementById('activity-search').addEventListener('input', e => {
+    view.activityQ = e.target.value;
+    view.activityLimit = ACTIVITY_PAGE;
+    renderActivity();
+  });
+  document.getElementById('activity-more').onclick = () => {
+    view.activityLimit += ACTIVITY_PAGE;
+    renderActivity();
+  };
+  document.getElementById('refresh-now').onclick = () => refresh();
   document.getElementById('reauth').onclick = () => api('/api/auth/reauthorize', { method: 'POST', body: '{}' })
     .then(data => alert(data && data.started ? '已发起授权，请在弹出的浏览器里完成' : 'daemon 未装配重授权流程'))
     .catch(e => alert(e.message));
@@ -394,6 +783,7 @@ function boot() {
   document.getElementById('scan-full').onclick = () => api('/api/scan', { method: 'POST', body: JSON.stringify({ fullDays: 7 }) })
     .then(() => refresh()).catch(e => alert(e.message));
   refresh();
+  loadHealth();
   connectSSE();
   setInterval(refresh, 30000);
 }

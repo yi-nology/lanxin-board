@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -46,4 +46,53 @@ test('app.js preserves reply drafts and collapses SSE replay bursts', () => {
   assert.ok(src.includes('data-item-id'), 'missing draft textarea data-item-id marker');
   assert.ok(src.includes('refreshDebounced'), 'missing debounced refresh helper');
   assert.ok(src.includes('replaying'), 'missing SSE replay window marker');
+});
+
+test('kindLabel maps known kinds to Chinese labels', () => {
+  assert.equal(kindLabel('alert'), '告警');
+  assert.equal(kindLabel('mention'), '@我');
+  assert.equal(kindLabel('pending'), '待回复');
+  assert.equal(kindLabel('other'), 'other');
+});
+
+const items = [
+  { kind: 'alert', chatName: '告警群', title: '磁盘不足', snippet: 'disk low', lastSeen: '2026-12-06T02:00:00+08:00' },
+  { kind: 'mention', chatName: '项目群', title: '@张易 看下', snippet: '审批', lastSeen: '2026-12-06T03:00:00+08:00' },
+  { kind: 'alert', chatName: '项目群', title: '部署失败', snippet: 'pipeline', lastSeen: '2026-12-06T01:00:00+08:00' },
+];
+
+test('filterAttention filters by kind and keyword', () => {
+  assert.equal(filterAttention(items, 'all', '').length, 3);
+  assert.equal(filterAttention(items, 'mention', '').length, 1);
+  assert.equal(filterAttention(items, 'alert', '').length, 2);
+  assert.equal(filterAttention(items, 'all', '项目').length, 2);
+  assert.equal(filterAttention(items, 'all', '磁盘').length, 1);
+  assert.equal(filterAttention(items, 'alert', '审批').length, 0);
+});
+
+test('sortAttention respects newest/oldest/chat', () => {
+  assert.deepEqual(sortAttention(items, 'newest').map(i => i.title), ['@张易 看下', '磁盘不足', '部署失败']);
+  assert.deepEqual(sortAttention(items, 'oldest').map(i => i.title), ['部署失败', '磁盘不足', '@张易 看下']);
+  const byChat = sortAttention(items, 'chat').map(i => i.chatName);
+  assert.deepEqual(byChat, ['告警群', '项目群', '项目群']);
+  assert.notEqual(sortAttention(items, 'newest'), items, 'must return a copy');
+});
+
+test('groupByDay groups today/yesterday by local date', () => {
+  const now = new Date(2026, 11, 6, 12, 0, 0).getTime();
+  const msgs = [
+    { sendTime: '2026-12-06T09:00:00+08:00', text: 'today' },
+    { sendTime: '2026-12-05T09:00:00+08:00', text: 'yesterday' },
+    { sendTime: '2026-12-03T09:00:00+08:00', text: 'older' },
+  ];
+  const groups = groupByDay(msgs, now);
+  assert.deepEqual(groups.map(g => g.label), ['今天', '昨天', '12 月 3 日']);
+  assert.equal(groups[0].items[0].text, 'today');
+});
+
+test('snippetWithoutTitle drops the duplicated headline', () => {
+  assert.equal(snippetWithoutTitle('[警告] 磁盘 1 处触发', '[警告] 磁盘 1 处触发 详情：剩余 9%'), '详情：剩余 9%');
+  assert.equal(snippetWithoutTitle('标题', '标题'), '');
+  assert.equal(snippetWithoutTitle('标题', '另一段正文'), '另一段正文');
+  assert.equal(snippetWithoutTitle('', '正文'), '正文');
 });

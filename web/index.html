@@ -5,37 +5,113 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="application-name" content="lanxin-board">
 <title>蓝信关注看板</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header>
-  <h1>蓝信关注看板</h1>
-  <nav>
-    <button data-tab="overview" class="active">概览</button>
-    <button data-tab="attention">需要关注</button>
-    <button data-tab="pending">需要回复</button>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">蓝</span>
+    <h1>蓝信关注看板</h1>
+  </div>
+  <nav id="tabs" aria-label="主导航">
+    <button data-tab="overview" class="active" aria-current="page">概览</button>
+    <button data-tab="attention">需要关注 <span id="badge-attention" class="badge">0</span></button>
+    <button data-tab="pending">需要回复 <span id="badge-pending" class="badge">0</span></button>
     <button data-tab="activity">动态</button>
     <button data-tab="settings">设置</button>
   </nav>
-  <span id="status"></span>
+  <div class="topbar-right">
+    <span id="sync-dot" class="dot" title="同步状态" aria-hidden="true"></span>
+    <span id="status" class="status" aria-live="polite"></span>
+    <button id="refresh-now" class="btn btn-ghost" title="立即刷新页面数据">刷新</button>
+  </div>
 </header>
-<div id="auth-banner" class="banner hidden"></div>
-<div id="sync-banner" class="banner hidden"></div>
-<div id="revoke-bar" class="revoke-bar"></div>
+<div id="auth-banner" class="banner hidden" role="alert"></div>
+<div id="sync-banner" class="banner banner-error hidden" role="alert"></div>
+<div id="revoke-bar" class="revoke-bar" aria-live="polite"></div>
 <main>
   <section id="tab-overview" class="tab">
-    <div id="counts"></div>
-    <p class="muted">数据每 2 分钟自动同步；SSE 实时推送条目变化。</p>
+    <div id="overview-stats" class="stat-grid"></div>
+    <div class="overview-grid">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>最近需要回复</h2>
+          <button class="link-btn" data-goto="pending">查看全部</button>
+        </div>
+        <div id="overview-pending"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>最新关注</h2>
+          <button class="link-btn" data-goto="attention">查看全部</button>
+        </div>
+        <div id="overview-attention"></div>
+      </section>
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>同步与授权</h2><button class="link-btn" data-goto="settings">设置</button></div>
+      <div id="overview-health" class="kv-grid"></div>
+    </section>
   </section>
-  <section id="tab-attention" class="tab hidden"><div id="attention-list"></div></section>
-  <section id="tab-pending" class="tab hidden"><div id="pending-list"></div></section>
-  <section id="tab-activity" class="tab hidden"><div id="activity-list"></div></section>
+
+  <section id="tab-attention" class="tab hidden">
+    <div class="toolbar">
+      <div class="chips" role="group" aria-label="筛选关注类型">
+        <button data-kind="all" class="chip active">全部 <span id="count-all"></span></button>
+        <button data-kind="mention" class="chip">@我 <span id="count-mention"></span></button>
+        <button data-kind="alert" class="chip">告警 <span id="count-alert"></span></button>
+      </div>
+      <input id="attention-search" class="search" type="search" placeholder="搜索会话或内容…" aria-label="搜索关注条目">
+      <select id="attention-sort" class="select" aria-label="排序方式">
+        <option value="newest">最新优先</option>
+        <option value="oldest">最早优先</option>
+        <option value="chat">按会话</option>
+      </select>
+    </div>
+    <div id="attention-hint" class="hint"></div>
+    <div id="attention-list" class="card-list"></div>
+    <button id="attention-more" class="btn btn-ghost more hidden">显示更多</button>
+  </section>
+
+  <section id="tab-pending" class="tab hidden">
+    <div class="toolbar">
+      <span id="pending-hint" class="hint"></span>
+    </div>
+    <div id="pending-list" class="card-list"></div>
+  </section>
+
+  <section id="tab-activity" class="tab hidden">
+    <div class="toolbar">
+      <input id="activity-search" class="search" type="search" placeholder="搜索会话、发送人或内容…" aria-label="搜索动态">
+    </div>
+    <div id="activity-list" class="card-list"></div>
+    <button id="activity-more" class="btn btn-ghost more hidden">显示更多</button>
+  </section>
+
   <section id="tab-settings" class="tab hidden">
-    <p>授权状态：<span id="auth-status">-</span></p>
-    <p class="muted">LLM 摘要：P2 接入</p>
-    <button id="reauth">重新授权</button>
-    <button id="scan-now">立即同步</button>
-    <button id="scan-full">重建 7 天基线</button>
+    <div class="settings-grid">
+      <section class="panel">
+        <h2>蓝信授权</h2>
+        <p id="auth-status" class="setting-line">-</p>
+        <p class="muted">refresh token 到期后无法自动续期，需要重新授权。</p>
+        <button id="reauth" class="btn">重新授权</button>
+      </section>
+      <section class="panel">
+        <h2>同步</h2>
+        <p id="sync-status" class="setting-line">-</p>
+        <p class="muted">每 2 分钟自动同步；SSE 实时推送条目变化。</p>
+        <div class="btn-row">
+          <button id="scan-now" class="btn btn-primary">立即同步</button>
+          <button id="scan-full" class="btn">重建 7 天基线</button>
+        </div>
+      </section>
+      <section class="panel">
+        <h2>关于</h2>
+        <p id="version-info" class="setting-line">-</p>
+        <p class="muted">本地运行，仅监听 127.0.0.1；所有消息渲染走纯文本，链接仅允许 http/https。</p>
+      </section>
+    </div>
   </section>
 </main>
 <script type="module" src="/app.js"></script>
