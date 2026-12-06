@@ -314,11 +314,8 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 		return err
 	}
 	return boot.Run(func(a *bootstrap.App) error {
-		// R21：重授权复用 daemon 的生命周期 ctx（关停即取消），交互式流程的
-		// 输出丢弃——reauthorize 由 UI 触发，不应污染 stdout。
-		appCtx := a.Context()
-		reauth := func(context.Context) error {
-			err := lanxinsource.LoginLocalCallback(appCtx, cfg.Lanxin, io.Discard)
+		// Web 授权流程：Start 返回授权 URL + 本地回调，Result 统一做审计/备份。
+		recordAuth := func(err error) {
 			// 审计只记录动作与结果，绝不带 token/授权码。
 			ev := audit.Event{Actor: "user", Action: "reauthorize", Origin: "ui",
 				Result: "ok", Ts: time.Now().Format(time.RFC3339Nano)}
@@ -334,9 +331,17 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 					logx.WithService("daemon").Warn("凭证备份写入失败", logx.ErrKey, berr)
 				}
 			}
-			return err
 		}
-		api := httpapi.New(svc, token, hub, version, effectiveListen, reauth)
+		api := httpapi.New(svc, token, hub, version, effectiveListen, nil)
+		api.SetAuthHooks(httpapi.AuthHooks{
+			Start: func(ctx context.Context) (httpapi.AuthFlow, error) {
+				return lanxinsource.StartLoginFlow(ctx, cfg.Lanxin)
+			},
+			Exchange: func(ctx context.Context, code string) error {
+				return src.Exchange(ctx, code)
+			},
+			Result: recordAuth,
+		})
 
 		a.AddResource("store", func(context.Context) error { return st.Close(context.Background()) })
 		a.AddResource("audit", func(context.Context) error { return auditLog.Close() })

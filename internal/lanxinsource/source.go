@@ -138,6 +138,7 @@ func (s *sdkSource) Me(ctx context.Context) (MeInfo, error) {
 
 func (s *sdkSource) AuthStatus() AuthStatus {
 	st := AuthStatus{}
+	_, _, name := s.snapshot()
 	if s.store == nil {
 		st.NeedsAuth = true
 		return st
@@ -161,6 +162,7 @@ func (s *sdkSource) AuthStatus() AuthStatus {
 	st.NeedsAuth = tokens["refresh_token"] == "" ||
 		st.RefreshTokenExpiry.IsZero() ||
 		st.RefreshTokenExpiry.Before(now.Add(24*time.Hour))
+	st.Name = name
 	return st
 }
 

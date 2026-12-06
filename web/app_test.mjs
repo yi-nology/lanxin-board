@@ -362,3 +362,18 @@ test('settings exposes a visual rules form', () => {
   assert.ok(src.includes("api('/api/rules/form')"), 'missing form API call');
   assert.ok(!src.includes('innerHTML'), 'visual rules form must not use innerHTML');
 });
+
+// 蓝信授权：完整状态、授权链接、回调轮询与手动授权码。
+test('settings exposes the full web auth flow', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  for (const id of ['auth-badge', 'auth-expiry', 'auth-flow', 'auth-link', 'auth-cancel', 'auth-code-box', 'auth-code-input', 'auth-code-submit']) {
+    assert.ok(html.includes(`id="${id}"`), `missing auth element ${id}`);
+  }
+  assert.ok(src.includes('startAuthFlow'), 'missing startAuthFlow');
+  assert.ok(src.includes('checkAuthFlowStatus'), 'missing auth status polling');
+  assert.ok(src.includes('submitAuthCode'), 'missing manual code exchange');
+  assert.ok(src.includes("api('/api/auth/login/start'"), 'missing auth start API');
+  assert.ok(src.includes("api('/api/auth/login/code'"), 'missing auth code API');
+  assert.ok(!src.includes('innerHTML'), 'auth flow must not use innerHTML');
+});

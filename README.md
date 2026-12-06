@@ -121,6 +121,12 @@ LANXIN_BOARD_CONFIG=/path/to/config.yaml ./lanxin-board daemon
 
 `auth status` 的 `remaining_days` 是 refresh token 剩余整天数；`needs_auth=true` 表示未授权、refresh token 已过期或剩余不足 24 小时，重新执行 `auth login`（或点看板「设置 → 重新授权」）即可。refresh token 本身无法自动续期。
 
+看板「设置 → 蓝信授权」提供完整 Web 授权流程：显示姓名/staff、user/refresh token 到期；
+「浏览器授权」启动本地回调（`127.0.0.1:8765`）并轮询状态；回调失败时可「手动输入授权码」，
+也支持取消等待。对应接口为 `POST /api/auth/login/start`、
+`GET /api/auth/login/status`、`POST /api/auth/login/cancel`、`POST /api/auth/login/code`；
+CLI 的手动兑换是 `lanxin-board auth code <CODE>`。
+
 ## 配置
 
 默认读取 `~/.lanxin-board/config.yaml`；文件不存在时全部使用默认值（`server.listen=127.0.0.1:8787`、`sync.interval=120s`、`sync.bootstrap_days=7`、`store.retention_days=30`、`pending.max_age=72h`）。用 `LANXIN_BOARD_CONFIG` 指定其他配置文件；`server.listen` 与 `sync.interval` 还可用 `LANXIN_BOARD_LISTEN`、`LANXIN_BOARD_SYNC_INTERVAL` 覆盖。配置为严格模式：未知键会拒绝启动。

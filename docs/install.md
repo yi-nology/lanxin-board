@@ -65,6 +65,10 @@ lanxin-board auth status
 # needs_auth=false 且 remaining_days > 0 即正常
 ```
 
+- 看板「设置 → 蓝信授权」也有完整流程：显示授权状态/到期时间，点击「浏览器授权」
+  会在 `127.0.0.1:8765` 起本地回调并轮询；浏览器没回调成功时可手动粘贴授权码，
+  也可以取消等待。和 CLI `auth login` / `auth code` 使用同一套凭证库。
+
 refresh token 约 30 天硬过期，无法自动续期；到期后重新 `auth login`，或在看板
 「设置 → 重新授权」。
 

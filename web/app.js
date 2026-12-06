@@ -276,6 +276,8 @@ function normAuth(raw) {
   const a = raw || {};
   return {
     staffID: String(pick(a, ['staff_id', 'staffID', 'StaffID']) || ''),
+    name: String(pick(a, ['name', 'Name']) || ''),
+    userTokenExpiry: pick(a, ['user_token_expiry', 'userTokenExpiry', 'UserTokenExpiry']) || '',
     refreshExpiry: pick(a, ['refresh_token_expiry', 'refreshTokenExpiry', 'RefreshTokenExpiry']) || '',
     needsAuth: Boolean(pick(a, ['needs_auth', 'needsAuth', 'NeedsAuth'])),
   };
@@ -386,6 +388,7 @@ let digestError = '';
 let digestLatest = false;
 let digestLLMEnabled = false;
 let llmStatus = null;
+let authPollTimer = 0;
 let rulePresets = null;
 let ruleFormValues = null;
 
@@ -1560,12 +1563,206 @@ function messageCard(m) {
   return card;
 }
 
+function setAuthFlowLink(url) {
+  const link = document.getElementById('auth-link');
+  if (!link) return;
+  if (url && /^https?:\/\//i.test(url)) {
+    link.href = url;
+    link.textContent = url;
+    link.classList.remove('hidden');
+  } else {
+    link.removeAttribute('href');
+    link.textContent = '';
+    link.classList.add('hidden');
+  }
+}
+
+function updateAuthFlow(flow) {
+  const box = document.getElementById('auth-flow');
+  const title = document.getElementById('auth-flow-state');
+  const cancel = document.getElementById('auth-cancel');
+  const start = document.getElementById('reauth');
+  if (!box || !title || !cancel || !start) return;
+  const state = flow && flow.state || 'idle';
+  if (state === 'idle' || state === 'ok') {
+    box.classList.add('hidden');
+    cancel.classList.add('hidden');
+    start.disabled = false;
+    return;
+  }
+  box.classList.remove('hidden');
+  setAuthFlowLink(flow.auth_url || '');
+  if (state === 'pending') {
+    title.textContent = '等待浏览器完成授权…';
+    cancel.classList.remove('hidden');
+    start.disabled = true;
+  } else if (state === 'error') {
+    title.textContent = '授权失败：' + (flow.error || '未知错误');
+    cancel.classList.add('hidden');
+    start.disabled = false;
+  } else if (state === 'cancelled') {
+    box.classList.add('hidden');
+    cancel.classList.add('hidden');
+    start.disabled = false;
+  }
+}
+
+function stopAuthPolling() {
+  if (authPollTimer) {
+    clearInterval(authPollTimer);
+    authPollTimer = 0;
+  }
+}
+
+async function checkAuthFlowStatus() {
+  try {
+    const flow = await api('/api/auth/login/status');
+    updateAuthFlow(flow);
+    if (flow.state === 'ok') {
+      stopAuthPolling();
+      toast('蓝信授权成功', 'ok');
+      await refresh();
+    } else if (flow.state === 'error' || flow.state === 'cancelled') {
+      stopAuthPolling();
+      if (flow.state === 'error') toast('授权失败：' + (flow.error || '未知错误'), 'error');
+    }
+  } catch {
+    // 轮询失败保留当前 UI，下一轮再试。
+  }
+}
+
+function startAuthPolling() {
+  stopAuthPolling();
+  authPollTimer = setInterval(checkAuthFlowStatus, 1500);
+  checkAuthFlowStatus();
+}
+
+async function startAuthFlow() {
+  const btn = document.getElementById('reauth');
+  if (!btn) return;
+  const old = btn.textContent;
+  let pending = false;
+  btn.disabled = true;
+  btn.textContent = '启动中…';
+  // 在用户点击的同步阶段先开一个空白页，避免 await 后被弹窗拦截。
+  const popup = window.open('', '_blank');
+  try {
+    const data = await api('/api/auth/login/start', { method: 'POST', body: '{}' });
+    const url = data && data.auth_url;
+    if (url) {
+      updateAuthFlow({ state: 'pending', auth_url: url });
+      pending = true;
+      if (popup) {
+        popup.opener = null;
+        popup.location.replace(url);
+      }
+      startAuthPolling();
+    } else {
+      if (popup) popup.close();
+      throw new Error('daemon 未返回授权链接');
+    }
+  } catch (e) {
+    if (popup) popup.close();
+    btn.disabled = false;
+    toast('启动授权失败：' + e.message, 'error');
+  } finally {
+    btn.textContent = old || '浏览器授权';
+    btn.disabled = pending;
+  }
+}
+
+async function resumeAuthFlow() {
+  try {
+    const flow = await api('/api/auth/login/status');
+    updateAuthFlow(flow);
+    if (flow.state === 'pending') startAuthPolling();
+  } catch {
+    // 未授权/daemon 不可用时保持静态状态。
+  }
+}
+
+async function cancelAuthFlow() {
+  const btn = document.getElementById('auth-cancel');
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/auth/login/cancel', { method: 'POST', body: '{}' });
+    stopAuthPolling();
+    updateAuthFlow({ state: 'cancelled' });
+    toast('已取消等待', 'info');
+  } catch (e) {
+    toast('取消失败：' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitAuthCode() {
+  const input = document.getElementById('auth-code-input');
+  const btn = document.getElementById('auth-code-submit');
+  const code = input ? input.value.trim() : '';
+  if (!code) {
+    toast('请输入授权码', 'error');
+    if (input) input.focus();
+    return;
+  }
+  const old = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '兑换中…';
+  }
+  try {
+    await api('/api/auth/login/code', { method: 'POST', body: JSON.stringify({ code }) });
+    stopAuthPolling();
+    if (input) input.value = '';
+    const box = document.getElementById('auth-code-box');
+    if (box) box.classList.add('hidden');
+    updateAuthFlow({ state: 'ok' });
+    toast('蓝信授权成功', 'ok');
+    await refresh();
+  } catch (e) {
+    toast('兑换失败：' + e.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = old || '兑换授权码';
+    }
+  }
+}
+
+function toggleAuthCodeBox() {
+  const box = document.getElementById('auth-code-box');
+  if (!box) return;
+  box.classList.toggle('hidden');
+  if (!box.classList.contains('hidden')) document.getElementById('auth-code-input')?.focus();
+}
+
 function renderSettings() {
   const auth = state.auth || {};
   const left = daysLeft(auth.refreshExpiry);
-  document.getElementById('auth-status').textContent = boardUnauthorized
-    ? '未授权，无法读取蓝信授权状态'
-    : `refresh 到期：${fmtTime(auth.refreshExpiry) || '-'}${left === null ? '' : `（剩余 ${Math.max(0, left)} 天）`} · ${auth.needsAuth ? '需要重新授权' : '正常'}`;
+  const badge = document.getElementById('auth-badge');
+  const authStatus = document.getElementById('auth-status');
+  const authExpiry = document.getElementById('auth-expiry');
+  if (badge) {
+    badge.className = `tag ${boardUnauthorized || auth.needsAuth ? 'tag-warn' : 'tag-ok'}`;
+    badge.textContent = boardUnauthorized ? '未授权' : auth.needsAuth ? '需授权' : '正常';
+  }
+  if (authStatus) {
+    if (boardUnauthorized) {
+      authStatus.textContent = '未授权，无法读取蓝信授权状态';
+    } else if (auth.needsAuth) {
+      authStatus.textContent = '需要重新授权';
+    } else {
+      const who = auth.name
+        ? `${auth.name}${auth.staffID ? `（${auth.staffID}）` : ''}`
+        : auth.staffID ? `（${auth.staffID}）` : '';
+      authStatus.textContent = who ? `已授权 · ${who}` : '已授权';
+    }
+  }
+  if (authExpiry) {
+    authExpiry.textContent = boardUnauthorized
+      ? '刷新令牌状态不可读'
+      : `user token 到期：${fmtTime(auth.userTokenExpiry) || '-'} · refresh 到期：${fmtTime(auth.refreshExpiry) || '-'}${left === null ? '' : `（剩余 ${Math.max(0, left)} 天）`}`;
+  }
   const sync = state.sync || {};
   document.getElementById('sync-status').textContent = boardUnauthorized
     ? '未授权，无法读取同步状态'
@@ -1994,6 +2191,7 @@ function switchTab(name, updateURL = true) {
     renderSettings();
     loadLLMStatus();
     loadRules();
+    resumeAuthFlow();
   }
 }
 
@@ -2076,9 +2274,24 @@ function boot() {
   document.getElementById('mcp-copy').onclick = () => {
     if (mcpInfo && !mcpInfo.error) copyText(mcpConfigSnippet(mcpInfo), document.getElementById('mcp-copy'));
   };
-  document.getElementById('reauth').onclick = () => api('/api/auth/reauthorize', { method: 'POST', body: '{}' })
-    .then(data => toast(data && data.started ? '已发起授权，请在弹出的浏览器里完成' : 'daemon 未装配重授权流程', data && data.started ? 'info' : 'error'))
-    .catch(e => toast(e.message, 'error'));
+  document.getElementById('reauth').onclick = startAuthFlow;
+  document.getElementById('auth-cancel').onclick = cancelAuthFlow;
+  document.getElementById('auth-code-toggle').onclick = toggleAuthCodeBox;
+  document.getElementById('auth-code-submit').onclick = submitAuthCode;
+  document.getElementById('auth-code-input').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitAuthCode();
+    }
+  });
+  document.getElementById('auth-copy').onclick = () => {
+    const link = document.getElementById('auth-link');
+    if (link && link.href) copyText(link.href, document.getElementById('auth-copy'));
+  };
+  document.getElementById('auth-open').onclick = () => {
+    const link = document.getElementById('auth-link');
+    if (link && link.href) window.open(link.href, '_blank', 'noopener');
+  };
   document.getElementById('token-save').onclick = saveBoardToken;
   document.getElementById('token-clear').onclick = clearBoardToken;
   document.getElementById('rules-reload').onclick = () => loadRules();

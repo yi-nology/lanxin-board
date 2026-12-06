@@ -171,11 +171,31 @@
           <button id="token-clear" class="btn btn-danger">清除令牌</button>
         </div>
       </section>
-      <section class="panel">
-        <h2>蓝信授权</h2>
+      <section class="panel auth-panel">
+        <div class="panel-head">
+          <h2>蓝信授权</h2>
+          <span id="auth-badge" class="tag tag-readonly">正常</span>
+        </div>
         <p id="auth-status" class="setting-line">-</p>
-        <p class="muted">refresh token 到期后无法自动续期，需要重新授权。</p>
-        <button id="reauth" class="btn">重新授权</button>
+        <p id="auth-expiry" class="muted">-</p>
+        <p class="muted">浏览器授权会打开蓝信页面，完成后本页自动更新；本地回调端口 127.0.0.1:8765。callback 收不到时可手动粘贴授权码。</p>
+        <div class="btn-row">
+          <button id="reauth" class="btn btn-primary">浏览器授权</button>
+          <button id="auth-code-toggle" class="btn">手动输入授权码</button>
+          <button id="auth-cancel" class="btn hidden">取消等待</button>
+        </div>
+        <div id="auth-flow" class="auth-flow hidden" aria-live="polite">
+          <div id="auth-flow-state" class="auth-flow-title">等待浏览器完成…</div>
+          <a id="auth-link" class="auth-link" target="_blank" rel="noopener noreferrer"></a>
+          <div class="btn-row">
+            <button id="auth-copy" class="btn">复制授权链接</button>
+            <button id="auth-open" class="btn">重新打开</button>
+          </div>
+        </div>
+        <div id="auth-code-box" class="auth-code hidden">
+          <input id="auth-code-input" class="search" type="text" autocomplete="off" placeholder="粘贴回调 URL 里的 code 或授权码">
+          <button id="auth-code-submit" class="btn btn-primary">兑换授权码</button>
+        </div>
       </section>
       <section class="panel">
         <h2>同步</h2>

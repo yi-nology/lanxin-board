@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	app "github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -36,6 +38,33 @@ type API struct {
 	allowed map[string]struct{}
 	origins map[string]struct{}
 	reauth  ReauthFunc
+
+	authMu      sync.Mutex
+	authHooks   AuthHooks
+	authFlow    AuthFlow
+	authState   string
+	authURL     string
+	authErr     string
+	authStarted time.Time
+	authUpdated time.Time
+}
+
+// AuthFlow 是一次本地回调授权流程（*lanxinsource.LoginFlow 已满足）。
+type AuthFlow interface {
+	AuthURL() string
+	Wait(context.Context) error
+	Exchange(context.Context, string) error
+	Close()
+}
+
+type AuthStarter func(context.Context) (AuthFlow, error)
+
+// AuthHooks 由 daemon 注入：Start 启动 LoginFlow，Exchange 处理手动 code，
+// Result 在流程结束时做审计/凭证备份。
+type AuthHooks struct {
+	Start    AuthStarter
+	Exchange func(context.Context, string) error
+	Result   func(error)
 }
 
 // New 构造 API。listen 为实际监听地址（含端口）；Host 白名单在它之上补
@@ -63,6 +92,10 @@ func (a *API) Register(h *server.Hertz) {
 	api.GET("/mcp/info", a.getMcpInfo)
 	api.GET("/auth/status", a.getAuthStatus)
 	api.POST("/auth/reauthorize", a.postReauthorize)
+	api.POST("/auth/login/start", a.postAuthLoginStart)
+	api.GET("/auth/login/status", a.getAuthLoginStatus)
+	api.POST("/auth/login/cancel", a.postAuthLoginCancel)
+	api.POST("/auth/login/code", a.postAuthLoginCode)
 	api.GET("/rules", a.getRules)
 	api.GET("/rules/form", a.getRulesForm)
 	api.GET("/rules/presets", a.getRulePresets)
@@ -651,4 +684,175 @@ func (a *API) getLatestDigest(ctx context.Context, c *app.RequestContext) {
 // 路由一致。响应不含 API key。
 func (a *API) getLLMStatus(ctx context.Context, c *app.RequestContext) {
 	mw.SuccessResp(c, a.svc.LLMStatus(ctx))
+}
+
+// SetAuthHooks 由 daemon 在 Register 前注入授权流程。nil 表示不支持 Web 授权。
+func (a *API) SetAuthHooks(h AuthHooks) {
+	a.authMu.Lock()
+	a.authHooks = h
+	a.authMu.Unlock()
+}
+
+// AuthLoginStatus 是 Web 授权流程的状态快照。
+type AuthLoginStatus struct {
+	State     string    `json:"state"`
+	AuthURL   string    `json:"auth_url,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	StartedAt time.Time `json:"started_at,omitempty"`
+	UpdatedAt time.Time `json:"updated_at,omitempty"`
+}
+
+func (a *API) authStatusSnapshot() AuthLoginStatus {
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	state := a.authState
+	if state == "" {
+		state = "idle"
+	}
+	return AuthLoginStatus{State: state, AuthURL: a.authURL, Error: a.authErr,
+		StartedAt: a.authStarted, UpdatedAt: a.authUpdated}
+}
+
+// getAuthLoginStatus 轮询当前授权流程状态。
+func (a *API) getAuthLoginStatus(_ context.Context, c *app.RequestContext) {
+	mw.SuccessResp(c, a.authStatusSnapshot())
+}
+
+// postAuthLoginStart 启动一次本地回调授权，立即返回授权 URL；后台等待回调。
+func (a *API) postAuthLoginStart(ctx context.Context, c *app.RequestContext) {
+	a.authMu.Lock()
+	if a.authState == "pending" && a.authFlow != nil {
+		url := a.authURL
+		a.authMu.Unlock()
+		mw.SuccessResp(c, map[string]any{"started": false, "already": true, "auth_url": url})
+		return
+	}
+	hooks := a.authHooks
+	a.authMu.Unlock()
+	if hooks.Start == nil {
+		mw.ErrorResp(c, 503, "daemon 未装配 Web 授权流程，请使用 lanxin-board auth login")
+		return
+	}
+	flow, err := hooks.Start(ctx)
+	if err != nil {
+		a.setAuthError(err)
+		mw.ErrorResp(c, 502, "启动授权失败: "+err.Error())
+		return
+	}
+	a.authMu.Lock()
+	a.authFlow = flow
+	a.authState = "pending"
+	a.authURL = flow.AuthURL()
+	a.authErr = ""
+	a.authStarted = time.Now()
+	a.authUpdated = a.authStarted
+	a.authMu.Unlock()
+	async.GoSafe(func() {
+		werr := flow.Wait(context.Background())
+		flow.Close()
+		a.finishAuth(flow, werr, hooks.Result)
+	})
+	mw.SuccessResp(c, map[string]any{"started": true, "auth_url": flow.AuthURL(), "state": "pending"})
+}
+
+func (a *API) setAuthError(err error) {
+	a.authMu.Lock()
+	a.authState = "error"
+	a.authErr = err.Error()
+	a.authUpdated = time.Now()
+	a.authMu.Unlock()
+}
+
+func (a *API) finishAuth(flow AuthFlow, err error, result func(error)) {
+	a.authMu.Lock()
+	if a.authFlow != flow {
+		a.authMu.Unlock()
+		return
+	}
+	a.authFlow = nil
+	if err == nil {
+		a.authState = "ok"
+		a.authErr = ""
+	} else {
+		a.authState = "error"
+		a.authErr = err.Error()
+	}
+	a.authUpdated = time.Now()
+	a.authMu.Unlock()
+	if result != nil {
+		result(err)
+	}
+}
+
+// postAuthLoginCancel 取消当前等待中的授权流程（不关闭已完成的授权）。
+func (a *API) postAuthLoginCancel(_ context.Context, c *app.RequestContext) {
+	a.authMu.Lock()
+	flow := a.authFlow
+	if flow == nil {
+		a.authMu.Unlock()
+		mw.SuccessResp(c, map[string]bool{"cancelled": false})
+		return
+	}
+	a.authFlow = nil
+	a.authState = "cancelled"
+	a.authErr = "已取消等待"
+	a.authUpdated = time.Now()
+	a.authMu.Unlock()
+	flow.Close()
+	mw.SuccessResp(c, map[string]bool{"cancelled": true})
+}
+
+// postAuthLoginCode 处理手动输入授权码（等价 CLI auth code）。有等待中的
+// 回调流程时复用同一个 source；没有时走 daemon 注入的 Exchange。
+func (a *API) postAuthLoginCode(ctx context.Context, c *app.RequestContext) {
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := validatorh.BindJSON(c, &req); err != nil {
+		mw.ErrorResp(c, 400, err.Error())
+		return
+	}
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		mw.ErrorResp(c, 400, "授权码不能为空")
+		return
+	}
+	a.authMu.Lock()
+	flow := a.authFlow
+	hooks := a.authHooks
+	a.authMu.Unlock()
+	var err error
+	if flow != nil {
+		err = flow.Exchange(ctx, code)
+	} else if hooks.Exchange != nil {
+		err = hooks.Exchange(ctx, code)
+	} else {
+		mw.ErrorResp(c, 503, "daemon 未装配手动授权码兑换")
+		return
+	}
+	if err != nil {
+		a.authMu.Lock()
+		a.authErr = err.Error()
+		a.authUpdated = time.Now()
+		a.authMu.Unlock()
+		mw.ErrorResp(c, 400, "授权码兑换失败: "+err.Error())
+		return
+	}
+	// 先摘掉 flow/标记成功，再 Close：否则 Wait goroutine 可能先看到
+	// ErrLoginCancelled，把成功覆盖成 error 并重复触发 Result。
+	a.authMu.Lock()
+	if a.authFlow == flow {
+		a.authFlow = nil
+	}
+	a.authState = "ok"
+	a.authErr = ""
+	a.authUpdated = time.Now()
+	a.authMu.Unlock()
+	if flow != nil {
+		flow.Close()
+	}
+	if hooks.Result != nil {
+		hooks.Result(nil)
+	}
+	mw.SuccessResp(c, map[string]bool{"ok": true})
 }
