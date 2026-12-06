@@ -48,6 +48,16 @@ test('app.js preserves reply drafts and collapses SSE replay bursts', () => {
   assert.ok(src.includes('replaying'), 'missing SSE replay window marker');
 });
 
+// MCP 页信息必须随 tab 切换/全局刷新重新拉取，且加载/错误时复制按钮禁用
+// （避免展示过期 allow_send/白名单，或点击后静默无响应）。
+test('MCP tab reloads info and gates the copy button', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes("if (view.tab === 'mcp') loadMcp();"), 'missing reload on global refresh');
+  assert.ok(src.includes('loadMcp();'), 'missing reload on tab switch');
+  assert.ok(src.includes('mcpLoading'), 'missing loading state');
+  assert.ok(src.includes('btn.disabled = mcpLoading'), 'copy button not gated by loading');
+});
+
 test('kindLabel maps known kinds to Chinese labels', () => {
   assert.equal(kindLabel('alert'), '告警');
   assert.equal(kindLabel('mention'), '@我');
@@ -87,6 +97,23 @@ test('groupByDay groups today/yesterday by local date', () => {
   ];
   const groups = groupByDay(msgs, now);
   assert.deepEqual(groups.map(g => g.label), ['今天', '昨天', '12 月 3 日']);
+  assert.equal(groups[0].items[0].text, 'today');
+});
+
+// 乱序输入：分组顺序必须按每组最新一条消息的时间倒序，而不是首次出现顺序
+// （旧实现按 Map 插入顺序排名，旧日期会顶到最前面）。
+test('groupByDay orders groups by newest message when input is unordered', () => {
+  const now = new Date(2026, 11, 6, 12, 0, 0).getTime();
+  const msgs = [
+    { sendTime: '2026-12-03T09:00:00+08:00', text: 'older-first' },
+    { sendTime: '2026-12-04T18:00:00+08:00', text: 'middle-late' },
+    { sendTime: '2026-12-06T09:00:00+08:00', text: 'today' },
+    { sendTime: '2026-12-05T09:00:00+08:00', text: 'yesterday' },
+  ];
+  const groups = groupByDay(msgs, now);
+  assert.deepEqual(groups.map(g => g.label), ['今天', '昨天', '12 月 4 日', '12 月 3 日']);
+  // 组内也按 sendTime 倒序，与输入顺序无关。
+  assert.deepEqual(groups[2].items.map(m => m.text), ['middle-late']);
   assert.equal(groups[0].items[0].text, 'today');
 });
 

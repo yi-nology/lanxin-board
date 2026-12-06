@@ -25,6 +25,25 @@ type Lanxin interface {
 	AuthStatus() lanxinsource.AuthStatus
 }
 
+// 审计来源只允许 spec §7.9 的 ui|mcp。空串用于直接调用 service 的内部路径，
+// 归一为 ui（HTTP 层未带 X-Board-Origin 时的默认值）。
+const (
+	originUI  = "ui"
+	originMCP = "mcp"
+)
+
+// normalizeOrigin 校验并归一审计来源；规范外取值拒绝，避免审计出现第三态。
+func normalizeOrigin(origin string) (string, error) {
+	switch origin {
+	case "", originUI:
+		return originUI, nil
+	case originMCP:
+		return originMCP, nil
+	default:
+		return "", bizerr.NewBadRequestError("未知来源: " + origin)
+	}
+}
+
 type Deps struct {
 	Store  *store.Store
 	Syncer *syncer.Syncer
@@ -122,7 +141,11 @@ func (s *Service) Activity(ctx context.Context, days int) ([]store.Message, erro
 	return s.st.Activity(ctx, time.Now().AddDate(0, 0, -days), 500)
 }
 
-func (s *Service) ItemAction(ctx context.Context, id, action string) error {
+func (s *Service) ItemAction(ctx context.Context, id, action, origin string) error {
+	origin, err := normalizeOrigin(origin)
+	if err != nil {
+		return err
+	}
 	var state, reason string
 	switch action {
 	case "dismiss":
@@ -154,7 +177,7 @@ func (s *Service) ItemAction(ctx context.Context, id, action string) error {
 			return bizerr.NewNotFoundError("条目不存在: " + id)
 		}
 	}
-	s.appendAudit(audit.Event{Actor: "user", Action: action, Origin: "ui", Result: "ok",
+	s.appendAudit(audit.Event{Actor: "user", Action: action, Origin: origin, Result: "ok",
 		ChatID: it.ChatID, ChatName: it.ChatName, MsgID: id, Ts: time.Now().Format(time.RFC3339Nano)})
 	s.hub.Emit("state", `{"reason":"item"}`)
 	return nil
@@ -168,7 +191,22 @@ func (s *Service) appendAudit(ev audit.Event) {
 	}
 }
 
-func (s *Service) Reply(ctx context.Context, req ReplyReq) (string, error) {
+func (s *Service) Reply(ctx context.Context, req ReplyReq, origin string) (string, error) {
+	origin, err := normalizeOrigin(origin)
+	if err != nil {
+		return "", err
+	}
+	// MCP 的工具清单与白名单是 MCP 进程启动时的快照；长驻进程不会感知配置
+	// 变更。所以 MCP 来源的发送必须以 daemon 当前配置为准再校验一次：关掉
+	// allow_send 或移除白名单会话后，旧 MCP 进程不能继续代发。
+	if origin == originMCP {
+		if reason := s.mcpSendDenied(req.ChatID); reason != "" {
+			s.appendAudit(audit.Event{Actor: "user", Action: "reply", ChatID: req.ChatID,
+				ChatName: req.ChatName, TextHash: audit.HashText(req.Text), Origin: origin,
+				Result: "error", ErrCode: 403, Ts: time.Now().Format(time.RFC3339Nano)})
+			return "", bizerr.NewForbiddenError(reason)
+		}
+	}
 	if req.IsGroup && !req.Confirm {
 		return "", bizerr.NewBadRequestError("群聊回复需要二次确认（confirm=true）")
 	}
@@ -179,7 +217,7 @@ func (s *Service) Reply(ctx context.Context, req ReplyReq) (string, error) {
 			code = be.BizCode
 		}
 		s.appendAudit(audit.Event{Actor: "user", Action: "reply", ChatID: req.ChatID,
-			ChatName: req.ChatName, TextHash: audit.HashText(req.Text), Origin: "ui",
+			ChatName: req.ChatName, TextHash: audit.HashText(req.Text), Origin: origin,
 			Result: "error", ErrCode: code, Ts: time.Now().Format(time.RFC3339Nano)})
 		return "", err
 	}
@@ -188,18 +226,37 @@ func (s *Service) Reply(ctx context.Context, req ReplyReq) (string, error) {
 		_, _ = s.st.SetItemState(ctx, it.ID, store.StateDone, "auto:replied", time.Now())
 	}
 	s.appendAudit(audit.Event{Actor: "user", Action: "reply", ChatID: req.ChatID,
-		ChatName: req.ChatName, TextHash: audit.HashText(req.Text), Origin: "ui",
+		ChatName: req.ChatName, TextHash: audit.HashText(req.Text), Origin: origin,
 		Result: "ok", MsgID: msgID, Ts: time.Now().Format(time.RFC3339Nano)})
 	s.hub.Emit("state", `{"reason":"reply"}`)
 	return msgID, nil
 }
 
-func (s *Service) Revoke(ctx context.Context, req RevokeReq) error {
+// mcpSendDenied 返回拒绝原因（空串 = 放行）。只检查 daemon 当前配置：
+// allow_send 必须为 true，且 chatID 精确命中 send_allowlist。
+// cfg 为 nil（未装配配置的测试/嵌入场景）时 fail-closed。
+func (s *Service) mcpSendDenied(chatID string) string {
+	if s.cfg == nil || !s.cfg.Mcp.AllowSend {
+		return "MCP 发送未启用（mcp.allow_send=false）；修改配置后需重启 daemon"
+	}
+	for _, id := range s.cfg.Mcp.SendAllowlist {
+		if id == chatID {
+			return ""
+		}
+	}
+	return "会话不在 mcp.send_allowlist 中: " + chatID
+}
+
+func (s *Service) Revoke(ctx context.Context, req RevokeReq, origin string) error {
+	origin, err := normalizeOrigin(origin)
+	if err != nil {
+		return err
+	}
 	if err := s.lanxin.Revoke(ctx, req.MsgID, req.IsGroup); err != nil {
 		return err
 	}
 	s.appendAudit(audit.Event{Actor: "user", Action: "revoke", ChatID: req.ChatID,
-		Origin: "ui", Result: "ok", MsgID: req.MsgID, Ts: time.Now().Format(time.RFC3339Nano)})
+		Origin: origin, Result: "ok", MsgID: req.MsgID, Ts: time.Now().Format(time.RFC3339Nano)})
 	s.hub.Emit("state", `{"reason":"revoke"}`)
 	return nil
 }

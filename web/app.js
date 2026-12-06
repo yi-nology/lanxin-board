@@ -66,7 +66,9 @@ export function sortAttention(items, mode) {
   return list.sort((a, b) => ts(b) - ts(a));
 }
 
-// 动态按自然日分组；输入须为消息数组（可乱序）。返回 [{label, items}]，日期新的在前。
+// 动态按自然日分组；输入须为消息数组（可乱序）。返回 [{label, items}]，
+// 组内消息按 sendTime 倒序，组间按该组最新一条消息的 sendTime 倒序（最接近
+// 现在的自然日在前）。不能按“首次出现顺序”排——乱序输入会把旧日期顶到前面。
 export function groupByDay(messages, now = Date.now()) {
   const dayKey = t => {
     const d = new Date(t);
@@ -86,12 +88,17 @@ export function groupByDay(messages, now = Date.now()) {
     if (!groups.has(label)) groups.set(label, []);
     groups.get(label).push(m);
   }
-  const order = new Map();
-  let i = 0;
-  for (const label of groups.keys()) order.set(label, i++);
+  const maxTs = items => items.reduce((max, m) => {
+    const t = Date.parse(m.sendTime);
+    return Number.isNaN(t) ? max : Math.max(max, t);
+  }, Number.NEGATIVE_INFINITY);
   return [...groups.entries()]
-    .map(([label, items]) => ({ label, items: items.slice().sort((a, b) => (Date.parse(b.sendTime) || 0) - (Date.parse(a.sendTime) || 0)), rank: order.get(label) }))
-    .sort((a, b) => a.rank - b.rank)
+    .map(([label, items]) => ({
+      label,
+      items: items.slice().sort((a, b) => (Date.parse(b.sendTime) || 0) - (Date.parse(a.sendTime) || 0)),
+      maxTs: maxTs(items),
+    }))
+    .sort((a, b) => (a.maxTs === b.maxTs ? 0 : a.maxTs > b.maxTs ? -1 : 1))
     .map(({ label, items }) => ({ label, items }));
 }
 
@@ -277,6 +284,8 @@ let pendingItems = [];
 let health = null;
 let activity = null;
 let mcpInfo = null;
+let mcpLoading = false;
+let mcpLoadSeq = 0;
 const view = {
   tab: 'overview',
   kind: 'all',
@@ -301,6 +310,7 @@ async function refresh() {
     pendingItems = toItems(pending);
     renderAll();
     if (view.tab === 'activity') loadActivity();
+    if (view.tab === 'mcp') loadMcp();
   } catch (e) {
     setStatus('加载失败：' + e.message);
   }
@@ -316,16 +326,34 @@ async function loadHealth() {
 }
 
 async function loadMcp() {
+  const seq = ++mcpLoadSeq;
+  mcpLoading = true;
+  updateMcpCopy();
+  if (view.tab === 'mcp' && !mcpInfo) renderMcp();
   try {
-    mcpInfo = await api('/api/mcp/info');
-    if (view.tab === 'mcp') renderMcp();
+    const info = await api('/api/mcp/info');
+    if (seq === mcpLoadSeq) mcpInfo = info;
   } catch (e) {
-    mcpInfo = { error: e.message };
-    if (view.tab === 'mcp') renderMcp();
+    if (seq === mcpLoadSeq) mcpInfo = { error: e.message };
+  } finally {
+    // 并发加载时只让最后一次请求清除 loading/重渲染，避免旧响应覆盖新配置。
+    if (seq === mcpLoadSeq) {
+      mcpLoading = false;
+      updateMcpCopy();
+      if (view.tab === 'mcp') renderMcp();
+    }
   }
 }
 
+// 复制按钮只在配置可用时启用：加载中/出错时禁用，避免点了没有任何反应。
+function updateMcpCopy() {
+  const btn = document.getElementById('mcp-copy');
+  if (!btn) return;
+  btn.disabled = mcpLoading || !mcpInfo || Boolean(mcpInfo.error);
+}
+
 function renderMcp() {
+  updateMcpCopy();
   const status = document.getElementById('mcp-status');
   const config = document.getElementById('mcp-config');
   const cli = document.getElementById('mcp-cli');
@@ -830,7 +858,9 @@ function switchTab(name) {
     loadActivity();
   } else if (name === 'mcp') {
     renderMcp();
-    if (!mcpInfo || mcpInfo.error) loadMcp();
+    // 每次切到 MCP 页都重新拉取：allow_send/白名单/工具清单可能已在
+    // daemon 侧变化，缓存会展示过期配置。
+    loadMcp();
   } else if (name === 'settings') renderSettings();
 }
 

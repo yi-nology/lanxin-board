@@ -286,6 +286,8 @@ p code { background: #eef2f7; border-radius: 4px; padding: 0 4px; font-size: 12p
   #tabs { gap: 2px; }
   #tabs button { padding: 6px; font-size: 12px; }
   #tabs .badge { min-width: 18px; padding: 0 5px; }
+  .kv { flex-direction: column; gap: 2px; }
+  .kv .v { text-align: left; }
 }
 
 @media (prefers-reduced-motion: reduce) {

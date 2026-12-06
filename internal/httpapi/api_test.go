@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,6 +63,20 @@ func newTestAPIWithReauth(t *testing.T, reauth func(context.Context) error) (*AP
 
 func newTestAPIWithToken(t *testing.T, token string, reauth func(context.Context) error) (*API, *server.Hertz) {
 	t.Helper()
+	return newTestAPIWithConfig(t, token, reauth, appconf.Mcp{})
+}
+
+// newTestAPIWithConfig 允许按需覆盖 mcp.allow_send/send_allowlist，验证
+// daemon 侧对 X-Board-Origin: mcp 的二次校验。
+func newTestAPIWithConfig(t *testing.T, token string, reauth ReauthFunc, mcpCfg appconf.Mcp) (*API, *server.Hertz) {
+	t.Helper()
+	api, h, _, _ := newTestAPIStack(t, token, reauth, mcpCfg)
+	return api, h
+}
+
+// newTestAPIStack 额外返回 store 与审计文件路径，供端到端断言审计来源。
+func newTestAPIStack(t *testing.T, token string, reauth ReauthFunc, mcpCfg appconf.Mcp) (*API, *server.Hertz, *store.Store, string) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -73,13 +88,17 @@ func newTestAPIWithToken(t *testing.T, token string, reauth func(context.Context
 	eng, _ := rules.Default("张易")
 	hub := events.New()
 	syn := syncer.New(nopSrc{}, st, eng, hub, appconf.Sync{BootstrapDays: 7})
-	al, _ := audit.New(filepath.Join(t.TempDir(), "a.jsonl"))
+	auditPath := filepath.Join(t.TempDir(), "a.jsonl")
+	al, err := audit.New(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	svc := service.New(service.Deps{Store: st, Syncer: syn, Hub: hub, Audit: al,
-		Lanxin: nopLangxin{}, Cfg: &appconf.Config{}})
+		Lanxin: nopLangxin{}, Cfg: &appconf.Config{Mcp: mcpCfg}})
 	api := New(svc, token, hub, "test", testHost, reauth)
 	h := server.New()
 	api.Register(h)
-	return api, h
+	return api, h, st, auditPath
 }
 
 // doReq 发请求并补上 Host 头：ut.PerformRequest 的相对 URL 不带 Host，
@@ -177,6 +196,128 @@ func TestGroupReplyRequiresConfirm(t *testing.T) {
 		ut.Header{Key: "X-Board-Token", Value: testToken})
 	if w.Code != 400 {
 		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// TestOriginHeaderValidation：X-Board-Origin 只允许 ui|mcp；其他非空值（含
+// 大小写变体）在写操作上必须 400，不能带着规范外来源进入审计。
+func TestOriginHeaderValidation(t *testing.T) {
+	_, h := newTestAPI(t)
+	cases := []struct {
+		name string
+		path string
+		body string
+	}{
+		{"item action", "/api/items/x/dismiss", `{}`},
+		{"reply", "/api/reply", `{"chatID":"g1","text":"hi"}`},
+		{"revoke", "/api/revoke", `{"msgID":"m1"}`},
+	}
+	for _, tc := range cases {
+		for _, origin := range []string{"robot", "MCP", " ui "} {
+			w := jsonReq(h, http.MethodPost, tc.path, tc.body,
+				ut.Header{Key: "X-Board-Token", Value: testToken},
+				ut.Header{Key: "X-Board-Origin", Value: origin})
+			if w.Code != 400 {
+				t.Fatalf("%s origin=%q: code=%d body=%s", tc.name, origin, w.Code, w.Body.String())
+			}
+		}
+	}
+	// 读接口同样拒绝规范外来源（统一在鉴权中间件校验）。
+	w := doReq(h, http.MethodGet, "/api/state", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken},
+		ut.Header{Key: "X-Board-Origin", Value: "robot"})
+	if w.Code != 400 {
+		t.Fatalf("state with invalid origin: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// TestOriginHeaderRecordedInAudit：端到端验证头解析 → service → 审计来源。
+// 显式 mcp 记录 mcp；未带头（网页）记录 ui。
+func TestOriginHeaderRecordedInAudit(t *testing.T) {
+	_, h, st, auditPath := newTestAPIStack(t, testToken, nil, appconf.Mcp{})
+	now := time.Now()
+	if err := st.UpsertItem(context.Background(), store.Item{
+		ID: "pending:k1", Kind: "pending", ChatID: "c1", ChatName: "王杰东",
+		Title: "t", Severity: "normal", Count: 1,
+		FirstSeen: now, LastSeen: now, State: store.StateNew, MsgKeys: []string{"k1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := jsonReq(h, http.MethodPost, "/api/items/pending:k1/dismiss", `{}`,
+		ut.Header{Key: "X-Board-Token", Value: testToken},
+		ut.Header{Key: "X-Board-Origin", Value: "mcp"})
+	if w.Code != 200 {
+		t.Fatalf("dismiss: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = jsonReq(h, http.MethodPost, "/api/items/pending:k1/reopen", `{}`,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 {
+		t.Fatalf("reopen: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("audit lines=%d, want 2: %s", len(lines), raw)
+	}
+	var first, second audit.Event
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &second); err != nil {
+		t.Fatal(err)
+	}
+	if first.Action != "dismiss" || first.Origin != "mcp" {
+		t.Fatalf("mcp header audit=%+v", first)
+	}
+	if second.Action != "reopen" || second.Origin != "ui" {
+		t.Fatalf("absent header audit=%+v", second)
+	}
+}
+
+// TestMCPOriginEnforcedByDaemonConfig：daemon 按当前配置复核 mcp 来源的
+// reply；ui（缺省头）不受 mcp 白名单约束。
+func TestMCPOriginEnforcedByDaemonConfig(t *testing.T) {
+	// allow_send=false：mcp 来源 403，ui 缺省来源仍放行。
+	_, h := newTestAPIWithConfig(t, testToken, nil, appconf.Mcp{AllowSend: false})
+	w := jsonReq(h, http.MethodPost, "/api/reply", `{"chatID":"g1","text":"hi"}`,
+		ut.Header{Key: "X-Board-Token", Value: testToken},
+		ut.Header{Key: "X-Board-Origin", Value: "mcp"})
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "mcp.allow_send") {
+		t.Fatalf("allow_send=false: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = jsonReq(h, http.MethodPost, "/api/reply", `{"chatID":"g1","text":"hi"}`,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 {
+		t.Fatalf("ui default origin must ignore allow_send: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// allow_send=true 但会话不在白名单：mcp 来源 403，ui 仍放行。
+	_, h = newTestAPIWithConfig(t, testToken, nil,
+		appconf.Mcp{AllowSend: true, SendAllowlist: []string{"other-chat"}})
+	w = jsonReq(h, http.MethodPost, "/api/reply", `{"chatID":"g1","text":"hi"}`,
+		ut.Header{Key: "X-Board-Token", Value: testToken},
+		ut.Header{Key: "X-Board-Origin", Value: "mcp"})
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "mcp.send_allowlist") {
+		t.Fatalf("non-allowlisted chat: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = jsonReq(h, http.MethodPost, "/api/reply", `{"chatID":"g1","text":"hi"}`,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 {
+		t.Fatalf("ui default origin must ignore mcp allowlist: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// 精确命中白名单：mcp 来源放行。
+	_, h = newTestAPIWithConfig(t, testToken, nil,
+		appconf.Mcp{AllowSend: true, SendAllowlist: []string{"g1"}})
+	w = jsonReq(h, http.MethodPost, "/api/reply", `{"chatID":"g1","text":"hi"}`,
+		ut.Header{Key: "X-Board-Token", Value: testToken},
+		ut.Header{Key: "X-Board-Origin", Value: "mcp"})
+	if w.Code != 200 {
+		t.Fatalf("allowlisted mcp origin: code=%d body=%s", w.Code, w.Body.String())
 	}
 }
 

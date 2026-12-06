@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	bizerr "github.com/oekit/pkg/errors"
+
 	"lanxin-board/internal/appconf"
 	"lanxin-board/internal/audit"
 	"lanxin-board/internal/events"
@@ -99,14 +101,14 @@ func seedPending(t *testing.T, st *store.Store) string {
 func TestItemActionTransitions(t *testing.T) {
 	svc, _, st := newService(t)
 	id := seedPending(t, st)
-	if err := svc.ItemAction(context.Background(), id, "dismiss"); err != nil {
+	if err := svc.ItemAction(context.Background(), id, "dismiss", "ui"); err != nil {
 		t.Fatal(err)
 	}
 	it, _ := st.GetItem(context.Background(), id)
 	if it.State != store.StateDismissed {
 		t.Fatalf("state=%s", it.State)
 	}
-	if err := svc.ItemAction(context.Background(), id, "reopen"); err != nil {
+	if err := svc.ItemAction(context.Background(), id, "reopen", "ui"); err != nil {
 		t.Fatal(err)
 	}
 	it, _ = st.GetItem(context.Background(), id)
@@ -120,7 +122,7 @@ func TestItemActionTransitions(t *testing.T) {
 func TestItemActionAuditCarriesChatInfo(t *testing.T) {
 	svc, _, st, auditPath := newServiceWithAudit(t)
 	id := seedPending(t, st)
-	if err := svc.ItemAction(context.Background(), id, "done"); err != nil {
+	if err := svc.ItemAction(context.Background(), id, "done", "ui"); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(auditPath)
@@ -138,14 +140,44 @@ func TestItemActionAuditCarriesChatInfo(t *testing.T) {
 	if ev.Action != "done" || ev.ChatID != "p1" || ev.ChatName != "王杰东" || ev.MsgID != id {
 		t.Fatalf("审计事件缺少会话信息: %+v", ev)
 	}
+	if ev.Origin != "ui" {
+		t.Fatalf("默认来源必须是 ui: %+v", ev)
+	}
 	if res, err := svc.VerifyAudit(); err != nil || !res.OK {
 		t.Fatalf("audit verify=%+v err=%v", res, err)
 	}
 }
 
+// TestItemActionAuditOriginMCP：HTTP 层显式携带 mcp 时审计必须记录 mcp；
+// 空来源（直接调用）归一为 ui，不允许出现第三种 origin。
+func TestItemActionAuditOriginMCP(t *testing.T) {
+	svc, _, st, auditPath := newServiceWithAudit(t)
+	id := seedPending(t, st)
+	ctx := context.Background()
+	if err := svc.ItemAction(ctx, id, "dismiss", "mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ItemAction(ctx, id, "reopen", ""); err != nil {
+		t.Fatal(err)
+	}
+	evs := readAuditEvents(t, auditPath)
+	if len(evs) != 2 {
+		t.Fatalf("audit events=%d, want 2", len(evs))
+	}
+	if evs[0].Origin != "mcp" || evs[0].Action != "dismiss" {
+		t.Fatalf("mcp origin not recorded: %+v", evs[0])
+	}
+	if evs[1].Origin != "ui" || evs[1].Action != "reopen" {
+		t.Fatalf("empty origin must normalize to ui: %+v", evs[1])
+	}
+	if err := svc.ItemAction(ctx, id, "dismiss", "robot"); err == nil {
+		t.Fatal("unknown origin must be rejected")
+	}
+}
+
 func TestReplyGroupRequiresConfirm(t *testing.T) {
 	svc, fl, _ := newService(t)
-	_, err := svc.Reply(context.Background(), ReplyReq{ChatID: "g1", IsGroup: true, Text: "hi"})
+	_, err := svc.Reply(context.Background(), ReplyReq{ChatID: "g1", IsGroup: true, Text: "hi"}, "ui")
 	if err == nil {
 		t.Fatal("group reply without confirm must fail")
 	}
@@ -157,7 +189,7 @@ func TestReplyGroupRequiresConfirm(t *testing.T) {
 func TestReplyMarksItemDoneAndAudits(t *testing.T) {
 	svc, fl, st := newService(t)
 	id := seedPending(t, st)
-	msgID, err := svc.Reply(context.Background(), ReplyReq{ChatID: "p1", ChatName: "王杰东", Text: "在的"})
+	msgID, err := svc.Reply(context.Background(), ReplyReq{ChatID: "p1", ChatName: "王杰东", Text: "在的"}, "ui")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,13 +206,110 @@ func TestReplyMarksItemDoneAndAudits(t *testing.T) {
 	}
 }
 
+// TestReplyMCPOriginEnforcesDaemonConfig：MCP 进程内的工具/白名单是启动时
+// 快照，daemon 必须在每次 mcp 来源的发送前按当前配置复核；ui 来源不受
+// 白名单限制（网页由用户直接操作）。
+func TestReplyMCPOriginEnforcesDaemonConfig(t *testing.T) {
+	svc, fl, _ := newService(t)
+	ctx := context.Background()
+	req := ReplyReq{ChatID: "p1", ChatName: "王杰东", Text: "在的"}
+
+	// allow_send=false：拒绝且不发送。
+	_, err := svc.Reply(ctx, req, "mcp")
+	assertForbidden(t, err, "mcp.allow_send")
+	if len(fl.sent) != 0 {
+		t.Fatalf("denied mcp reply must not send: %v", fl.sent)
+	}
+
+	// allow_send=true 但会话不在白名单：拒绝且不发送。
+	svc.cfg.Mcp = appconf.Mcp{AllowSend: true, SendAllowlist: []string{"other-chat"}}
+	_, err = svc.Reply(ctx, req, "mcp")
+	assertForbidden(t, err, "mcp.send_allowlist")
+	if len(fl.sent) != 0 {
+		t.Fatalf("non-allowlisted mcp reply must not send: %v", fl.sent)
+	}
+
+	// ui 来源忽略白名单（配置仍为 allow_send=true/other-chat）。
+	if _, err := svc.Reply(ctx, req, "ui"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fl.sent) != 1 {
+		t.Fatalf("ui reply must send regardless of mcp allowlist: %v", fl.sent)
+	}
+
+	// 白名单精确命中后才允许 mcp 发送。
+	svc.cfg.Mcp = appconf.Mcp{AllowSend: true, SendAllowlist: []string{"p1"}}
+	if _, err := svc.Reply(ctx, req, "mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fl.sent) != 2 {
+		t.Fatalf("allowlisted mcp reply must send: %v", fl.sent)
+	}
+}
+
+// TestReplyMCPOriginNilConfigFailsClosed：没有配置对象时 mcp 来源必须
+// fail-closed 而不是 panic；ui 来源不读取 cfg，仍可发送。
+func TestReplyMCPOriginNilConfigFailsClosed(t *testing.T) {
+	svc, fl, _ := newService(t)
+	svc.cfg = nil
+	ctx := context.Background()
+	req := ReplyReq{ChatID: "p1", Text: "在的"}
+	_, err := svc.Reply(ctx, req, "mcp")
+	assertForbidden(t, err, "mcp.allow_send")
+	if len(fl.sent) != 0 {
+		t.Fatal("nil cfg must not send for mcp origin")
+	}
+	if _, err := svc.Reply(ctx, req, "ui"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fl.sent) != 1 {
+		t.Fatal("ui origin must not depend on cfg")
+	}
+}
+
+// TestReplyAuditOrigin：失败（被拒绝）与成功路径都要记录来源。
+func TestReplyAuditOrigin(t *testing.T) {
+	svc, _, _, auditPath := newServiceWithAudit(t)
+	ctx := context.Background()
+	req := ReplyReq{ChatID: "p1", ChatName: "王杰东", Text: "在的"}
+
+	// 拒绝路径（allow_send=false）。
+	_, err := svc.Reply(ctx, req, "mcp")
+	assertForbidden(t, err, "mcp.allow_send")
+	evs := readAuditEvents(t, auditPath)
+	if len(evs) != 1 || evs[0].Origin != "mcp" || evs[0].Result != "error" || evs[0].ErrCode != 403 {
+		t.Fatalf("denied reply audit=%+v", evs)
+	}
+
+	// 成功路径。
+	svc.cfg.Mcp = appconf.Mcp{AllowSend: true, SendAllowlist: []string{"p1"}}
+	if _, err := svc.Reply(ctx, req, "mcp"); err != nil {
+		t.Fatal(err)
+	}
+	evs = readAuditEvents(t, auditPath)
+	if len(evs) != 2 || evs[1].Origin != "mcp" || evs[1].Result != "ok" || evs[1].MsgID == "" {
+		t.Fatalf("success reply audit=%+v", evs)
+	}
+}
+
 func TestRevokeAudits(t *testing.T) {
 	svc, fl, _ := newService(t)
-	if err := svc.Revoke(context.Background(), RevokeReq{MsgID: "msg-1", ChatID: "p1"}); err != nil {
+	if err := svc.Revoke(context.Background(), RevokeReq{MsgID: "msg-1", ChatID: "p1"}, "ui"); err != nil {
 		t.Fatal(err)
 	}
 	if len(fl.revoke) != 1 || fl.revoke[0] != "msg-1" {
 		t.Fatalf("revoke=%v", fl.revoke)
+	}
+}
+
+func TestRevokeAuditOrigin(t *testing.T) {
+	svc, _, _, auditPath := newServiceWithAudit(t)
+	if err := svc.Revoke(context.Background(), RevokeReq{MsgID: "msg-1", ChatID: "p1"}, "mcp"); err != nil {
+		t.Fatal(err)
+	}
+	evs := readAuditEvents(t, auditPath)
+	if len(evs) != 1 || evs[0].Action != "revoke" || evs[0].Origin != "mcp" || evs[0].Result != "ok" {
+		t.Fatalf("revoke audit=%+v", evs)
 	}
 }
 
@@ -281,5 +410,45 @@ func TestPruneUsesRetentionDays(t *testing.T) {
 	}
 	if len(msgs) != 0 {
 		t.Fatalf("old messages must be pruned, got %d", len(msgs))
+	}
+}
+
+// readAuditEvents 读取审计链的全部事件（测试断言来源/结果/错误码）。
+func readAuditEvents(t *testing.T, path string) []audit.Event {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(raw)) == "" {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	evs := make([]audit.Event, 0, len(lines))
+	for _, line := range lines {
+		var ev audit.Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, ev)
+	}
+	return evs
+}
+
+// assertForbidden 断言 err 是 HTTP 403 的 BizError 且原因含 want。
+func assertForbidden(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected 403 error containing %q", want)
+	}
+	be, ok := bizerr.AsBizError(err)
+	if !ok {
+		t.Fatalf("expected BizError, got %T: %v", err, err)
+	}
+	if be.HTTPCode != 403 {
+		t.Fatalf("http code=%d, want 403: %v", be.HTTPCode, err)
+	}
+	if !strings.Contains(be.Message, want) {
+		t.Fatalf("message %q does not contain %q", be.Message, want)
 	}
 }

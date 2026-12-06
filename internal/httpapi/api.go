@@ -123,12 +123,48 @@ func (a *API) authMW() app.HandlerFunc {
 			abortJSON(c, 401, "unauthorized")
 			return
 		}
+		// 来源头对所有 /api 路由统一校验：非法值直接 400，避免读接口
+		// 静默忽略一个本该被拒绝的写请求头（写 handler 仍会再解析一次）。
+		if _, ok := requestOrigin(c); !ok {
+			abortJSON(c, 400, "X-Board-Origin 只能是 ui 或 mcp")
+			return
+		}
 		c.Next(ctx)
 	}
 }
 
 func abortJSON(c *app.RequestContext, code int, msg string) {
 	c.AbortWithStatusJSON(code, map[string]any{"code": code, "message": msg})
+}
+
+// X-Board-Origin 的合法取值（spec §7.9 审计来源）。
+const (
+	originUI  = "ui"
+	originMCP = "mcp"
+)
+
+// requestOrigin 解析 X-Board-Origin 请求头：缺省视为 ui（网页），MCP 客户端
+// 显式发送 mcp。只接受这两个精确值；其他非空值返回 ok=false，调用方按 400
+// 拒绝（审计来源不允许第三态，也不接受大小写/空白变体）。
+func requestOrigin(c *app.RequestContext) (string, bool) {
+	switch origin := string(c.Request.Header.Peek("X-Board-Origin")); origin {
+	case "":
+		return originUI, true
+	case originUI, originMCP:
+		return origin, true
+	default:
+		return "", false
+	}
+}
+
+// originOrFail 解析来源；非法时写入 400 响应并返回 ok=false。
+func originOrFail(c *app.RequestContext) (string, bool) {
+	origin, ok := requestOrigin(c)
+	if !ok {
+		mw.ErrorResp(c, 400, "X-Board-Origin 只能是 ui 或 mcp")
+		return "", false
+	}
+	return origin, true
 }
 
 // hostAllowlist 构造 Host 白名单：配置的 host:port 或裸主机名，外加同一
@@ -293,7 +329,11 @@ func (a *API) postReauthorize(_ context.Context, c *app.RequestContext) {
 
 func (a *API) itemAction(action string) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
-		if err := a.svc.ItemAction(ctx, c.Param("id"), action); err != nil {
+		origin, ok := originOrFail(c)
+		if !ok {
+			return
+		}
+		if err := a.svc.ItemAction(ctx, c.Param("id"), action, origin); err != nil {
 			mw.Fail(ctx, c, err)
 			return
 		}
@@ -302,12 +342,16 @@ func (a *API) itemAction(action string) app.HandlerFunc {
 }
 
 func (a *API) postReply(ctx context.Context, c *app.RequestContext) {
+	origin, ok := originOrFail(c)
+	if !ok {
+		return
+	}
 	var req service.ReplyReq
 	if err := validatorh.BindJSON(c, &req); err != nil {
 		mw.ErrorResp(c, 400, err.Error())
 		return
 	}
-	msgID, err := a.svc.Reply(ctx, req)
+	msgID, err := a.svc.Reply(ctx, req, origin)
 	if err != nil {
 		mw.Fail(ctx, c, err)
 		return
@@ -316,12 +360,16 @@ func (a *API) postReply(ctx context.Context, c *app.RequestContext) {
 }
 
 func (a *API) postRevoke(ctx context.Context, c *app.RequestContext) {
+	origin, ok := originOrFail(c)
+	if !ok {
+		return
+	}
 	var req service.RevokeReq
 	if err := validatorh.BindJSON(c, &req); err != nil {
 		mw.ErrorResp(c, 400, err.Error())
 		return
 	}
-	if err := a.svc.Revoke(ctx, req); err != nil {
+	if err := a.svc.Revoke(ctx, req, origin); err != nil {
 		mw.Fail(ctx, c, err)
 		return
 	}
