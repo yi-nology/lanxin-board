@@ -81,6 +81,10 @@ make install    # 构建后安装到 ~/.local/bin
 make dist       # 生成 darwin/linux × amd64/arm64 发布包
 ```
 
+安装/打包脚本基于 [shellkit](https://github.com/yi-nology/shellkit)（vendored 在
+`third_party/shellkit`，MIT）：日志走 stderr、stdout 只给数据、文件原子写入；
+`--dry-run` 会同时设置 `SHELLKIT_DRY_RUN=1` 与 `SHELLKIT_DRY_RUN_FILES=1`。
+
 ### 手动安装（最短路径）
 
 ```bash
