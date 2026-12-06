@@ -192,6 +192,16 @@ function token() {
   return localStorage.getItem(TOKEN_KEY) || '';
 }
 
+function hasStoredToken() {
+  try {
+    return Boolean(localStorage.getItem(TOKEN_KEY));
+  } catch {
+    return false;
+  }
+}
+
+let boardUnauthorized = false;
+
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     ...opts,
@@ -202,6 +212,12 @@ async function api(path, opts = {}) {
     body = await res.json();
   } catch {
     body = {};
+  }
+  if (res.status === 401) {
+    boardUnauthorized = true;
+    if (typeof document !== 'undefined') renderBanners();
+  } else if (res.ok && body.code === 0) {
+    boardUnauthorized = false;
   }
   if (!res.ok || body.code !== 0) throw new Error(body.message || `HTTP ${res.status}`);
   return body.data;
@@ -445,7 +461,7 @@ async function refresh() {
     if (view.tab === 'activity') loadActivity();
     if (view.tab === 'mcp') loadMcp();
   } catch (e) {
-    setStatus('加载失败：' + e.message);
+    setStatus(boardUnauthorized ? '未授权：请在设置中粘贴令牌' : '加载失败：' + e.message);
   }
 }
 
@@ -724,7 +740,10 @@ function renderHeader() {
 function renderBanners() {
   const auth = state.auth || {};
   const banner = document.getElementById('auth-banner');
-  if (auth.needsAuth) {
+  if (boardUnauthorized) {
+    banner.textContent = '未授权：请使用 daemon 启动时打印的带 #k= 的链接打开看板，或在「设置 → 本机访问令牌」粘贴 token。';
+    banner.classList.remove('hidden');
+  } else if (auth.needsAuth) {
     banner.textContent = '蓝信授权即将/已经过期，请到「设置」重新授权。';
     banner.classList.remove('hidden');
   } else {
@@ -746,7 +765,9 @@ function renderDigest() {
   const content = document.getElementById('digest-content');
   const status = document.getElementById('digest-status');
   const btn = document.getElementById('digest-generate');
+  const copy = document.getElementById('digest-copy');
   if (!content || !status || !btn) return;
+  if (copy) copy.disabled = !(digestResult && digestResult.markdown);
   if (digestResult) {
     content.textContent = String(digestResult.markdown || '');
   } else if (!digestLoading) {
@@ -881,8 +902,11 @@ function renderAttention() {
   document.getElementById('count-all').textContent = attentionItems.length || '';
   document.getElementById('count-mention').textContent = attentionItems.filter(i => i.kind === 'mention').length || '';
   document.getElementById('count-alert').textContent = attentionItems.filter(i => i.kind === 'alert').length || '';
-  document.querySelectorAll('.chips .chip').forEach(chip => {
-    if (chip.dataset.kind) chip.classList.toggle('active', chip.dataset.kind === view.kind);
+  document.querySelectorAll('#tab-attention .chips .chip').forEach(chip => {
+    if (!chip.dataset.kind) return;
+    const on = chip.dataset.kind === view.kind;
+    chip.classList.toggle('active', on);
+    chip.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
   const groupBtn = document.getElementById('attention-group-toggle');
   if (groupBtn) {
@@ -1041,7 +1065,9 @@ function renderPending() {
   document.getElementById('count-pending-closed').textContent = counts.closed || '';
   document.getElementById('count-pending-none').textContent = counts.none || '';
   document.querySelectorAll('#pending-filters .chip').forEach(chip => {
-    chip.classList.toggle('active', chip.dataset.verdict === view.pendingVerdict);
+    const on = chip.dataset.verdict === view.pendingVerdict;
+    chip.classList.toggle('active', on);
+    chip.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
   const hint = document.getElementById('pending-hint');
   hint.textContent = pendingItems.length
@@ -1117,6 +1143,7 @@ function pendingCard(item) {
   const actions = el('div', 'pending-actions');
   const counter = el('span', 'char-count', savedDraft ? `${savedDraft.length} 字` : '0 字');
   const send = el('button', 'btn btn-primary', '发送');
+  send.disabled = !input.value.trim();
   const suggest = el('button', 'btn suggest-btn', 'AI 建议');
   suggest.type = 'button';
   suggest.title = '基于最近消息生成候选回复（仅填入输入框）';
@@ -1132,6 +1159,7 @@ function pendingCard(item) {
   actions.appendChild(done);
   input.addEventListener('input', () => {
     counter.textContent = `${input.value.length} 字`;
+    send.disabled = !input.value.trim();
     if (input.value) pendingDrafts.set(draftKey, input.value);
     else pendingDrafts.delete(draftKey);
   });
@@ -1165,7 +1193,7 @@ function pendingCard(item) {
       }
       refresh();
     } catch (e) {
-      send.disabled = false;
+      send.disabled = !input.value.trim();
       toast('发送失败：' + e.message, 'error');
     }
   };
@@ -1411,21 +1439,23 @@ function messageCard(m) {
 function renderSettings() {
   const auth = state.auth || {};
   const left = daysLeft(auth.refreshExpiry);
-  document.getElementById('auth-status').textContent =
-    `refresh 到期：${fmtTime(auth.refreshExpiry) || '-'}${left === null ? '' : `（剩余 ${Math.max(0, left)} 天）`} · ${auth.needsAuth ? '需要重新授权' : '正常'}`;
+  document.getElementById('auth-status').textContent = boardUnauthorized
+    ? '未授权，无法读取蓝信授权状态'
+    : `refresh 到期：${fmtTime(auth.refreshExpiry) || '-'}${left === null ? '' : `（剩余 ${Math.max(0, left)} 天）`} · ${auth.needsAuth ? '需要重新授权' : '正常'}`;
   const sync = state.sync || {};
-  document.getElementById('sync-status').textContent =
-    `最近同步：${fmtTime(sync.lastTick) || '-'}${sync.lastErr ? ` · 异常：${sync.lastErr}` : ' · 正常'}`;
+  document.getElementById('sync-status').textContent = boardUnauthorized
+    ? '未授权，无法读取同步状态'
+    : `最近同步：${fmtTime(sync.lastTick) || '-'}${sync.lastErr ? ` · 异常：${sync.lastErr}` : ' · 正常'}`;
   const info = document.getElementById('version-info');
   if (health) {
     const modules = Array.isArray(health.oekit_versions) ? health.oekit_versions.length : (health.oekit_modules || 0);
     info.textContent = `版本 ${health.version || 'dev'} · oekit 模块 ${modules} 个`;
   } else {
-    info.textContent = '版本信息加载中…';
+    info.textContent = boardUnauthorized ? '未授权，无法加载版本信息' : '版本信息加载中…';
   }
   const llmLine = document.getElementById('llm-status');
   if (llmLine) {
-    if (!llmStatus) llmLine.textContent = '状态加载中…';
+    if (!llmStatus) llmLine.textContent = boardUnauthorized ? '未授权，无法加载 LLM 状态' : '状态加载中…';
     else if (!llmStatus.enabled) llmLine.textContent = '未配置（设置 LANXIN_BOARD_LLM_KEY 后重启 daemon）';
     else llmLine.textContent = `已启用 · ${llmStatus.model || '-'} · 今日 ${llmStatus.used_today || 0}/${llmStatus.daily_call_budget || 0} 次`;
   }
@@ -1433,6 +1463,58 @@ function renderSettings() {
   if (notifyToggle) notifyToggle.checked = notificationsEnabled();
   const notifyStatus = document.getElementById('notify-status');
   if (notifyStatus) notifyStatus.textContent = notificationsEnabled() ? '已开启：仅在有新待回复时提示' : '未开启';
+  const tokenLine = document.getElementById('token-status');
+  if (tokenLine) {
+    tokenLine.textContent = hasStoredToken()
+      ? '已保存本机令牌'
+      : '未保存：看板 API 需要令牌，请从 daemon 启动输出获取';
+  }
+}
+
+// 本机访问令牌恢复：令牌只写 localStorage，不发往任何第三方；保存前先
+// 用 /api/state 校验，避免把错误值存下来后反复 401。
+async function saveBoardToken() {
+  const input = document.getElementById('token-input');
+  const btn = document.getElementById('token-save');
+  const value = input ? input.value.trim() : '';
+  if (!value) {
+    toast('请输入 board-token', 'error');
+    if (input) input.focus();
+    return;
+  }
+  const old = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '校验中…';
+  }
+  try {
+    const res = await fetch('/api/state', { headers: { 'X-Board-Token': value } });
+    if (!res.ok) {
+      toast('令牌无效或 daemon 未运行', 'error');
+      return;
+    }
+    localStorage.setItem(TOKEN_KEY, value);
+    if (input) input.value = '';
+    toast('令牌已保存，正在重载', 'ok');
+    setTimeout(() => location.reload(), 300);
+  } catch (e) {
+    toast('校验失败：' + e.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = old || '保存并重载';
+    }
+  }
+}
+
+function clearBoardToken() {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // 隐私模式下忽略。
+  }
+  toast('已清除本机令牌', 'info');
+  setTimeout(() => location.reload(), 200);
 }
 
 let refreshTimer = 0;
@@ -1522,6 +1604,7 @@ function boot() {
   // 只看关注页的筛选 chips，避免误绑到待回复页的分诊 chips。
   document.querySelectorAll('#tab-attention .chips .chip').forEach(chip => {
     chip.classList.toggle('active', chip.dataset.kind === view.kind);
+    chip.setAttribute('aria-pressed', chip.dataset.kind === view.kind ? 'true' : 'false');
     chip.onclick = () => {
       view.kind = chip.dataset.kind;
       view.attentionLimit = ATTENTION_PAGE;
@@ -1570,18 +1653,40 @@ function boot() {
     view.activityLimit += ACTIVITY_PAGE;
     renderActivity();
   };
-  document.getElementById('refresh-now').onclick = () => refresh();
+  document.getElementById('refresh-now').onclick = async () => {
+    const btn = document.getElementById('refresh-now');
+    if (btn.disabled) return;
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '刷新中…';
+    btn.setAttribute('aria-busy', 'true');
+    try {
+      await refresh();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = old || '刷新';
+      btn.removeAttribute('aria-busy');
+    }
+  };
   document.getElementById('mcp-copy').onclick = () => {
     if (mcpInfo && !mcpInfo.error) copyText(mcpConfigSnippet(mcpInfo), document.getElementById('mcp-copy'));
   };
   document.getElementById('reauth').onclick = () => api('/api/auth/reauthorize', { method: 'POST', body: '{}' })
     .then(data => toast(data && data.started ? '已发起授权，请在弹出的浏览器里完成' : 'daemon 未装配重授权流程', data && data.started ? 'info' : 'error'))
     .catch(e => toast(e.message, 'error'));
+  document.getElementById('token-save').onclick = saveBoardToken;
+  document.getElementById('token-clear').onclick = clearBoardToken;
   document.getElementById('scan-now').onclick = () => api('/api/scan', { method: 'POST', body: '{}' })
     .then(() => { toast('同步完成', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
   document.getElementById('scan-full').onclick = () => api('/api/scan', { method: 'POST', body: JSON.stringify({ fullDays: 7 }) })
     .then(() => { toast('已重建 7 天基线', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
   document.getElementById('digest-generate').onclick = () => generateDigest(Boolean(digestResult));
+  document.getElementById('digest-copy').onclick = () => {
+    if (!digestResult || !digestResult.markdown) return;
+    copyText(String(digestResult.markdown), document.getElementById('digest-copy'))
+      .then(() => toast('总结已复制', 'ok'))
+      .catch(() => toast('复制失败', 'error'));
+  };
   document.getElementById('notify-toggle').checked = notificationsEnabled();
   document.getElementById('notify-toggle').onchange = toggleNotifications;
   document.addEventListener('keydown', e => {

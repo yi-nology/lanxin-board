@@ -210,6 +210,7 @@ test('overview digest panel renders plain text and never auto-calls', () => {
   const css = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
   assert.ok(html.includes('id="digest-content"'), 'missing digest content panel');
   assert.ok(html.includes('id="digest-generate"'), 'missing digest button');
+  assert.ok(html.includes('id="digest-copy"'), 'missing digest copy button');
   assert.ok(html.includes('id="digest-status"'), 'missing digest status line');
   assert.ok(css.includes('.digest-content') && css.includes('white-space: pre-wrap'), 'digest text must pre-wrap');
   assert.ok(src.includes("api('/api/digest'"), 'missing /api/digest call');
@@ -253,6 +254,21 @@ test('app.js wires toasts, notifications, LLM status and MCP resources', () => {
   assert.ok(src.includes('maybeNotifyPending'), 'missing pending notification check');
   assert.ok(src.includes('mcp-resources'), 'missing MCP resources render');
   assert.ok(!src.includes('alert('), 'use toast instead of blocking alert');
+});
+
+// 令牌缺失/失效时不能只留一行 "加载失败"：必须给出可操作的恢复入口，
+// 且令牌只能写本机 localStorage，保存前先校验。
+test('app.js recovers from a missing or invalid board token', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="token-input"'), 'missing token input');
+  assert.ok(html.includes('id="token-save"'), 'missing token save button');
+  assert.ok(src.includes('res.status === 401'), '401 must be detected');
+  assert.ok(src.includes('boardUnauthorized'), 'missing unauthorized banner state');
+  assert.ok(src.includes('saveBoardToken'), 'missing token save flow');
+  assert.ok(src.includes('hasStoredToken'), 'missing token presence check');
+  assert.ok(src.includes("fetch('/api/state'"), 'token must be validated before saving');
+  assert.ok(!src.includes('innerHTML'), 'token UI must not use innerHTML');
 });
 
 test('verdictLabel maps triage verdicts', () => {

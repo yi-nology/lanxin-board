@@ -40,6 +40,7 @@
         <h2>今日总结</h2>
         <div class="digest-actions">
           <span id="digest-status" class="hint" aria-live="polite">尚未生成</span>
+          <button id="digest-copy" class="btn" disabled>复制</button>
           <button id="digest-generate" class="btn btn-primary">生成总结</button>
         </div>
       </div>
@@ -70,9 +71,9 @@
   <section id="tab-attention" class="tab hidden">
     <div class="toolbar">
       <div class="chips" role="group" aria-label="筛选关注类型">
-        <button data-kind="all" class="chip active">全部 <span id="count-all"></span></button>
-        <button data-kind="mention" class="chip">@我 <span id="count-mention"></span></button>
-        <button data-kind="alert" class="chip">告警 <span id="count-alert"></span></button>
+        <button data-kind="all" class="chip active" aria-pressed="true">全部 <span id="count-all"></span></button>
+        <button data-kind="mention" class="chip" aria-pressed="false">@我 <span id="count-mention"></span></button>
+        <button data-kind="alert" class="chip" aria-pressed="false">告警 <span id="count-alert"></span></button>
       </div>
       <input id="attention-search" class="search" type="search" placeholder="搜索会话或内容…" aria-label="搜索关注条目">
       <select id="attention-sort" class="select" aria-label="排序方式">
@@ -90,11 +91,11 @@
   <section id="tab-pending" class="tab hidden">
     <div class="toolbar">
       <div class="chips" id="pending-filters" role="group" aria-label="筛选分诊结果">
-        <button data-verdict="all" class="chip active">全部 <span id="count-pending-all"></span></button>
-        <button data-verdict="needs_reply" class="chip">需回复 <span id="count-pending-needs"></span></button>
-        <button data-verdict="fyi" class="chip">知会 <span id="count-pending-fyi"></span></button>
-        <button data-verdict="closed" class="chip">已结束 <span id="count-pending-closed"></span></button>
-        <button data-verdict="none" class="chip">未分诊 <span id="count-pending-none"></span></button>
+        <button data-verdict="all" class="chip active" aria-pressed="true">全部 <span id="count-pending-all"></span></button>
+        <button data-verdict="needs_reply" class="chip" aria-pressed="false">需回复 <span id="count-pending-needs"></span></button>
+        <button data-verdict="fyi" class="chip" aria-pressed="false">知会 <span id="count-pending-fyi"></span></button>
+        <button data-verdict="closed" class="chip" aria-pressed="false">已结束 <span id="count-pending-closed"></span></button>
+        <button data-verdict="none" class="chip" aria-pressed="false">未分诊 <span id="count-pending-none"></span></button>
       </div>
       <span id="pending-hint" class="hint"></span>
       <span id="pending-llm-hint" class="hint" aria-live="polite"></span>
@@ -154,6 +155,16 @@
   <section id="tab-settings" class="tab hidden">
     <div class="settings-grid">
       <section class="panel">
+        <h2>本机访问令牌</h2>
+        <p id="token-status" class="setting-line">-</p>
+        <p class="muted">令牌只保存在本机浏览器 localStorage，不会上传。可从 daemon 启动输出里带 <code>#k=</code> 的链接获取，或读取 <code>~/.lanxin-board/board-token</code>。</p>
+        <div class="btn-row">
+          <input id="token-input" class="search token-input" type="password" placeholder="粘贴 board-token" autocomplete="off" aria-label="本机访问令牌">
+          <button id="token-save" class="btn btn-primary">保存并重载</button>
+          <button id="token-clear" class="btn btn-danger">清除令牌</button>
+        </div>
+      </section>
+      <section class="panel">
         <h2>蓝信授权</h2>
         <p id="auth-status" class="setting-line">-</p>
         <p class="muted">refresh token 到期后无法自动续期，需要重新授权。</p>
@@ -182,7 +193,7 @@
         <h2>关于</h2>
         <p id="version-info" class="setting-line">-</p>
         <p class="muted">本地运行，仅监听 127.0.0.1；所有消息渲染走纯文本，链接仅允许 http/https。</p>
-        <p class="muted">快捷键：⌘/Ctrl+K 搜索关注 · r 刷新数据。</p>
+        <p class="muted">快捷键：⌘/Ctrl+K 搜索关注 · r 刷新数据 · 回复框内 ⌘/Ctrl+Enter 发送。</p>
       </section>
     </div>
   </section>
