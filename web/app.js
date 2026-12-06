@@ -382,6 +382,9 @@ const PREF = {
   tab: 'lb.tab',
 };
 const groupState = new Map();
+// 跨刷新/筛选保留快捷回复草稿；键含 lastSeen，会话来了新消息后旧草稿不
+// 会自动套到新内容上。
+const pendingDrafts = new Map();
 const view = {
   tab: 'overview',
   kind: 'all',
@@ -1041,8 +1044,8 @@ function renderPending() {
       const v = drafts.get(t.dataset.itemId);
       if (v === undefined) return;
       t.value = v;
-      const send = t.parentElement && t.parentElement.querySelector('button');
-      if (send) send.disabled = false;
+      const send = t.parentElement && t.parentElement.querySelector('.pending-actions .btn-primary');
+      if (send) send.disabled = !t.value.trim();
       const counter = t.parentElement && t.parentElement.querySelector('.char-count');
       if (counter) counter.textContent = `${t.value.length} 字`;
     });
@@ -1063,6 +1066,9 @@ function pendingCard(item) {
 
   const input = el('textarea', 'pending-reply');
   input.dataset.itemId = item.id; // 供 render() 刷新前后按条目标识找回草稿
+  const draftKey = `${item.id}|${item.lastSeen || ''}`;
+  const savedDraft = pendingDrafts.get(draftKey) || '';
+  input.value = savedDraft;
   input.placeholder = item.isGroup ? '快捷回复（群聊发送前会二次确认）' : '快捷回复…';
   if (item.llmSuggestions.length) {
     const box = el('div', 'suggestions');
@@ -1081,7 +1087,7 @@ function pendingCard(item) {
     card.appendChild(box);
   }
   const actions = el('div', 'pending-actions');
-  const counter = el('span', 'char-count', '0 字');
+  const counter = el('span', 'char-count', savedDraft ? `${savedDraft.length} 字` : '0 字');
   const send = el('button', 'btn btn-primary', '发送');
   const suggest = el('button', 'btn', 'AI 建议');
   suggest.type = 'button';
@@ -1096,7 +1102,11 @@ function pendingCard(item) {
   actions.appendChild(send);
   actions.appendChild(dismiss);
   actions.appendChild(done);
-  input.addEventListener('input', () => { counter.textContent = `${input.value.length} 字`; });
+  input.addEventListener('input', () => {
+    counter.textContent = `${input.value.length} 字`;
+    if (input.value) pendingDrafts.set(draftKey, input.value);
+    else pendingDrafts.delete(draftKey);
+  });
   input.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
@@ -1119,6 +1129,7 @@ function pendingCard(item) {
         }),
       });
       send.textContent = '已发送';
+      pendingDrafts.delete(draftKey);
       input.disabled = true;
       toast('已发送', 'ok');
       if (data && data.msgID) {

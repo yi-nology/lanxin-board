@@ -44,6 +44,8 @@ test('app.js subscribes to the named state SSE event', () => {
 test('app.js preserves reply drafts and collapses SSE replay bursts', () => {
   const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
   assert.ok(src.includes('data-item-id'), 'missing draft textarea data-item-id marker');
+  assert.ok(src.includes('pendingDrafts'), 'drafts must survive filter/full re-render');
+  assert.ok(src.includes('.pending-actions .btn-primary'), 'draft restore must target the send button, not AI suggest');
   assert.ok(src.includes('refreshDebounced'), 'missing debounced refresh helper');
   assert.ok(src.includes('replaying'), 'missing SSE replay window marker');
 });
