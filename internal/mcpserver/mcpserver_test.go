@@ -53,6 +53,10 @@ type fakeDaemon struct {
 	searchItems   []map[string]any
 	searchCode    int
 	searchMessage string
+
+	// 条目操作（done/reopen）的错误覆盖：code 非 0 时返回业务错误。
+	itemActionCode    int
+	itemActionMessage string
 }
 
 func newFakeDaemon(t *testing.T) *fakeDaemon {
@@ -81,6 +85,7 @@ func (fd *fakeDaemon) handle(w http.ResponseWriter, r *http.Request) {
 	activityOverride := fd.activity
 	searchOverride := fd.searchItems
 	searchCode, searchMessage := fd.searchCode, fd.searchMessage
+	itemActionCode, itemActionMessage := fd.itemActionCode, fd.itemActionMessage
 	fd.mu.Unlock()
 
 	if delay > 0 {
@@ -195,7 +200,14 @@ func (fd *fakeDaemon) handle(w http.ResponseWriter, r *http.Request) {
 			"messages": 4, "chatsActive": 2, "errors": 0, "itemChanges": 1,
 		}, "success")
 
-	case strings.HasPrefix(r.URL.Path, "/api/items/") && strings.HasSuffix(r.URL.Path, "/dismiss"):
+	case strings.HasPrefix(r.URL.Path, "/api/items/") &&
+		(strings.HasSuffix(r.URL.Path, "/dismiss") ||
+			strings.HasSuffix(r.URL.Path, "/done") ||
+			strings.HasSuffix(r.URL.Path, "/reopen")):
+		if itemActionCode != 0 {
+			writeEnvelope(w, http.StatusBadRequest, itemActionCode, nil, itemActionMessage)
+			return
+		}
 		writeEnvelope(w, http.StatusOK, 0, map[string]any{"ok": true}, "success")
 
 	case r.URL.Path == "/api/reply":
@@ -294,6 +306,13 @@ func (fd *fakeDaemon) setSearchError(code int, msg string) {
 	fd.searchCode, fd.searchMessage = code, msg
 }
 
+// setItemActionError 让 done/reopen/dismiss 返回业务错误。
+func (fd *fakeDaemon) setItemActionError(code int, msg string) {
+	fd.mu.Lock()
+	defer fd.mu.Unlock()
+	fd.itemActionCode, fd.itemActionMessage = code, msg
+}
+
 func (fd *fakeDaemon) lastRequest(t *testing.T) recordedRequest {
 	t.Helper()
 	fd.mu.Lock()
@@ -390,8 +409,8 @@ func TestWrapUntrustedNeutralizesDelimiters(t *testing.T) {
 
 func TestToolInfos(t *testing.T) {
 	off := ToolInfos(false)
-	if len(off) != 9 {
-		t.Fatalf("disabled allow_send: %d tools, want 9", len(off))
+	if len(off) != 10 {
+		t.Fatalf("disabled allow_send: %d tools, want 10", len(off))
 	}
 	for _, info := range off {
 		if info.Name == toolReply.Name {
@@ -399,16 +418,21 @@ func TestToolInfos(t *testing.T) {
 		}
 	}
 	on := ToolInfos(true)
-	if len(on) != 10 || on[len(on)-1].Name != toolReply.Name || !on[len(on)-1].Destructive {
+	if len(on) != 11 || on[len(on)-1].Name != toolReply.Name || !on[len(on)-1].Destructive {
 		t.Fatalf("enabled allow_send: %+v", on)
 	}
 	// 顺序与注册一致：只读工具在前，低危其次，危险最后。
 	want := []string{"lanxin_state", "lanxin_attention", "lanxin_pending", "lanxin_activity",
-		"lanxin_search", "lanxin_health", "lanxin_digest", "lanxin_refresh", "lanxin_dismiss", "lanxin_reply"}
+		"lanxin_search", "lanxin_health", "lanxin_digest", "lanxin_refresh", "lanxin_dismiss",
+		"lanxin_item_action", "lanxin_reply"}
 	for i, name := range want {
 		if on[i].Name != name {
 			t.Fatalf("tool[%d]=%q, want %q", i, on[i].Name, name)
 		}
+	}
+	// item_action 是低危变更：可写但非破坏性，且不能标成只读。
+	if itemAction := on[9]; itemAction.ReadOnly || itemAction.Destructive {
+		t.Fatalf("item_action flags=%+v", itemAction)
 	}
 }
 
@@ -732,6 +756,58 @@ func TestDismissTool(t *testing.T) {
 	}
 }
 
+func TestItemActionTool(t *testing.T) {
+	b, fd := newTestBoard(t, appconf.Mcp{})
+	ctx := context.Background()
+
+	// 校验失败不应触达 daemon。
+	if _, _, err := b.itemAction(ctx, nil, itemActionIn{Action: "done"}); err == nil ||
+		!strings.Contains(err.Error(), "itemID 不能为空") {
+		t.Fatalf("empty itemID err=%v", err)
+	}
+	for _, action := range []string{"", "dismiss", "DONE", " donex "} {
+		if _, _, err := b.itemAction(ctx, nil, itemActionIn{ItemID: "p1", Action: action}); err == nil ||
+			!strings.Contains(err.Error(), "action 只能是 done 或 reopen") {
+			t.Fatalf("action=%q err=%v", action, err)
+		}
+	}
+	if n := fd.requestCount(); n != 0 {
+		t.Fatalf("校验失败不应请求 daemon: %d requests", n)
+	}
+
+	_, out, err := b.itemAction(ctx, nil, itemActionIn{ItemID: " p1 ", Action: "done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK {
+		t.Fatal("ok=false")
+	}
+	if got := fd.lastRequest(t).Path; got != "/api/items/p1/done" {
+		t.Fatalf("done path=%q", got)
+	}
+
+	if _, _, err := b.itemAction(ctx, nil, itemActionIn{ItemID: "p1", Action: "reopen"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fd.lastRequest(t).Path; got != "/api/items/p1/reopen" {
+		t.Fatalf("reopen path=%q", got)
+	}
+	if got := fd.lastRequest(t).Origin; got != "mcp" {
+		t.Fatalf("origin=%q, want mcp", got)
+	}
+}
+
+// TestItemActionDaemonErrorSurfaces：daemon 的业务错误（如条目不存在）
+// 原样透出，不能包装成成功。
+func TestItemActionDaemonErrorSurfaces(t *testing.T) {
+	b, fd := newTestBoard(t, appconf.Mcp{})
+	fd.setItemActionError(40401, "条目不存在: missing")
+	_, _, err := b.itemAction(context.Background(), nil, itemActionIn{ItemID: "missing", Action: "done"})
+	if err == nil || err.Error() != "条目不存在: missing" {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestReplyNotRegisteredWhenDisabled(t *testing.T) {
 	fd := newFakeDaemon(t)
 	cfg := newTestConfig(t, fd, appconf.Mcp{AllowSend: false, SendAllowlist: []string{"c1"}})
@@ -819,7 +895,7 @@ func TestInMemoryClientListsAndCallsTools(t *testing.T) {
 		}
 		names = append(names, tool.Name)
 	}
-	if len(names) != 9 || contains(names, toolReply.Name) {
+	if len(names) != 10 || contains(names, toolReply.Name) {
 		t.Fatalf("tools/list=%v", names)
 	}
 

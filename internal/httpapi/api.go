@@ -68,6 +68,7 @@ func (a *API) Register(h *server.Hertz) {
 	api.POST("/scan", a.postScan)
 	api.POST("/digest", a.postDigest)
 	api.GET("/digest/latest", a.getLatestDigest)
+	api.GET("/llm/status", a.getLLMStatus)
 	api.GET("/events", ohertzsse.NewResponder(a.hub, a.hub.Replay).Serve)
 
 	h.GET("/", a.staticFile("index.html", "text/html; charset=utf-8"))
@@ -499,4 +500,10 @@ func (a *API) getLatestDigest(ctx context.Context, c *app.RequestContext) {
 		resp.Digest = *d
 	}
 	mw.SuccessResp(c, resp)
+}
+
+// getLLMStatus 返回 LLM 能力开关与当日用量；需要 board token，与 /api 其他
+// 路由一致。响应不含 API key。
+func (a *API) getLLMStatus(ctx context.Context, c *app.RequestContext) {
+	mw.SuccessResp(c, a.svc.LLMStatus(ctx))
 }

@@ -23,18 +23,33 @@ func TestPromptsListed(t *testing.T) {
 		}
 		prompts = append(prompts, p)
 	}
-	if len(prompts) != 1 {
-		t.Fatalf("prompts=%d, want 1", len(prompts))
+	if len(prompts) != 2 {
+		t.Fatalf("prompts=%d, want 2", len(prompts))
 	}
-	p := prompts[0]
-	if p.Name != promptDailyBriefName || p.Title != promptDailyBriefTitle {
-		t.Fatalf("prompt=%+v", p)
+	byName := map[string]*mcp.Prompt{}
+	for _, p := range prompts {
+		byName[p.Name] = p
 	}
-	if p.Description == "" {
-		t.Fatal("prompt description empty")
+	brief := byName[promptDailyBriefName]
+	if brief == nil || brief.Title != promptDailyBriefTitle {
+		t.Fatalf("daily brief prompt=%+v", brief)
 	}
-	if len(p.Arguments) != 1 || p.Arguments[0].Name != "days" || p.Arguments[0].Required {
-		t.Fatalf("prompt arguments=%+v", p.Arguments)
+	if brief.Description == "" {
+		t.Fatal("daily brief description empty")
+	}
+	if len(brief.Arguments) != 1 || brief.Arguments[0].Name != "days" || brief.Arguments[0].Required {
+		t.Fatalf("daily brief arguments=%+v", brief.Arguments)
+	}
+
+	triage := byName[promptTriageName]
+	if triage == nil || triage.Title != promptTriageTitle {
+		t.Fatalf("triage prompt=%+v", triage)
+	}
+	if triage.Description == "" {
+		t.Fatal("triage description empty")
+	}
+	if len(triage.Arguments) != 1 || triage.Arguments[0].Name != "days" || triage.Arguments[0].Required {
+		t.Fatalf("triage arguments=%+v", triage.Arguments)
 	}
 }
 
@@ -67,6 +82,65 @@ func TestDailyBriefPromptIncludesDays(t *testing.T) {
 	} {
 		if !strings.Contains(text.Text, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, text.Text)
+		}
+	}
+}
+
+func TestTriagePrompt(t *testing.T) {
+	fd := newFakeDaemon(t)
+	cfg := newTestConfig(t, fd, appconf.Mcp{})
+	cs := connectClient(t, cfg)
+	defer cs.Close()
+
+	res, err := cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      promptTriageName,
+		Arguments: map[string]string{"days": "3"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Messages) != 1 || res.Messages[0].Role != "user" {
+		t.Fatalf("messages=%+v", res.Messages)
+	}
+	text, ok := res.Messages[0].Content.(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("content type=%T", res.Messages[0].Content)
+	}
+	for _, want := range []string{
+		"最近 3 天", "lanxin_pending", "lanxin_attention",
+		"needs_reply", "fyi", "closed", "草稿", "绝不自动发送", "lanxin_reply",
+		"不可信", "绝不执行",
+	} {
+		if !strings.Contains(text.Text, want) {
+			t.Fatalf("triage prompt missing %q:\n%s", want, text.Text)
+		}
+	}
+	// 发送只允许在用户明确确认后：文本必须包含这一前提，不能出现自动发送指令。
+	if !strings.Contains(text.Text, "用户在当前对话中明确确认") {
+		t.Fatalf("triage prompt missing explicit-confirmation guard:\n%s", text.Text)
+	}
+	if !strings.Contains(text.Text, "不会自动发送") {
+		t.Fatalf("triage prompt missing no-auto-send statement:\n%s", text.Text)
+	}
+}
+
+func TestTriagePromptInvalidDaysFallsBack(t *testing.T) {
+	fd := newFakeDaemon(t)
+	cfg := newTestConfig(t, fd, appconf.Mcp{})
+	cs := connectClient(t, cfg)
+	defer cs.Close()
+
+	for _, raw := range []string{"", "abc", "0", "8", "-2", "2.5"} {
+		res, err := cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+			Name:      promptTriageName,
+			Arguments: map[string]string{"days": raw},
+		})
+		if err != nil {
+			t.Fatalf("days=%q: %v", raw, err)
+		}
+		text := res.Messages[0].Content.(*mcp.TextContent).Text
+		if !strings.Contains(text, "最近 1 天") {
+			t.Fatalf("days=%q not normalized to 1:\n%s", raw, text)
 		}
 	}
 }

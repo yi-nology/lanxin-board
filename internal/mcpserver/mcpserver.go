@@ -127,6 +127,14 @@ var (
 		ReadOnly:    false,
 		Destructive: false,
 	}
+	toolItemAction = ToolInfo{
+		Name: "lanxin_item_action",
+		Description: "把看板条目切换为已处理（action=done）或重新打开（action=reopen）：" +
+			"POST /api/items/{id}/done|reopen。低危：只改本地看板状态，不发送任何消息。" +
+			"itemID 与 action 必填，action 只能是 done|reopen。",
+		ReadOnly:    false,
+		Destructive: false,
+	}
 	toolReply = ToolInfo{
 		Name: "lanxin_reply",
 		Description: "危险：以张易本人身份发送蓝信消息。仅在用户明确确认目标会话与消息全文后调用；" +
@@ -135,7 +143,7 @@ var (
 		ReadOnly:    false,
 		Destructive: true,
 	}
-	baseTools = []ToolInfo{toolState, toolAttention, toolPending, toolActivity, toolSearch, toolHealth, toolDigest, toolRefresh, toolDismiss}
+	baseTools = []ToolInfo{toolState, toolAttention, toolPending, toolActivity, toolSearch, toolHealth, toolDigest, toolRefresh, toolDismiss, toolItemAction}
 )
 
 // ToolInfos 返回注册集合与注册顺序：allowSend=false 时不包含 lanxin_reply
@@ -239,11 +247,13 @@ func (b *board) register(s *mcp.Server) {
 	mcp.AddTool(s, toolDef(toolDigest), b.digest)
 	mcp.AddTool(s, toolDef(toolRefresh), b.refresh)
 	mcp.AddTool(s, toolDef(toolDismiss), b.dismiss)
+	mcp.AddTool(s, toolDef(toolItemAction), b.itemAction)
 	// 危险工具默认不注册：只有配置显式允许发送时才出现在 tools/list。
 	if b.allowSend {
 		mcp.AddTool(s, toolDef(toolReply), b.reply)
 	}
 	b.registerPrompt(s)
+	b.registerResources(s)
 }
 
 func toolDef(info ToolInfo) *mcp.Tool {
@@ -733,6 +743,33 @@ func (b *board) dismiss(ctx context.Context, _ *mcp.CallToolRequest, in dismissI
 		return nil, dismissOut{}, err
 	}
 	return nil, dismissOut{OK: true}, nil
+}
+
+type itemActionIn struct {
+	ItemID string `json:"itemID" jsonschema:"要操作的条目 ID（必填）"`
+	Action string `json:"action" jsonschema:"done（已处理）或 reopen（重新打开）"`
+}
+
+type itemActionOut struct {
+	OK bool `json:"ok"`
+}
+
+// itemAction 映射到 daemon 已有的 POST /api/items/{id}/done|reopen。只改本地
+// 看板状态，不涉及任何外发；action 只接受精确的 done/reopen。
+func (b *board) itemAction(ctx context.Context, _ *mcp.CallToolRequest, in itemActionIn) (*mcp.CallToolResult, itemActionOut, error) {
+	id := strings.TrimSpace(in.ItemID)
+	if id == "" {
+		return nil, itemActionOut{}, errors.New("itemID 不能为空")
+	}
+	action := strings.TrimSpace(in.Action)
+	if action != "done" && action != "reopen" {
+		return nil, itemActionOut{}, fmt.Errorf("action 只能是 done 或 reopen（收到 %q）", in.Action)
+	}
+	path := "/api/items/" + url.PathEscape(id) + "/" + action
+	if err := b.post(ctx, path, struct{}{}, nil); err != nil {
+		return nil, itemActionOut{}, err
+	}
+	return nil, itemActionOut{OK: true}, nil
 }
 
 type replyIn struct {

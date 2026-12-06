@@ -617,6 +617,11 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 				Title       string `json:"title"`
 				Description string `json:"description"`
 			} `json:"prompts"`
+			Resources []struct {
+				Name        string `json:"name"`
+				URI         string `json:"uri"`
+				Description string `json:"description"`
+			} `json:"resources"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
@@ -634,8 +639,8 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 	if !strings.HasSuffix(resp.Data.TokenPath, "board-token") {
 		t.Fatalf("token_path=%q", resp.Data.TokenPath)
 	}
-	if len(resp.Data.Tools) != 9 {
-		t.Fatalf("tools=%d, want 9 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
+	if len(resp.Data.Tools) != 10 {
+		t.Fatalf("tools=%d, want 10 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
 	}
 	if resp.Data.Tools[0].Name != "lanxin_state" {
 		t.Fatalf("first tool=%q", resp.Data.Tools[0].Name)
@@ -648,11 +653,94 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 			t.Fatalf("tool %q missing description", tool.Name)
 		}
 	}
-	if len(resp.Data.Prompts) != 1 || resp.Data.Prompts[0].Name != "lanxin-daily-brief" {
+	if len(resp.Data.Prompts) != 2 || resp.Data.Prompts[0].Name != "lanxin-daily-brief" ||
+		resp.Data.Prompts[1].Name != "lanxin-triage" {
 		t.Fatalf("prompts=%+v", resp.Data.Prompts)
 	}
-	if resp.Data.Prompts[0].Title == "" || resp.Data.Prompts[0].Description == "" {
-		t.Fatalf("prompt metadata incomplete: %+v", resp.Data.Prompts[0])
+	for _, prompt := range resp.Data.Prompts {
+		if prompt.Title == "" || prompt.Description == "" {
+			t.Fatalf("prompt metadata incomplete: %+v", prompt)
+		}
+	}
+	if len(resp.Data.Resources) != 2 {
+		t.Fatalf("resources=%+v", resp.Data.Resources)
+	}
+	if resp.Data.Resources[0].URI != "lanxin://board/overview" ||
+		resp.Data.Resources[1].URI != "lanxin://board/pending" {
+		t.Fatalf("resource uris=%+v", resp.Data.Resources)
+	}
+	for _, res := range resp.Data.Resources {
+		if res.Name == "" || res.Description == "" {
+			t.Fatalf("resource metadata incomplete: %+v", res)
+		}
+	}
+}
+
+// TestLLMStatusRequiresTokenAndDisabled：未配置 key 时接口仍可用，
+// enabled=false、used_today=0；未带 token 一律 401。
+func TestLLMStatusRequiresTokenAndDisabled(t *testing.T) {
+	_, h := newTestAPI(t)
+	if w := doReq(h, http.MethodGet, "/api/llm/status", nil); w.Code != 401 {
+		t.Fatalf("no token: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w := doReq(h, http.MethodGet, "/api/llm/status", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			Enabled         bool   `json:"enabled"`
+			Model           string `json:"model"`
+			BaseURL         string `json:"base_url"`
+			DailyCallBudget int    `json:"daily_call_budget"`
+			UsedToday       int    `json:"used_today"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v body=%s", err, w.Body.String())
+	}
+	if resp.Code != 0 {
+		t.Fatalf("envelope code=%d", resp.Code)
+	}
+	if resp.Data.Enabled {
+		t.Fatalf("enabled=true without key: %+v", resp.Data)
+	}
+	if resp.Data.UsedToday != 0 {
+		t.Fatalf("used_today=%d, want 0", resp.Data.UsedToday)
+	}
+	if resp.Data.Model == "" || resp.Data.BaseURL == "" {
+		t.Fatalf("model/base_url missing: %+v", resp.Data)
+	}
+	// 响应体不能出现 API key（含字段名）。
+	if strings.Contains(w.Body.String(), "api_key") || strings.Contains(w.Body.String(), "LANXIN_BOARD_LLM_KEY") {
+		t.Fatalf("key material leaked: %s", w.Body.String())
+	}
+}
+
+// TestLLMStatusReadsTodayBudget：used_today 读取日报预算的同一 meta 键。
+func TestLLMStatusReadsTodayBudget(t *testing.T) {
+	_, h, st, _ := newTestAPIStack(t, testToken, nil, appconf.Mcp{})
+	key := "llm_calls:" + time.Now().Format("2006-01-02")
+	if err := st.MetaSet(context.Background(), key, "3"); err != nil {
+		t.Fatal(err)
+	}
+	w := doReq(h, http.MethodGet, "/api/llm/status", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			UsedToday int `json:"used_today"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v body=%s", err, w.Body.String())
+	}
+	if resp.Data.UsedToday != 3 {
+		t.Fatalf("used_today=%d, want 3", resp.Data.UsedToday)
 	}
 }
 
