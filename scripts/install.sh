@@ -288,7 +288,9 @@ PLIST
 		fs_atomic_write "$PLIST" "$PLIST_CONTENT" 600 || die "$SK_ERR" "写入 launchd plist 失败"
 		log_ok "launchd: $PLIST"
 		run --no-die launchctl bootout "gui/$(id -u)" "$PLIST" || true
-		if run --no-die launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
+		if [ "${SHELLKIT_DRY_RUN:-0}" = "1" ]; then
+			log_info "将启动 launchd 服务（dry-run）"
+		elif run --no-die launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
 			run --no-die launchctl kickstart -k "gui/$(id -u)/com.lanxin-board.daemon" || true
 			log_ok "服务已启动；日志: $LOG_DIR/daemon.log"
 		else
@@ -316,7 +318,9 @@ UNIT
 		fs_atomic_write "$UNIT" "$UNIT_CONTENT" 600 || die "$SK_ERR" "写入 systemd unit 失败"
 		log_ok "systemd 用户服务: $UNIT"
 		run --no-die systemctl --user daemon-reload || true
-		if run --no-die systemctl --user enable --now lanxin-board.service; then
+		if [ "${SHELLKIT_DRY_RUN:-0}" = "1" ]; then
+			log_info "将启动 systemd 用户服务（dry-run）"
+		elif run --no-die systemctl --user enable --now lanxin-board.service; then
 			log_ok "服务已启动；查看日志: journalctl --user -u lanxin-board -f"
 		else
 			log_warn "systemctl --user 启动失败；可前台运行: $BIN daemon"
