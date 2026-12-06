@@ -47,6 +47,9 @@ lanxin-board doctor          # 检查配置、权限、授权、daemon、LLM 环
 lanxin-board daemon          # 前台启动；终端会打印带 #k= 的看板地址
 ```
 
+首次打开如果令牌/授权/同步尚未完成，概览页会显示「开始使用」清单；全部完成后
+自动隐藏。
+
 `doctor` 支持 `-json`，适合脚本/排障；`WARN` 不影响基本使用，`FAIL` 会以非 0 退出。
 
 ### 发布包安装
