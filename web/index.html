@@ -84,8 +84,9 @@
 
   <section id="tab-activity" class="tab hidden">
     <div class="toolbar">
-      <input id="activity-search" class="search" type="search" placeholder="搜索会话、发送人或内容…" aria-label="搜索动态">
+      <input id="activity-search" class="search" type="search" placeholder="搜索最近 30 天的消息内容…" aria-label="搜索消息">
     </div>
+    <div id="activity-hint" class="hint" aria-live="polite"></div>
     <div id="activity-list" class="card-list"></div>
     <button id="activity-more" class="btn btn-ghost more hidden">显示更多</button>
   </section>

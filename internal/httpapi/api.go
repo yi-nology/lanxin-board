@@ -54,6 +54,7 @@ func (a *API) Register(h *server.Hertz) {
 	api.GET("/state", a.getState)
 	api.GET("/items", a.getItems)
 	api.GET("/activity", a.getActivity)
+	api.GET("/search", a.getSearch)
 	api.GET("/health", a.getHealth)
 	api.GET("/mcp/info", a.getMcpInfo)
 	api.GET("/auth/status", a.getAuthStatus)
@@ -291,6 +292,40 @@ func (a *API) getActivity(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	mw.SuccessResp(c, msgs)
+}
+
+// getSearch 在保留期内按正文关键词搜索消息。q 必填（service 校验空值），
+// days/limit 缺省走 service 默认值；非整数直接 400，不做静默回退。
+func (a *API) getSearch(ctx context.Context, c *app.RequestContext) {
+	days, ok := queryInt(c, "days", 0)
+	if !ok {
+		return
+	}
+	limit, ok := queryInt(c, "limit", 0)
+	if !ok {
+		return
+	}
+	msgs, err := a.svc.Search(ctx, c.Query("q"), days, limit)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, msgs)
+}
+
+// queryInt 读取可选整数查询参数；缺省返回 def，非法值写入 400 并返回
+// ok=false（调用方立即返回）。
+func queryInt(c *app.RequestContext, name string, def int) (int, bool) {
+	v := c.Query(name)
+	if v == "" {
+		return def, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		mw.ErrorResp(c, 400, name+" 必须是整数")
+		return 0, false
+	}
+	return n, true
 }
 
 func (a *API) getHealth(_ context.Context, c *app.RequestContext) {

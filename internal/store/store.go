@@ -216,3 +216,28 @@ func (s *Store) Activity(ctx context.Context, since time.Time, limit int) ([]Mes
 	err := s.db.WithContext(ctx).Where("send_time >= ?", since).Order("send_time DESC").Limit(limit).Find(&msgs).Error
 	return msgs, err
 }
+
+// SearchMessages 在 since 之后的消息里按正文子串搜索（按发送时间倒序）。
+// 匹配用 instr(lower(text), lower(?)) 而不是 LIKE：% 与 _ 按字面匹配，
+// 无需转义；中文按原样精确匹配，ASCII 大小写不敏感（SQLite lower 只折叠
+// ASCII）。query 为空返回 nil,nil，参数校验由 service 负责。
+// limit 夹在 1..200：搜索是页面/工具场景，不允许一次拉全库。
+func (s *Store) SearchMessages(ctx context.Context, query string, since time.Time, limit int) ([]Message, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	var msgs []Message
+	err := s.db.WithContext(ctx).
+		Where("send_time >= ? AND instr(lower(text), lower(?)) > 0", since, q).
+		Order("send_time DESC").
+		Limit(limit).
+		Find(&msgs).Error
+	return msgs, err
+}

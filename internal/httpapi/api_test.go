@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -417,6 +418,76 @@ func TestAllowedHostsIncludeLoopback(t *testing.T) {
 	}
 }
 
+// TestSearchRequiresTokenAndValidates：/api/search 与其它 /api 路由一样需要
+// board token；空 q、非整数 days/limit 都返回 400。
+func TestSearchRequiresTokenAndValidates(t *testing.T) {
+	_, h := newTestAPI(t)
+	w := doReq(h, http.MethodGet, "/api/search?q=%E5%91%8A%E8%AD%A6", nil)
+	if w.Code != 401 {
+		t.Fatalf("no token: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doReq(h, http.MethodGet, "/api/search?q=", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 400 {
+		t.Fatalf("empty q: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doReq(h, http.MethodGet, "/api/search?q=%E5%91%8A%E8%AD%A6&days=abc", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 400 {
+		t.Fatalf("invalid days: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doReq(h, http.MethodGet, "/api/search?q=%E5%91%8A%E8%AD%A6&limit=x", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 400 {
+		t.Fatalf("invalid limit: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// TestSearchReturnsSnakeCaseMessages：搜索结果复用 store.Message 的
+// snake_case JSON，Web/MCP 都按该字段名解析。
+func TestSearchReturnsSnakeCaseMessages(t *testing.T) {
+	_, h, st, _ := newTestAPIStack(t, testToken, nil, appconf.Mcp{})
+	now := time.Now()
+	if _, err := st.InsertMessages(context.Background(), []store.Message{
+		{Key: "k-old", ChatID: "c1", ChatName: "运维群", Sender: "甲", SendTime: now.Add(-2 * time.Hour), Type: "text", Text: "旧告警", CreatedAt: now},
+		{Key: "k-new", ChatID: "c1", ChatName: "运维群", Sender: "乙", SendTime: now.Add(-1 * time.Hour), Type: "text", Text: "新告警", CreatedAt: now},
+		{Key: "k-other", ChatID: "c2", ChatName: "产品群", Sender: "丙", SendTime: now.Add(-1 * time.Hour), Type: "text", Text: "无关消息", CreatedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := doReq(h, http.MethodGet,
+		"/api/search?q="+url.QueryEscape("告警")+"&days=7&limit=10", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Code int `json:"code"`
+		Data []struct {
+			Key      string    `json:"key"`
+			ChatID   string    `json:"chat_id"`
+			ChatName string    `json:"chat_name"`
+			SendTime time.Time `json:"send_time"`
+			Text     string    `json:"text"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v body=%s", err, w.Body.String())
+	}
+	if resp.Code != 0 || len(resp.Data) != 2 {
+		t.Fatalf("code=%d n=%d body=%s", resp.Code, len(resp.Data), w.Body.String())
+	}
+	if resp.Data[0].Key != "k-new" || resp.Data[1].Key != "k-old" {
+		t.Fatalf("order=%q,%q", resp.Data[0].Key, resp.Data[1].Key)
+	}
+	if resp.Data[0].ChatID != "c1" || resp.Data[0].ChatName != "运维群" || resp.Data[0].Text != "新告警" {
+		t.Fatalf("snake_case fields missing: %+v", resp.Data[0])
+	}
+	if resp.Data[0].SendTime.IsZero() {
+		t.Fatalf("send_time missing: %+v", resp.Data[0])
+	}
+}
+
 func TestHealthReturnsOekitVersions(t *testing.T) {
 	_, h := newTestAPI(t)
 	w := doReq(h, http.MethodGet, "/api/health", nil,
@@ -552,8 +623,8 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 	if !strings.HasSuffix(resp.Data.TokenPath, "board-token") {
 		t.Fatalf("token_path=%q", resp.Data.TokenPath)
 	}
-	if len(resp.Data.Tools) != 8 {
-		t.Fatalf("tools=%d, want 8 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
+	if len(resp.Data.Tools) != 9 {
+		t.Fatalf("tools=%d, want 9 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
 	}
 	if resp.Data.Tools[0].Name != "lanxin_state" {
 		t.Fatalf("first tool=%q", resp.Data.Tools[0].Name)

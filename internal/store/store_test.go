@@ -214,6 +214,146 @@ func TestCountItemsNotCappedByListLimit(t *testing.T) {
 	}
 }
 
+// seedSearchMessages 写入固定时间/正文的合成消息；时间基准取整秒，
+// since 边界比较不受纳秒误差影响。
+func seedSearchMessages(t *testing.T, st *Store, now time.Time) {
+	t.Helper()
+	msgs := []Message{
+		{Key: "m1", ChatID: "c1", ChatName: "运维群", Sender: "甲", SendTime: now.Add(-1 * time.Hour), Type: "text", Text: "生产环境告警：磁盘不足", CreatedAt: now},
+		{Key: "m2", ChatID: "c1", ChatName: "运维群", Sender: "乙", SendTime: now.Add(-2 * time.Hour), Type: "text", Text: "Deploy FAILED on node-1", CreatedAt: now},
+		{Key: "m3", ChatID: "c2", ChatName: "产品群", Sender: "丙", SendTime: now.Add(-3 * time.Hour), Type: "text", Text: "进度 100% 完成", CreatedAt: now},
+		{Key: "m4", ChatID: "c2", ChatName: "产品群", Sender: "丁", SendTime: now.Add(-4 * time.Hour), Type: "text", Text: "字段 a_b 与 axb 是两回事", CreatedAt: now},
+		{Key: "m5", ChatID: "c3", ChatName: "旧群", Sender: "戊", SendTime: now.AddDate(0, 0, -10), Type: "text", Text: "十天前的告警", CreatedAt: now},
+	}
+	if _, err := st.InsertMessages(context.Background(), msgs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSearchMessagesMatchAndNoMatch(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	seedSearchMessages(t, st, now)
+
+	got, err := st.SearchMessages(ctx, "告警", now.AddDate(0, 0, -7), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Key != "m1" {
+		t.Fatalf("匹配结果=%+v，期望仅 m1", keys(got))
+	}
+	if empty, err := st.SearchMessages(ctx, "不存在的关键词", now.AddDate(0, 0, -7), 50); err != nil || len(empty) != 0 {
+		t.Fatalf("无匹配应返回空: n=%d err=%v", len(empty), err)
+	}
+	// 空 query 由 service 校验；store 直接返回 nil,nil。
+	if nilRes, err := st.SearchMessages(ctx, "   ", now, 50); err != nil || nilRes != nil {
+		t.Fatalf("空 query 应返回 nil,nil: %v %v", nilRes, err)
+	}
+}
+
+func TestSearchMessagesASCIIInsensitive(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	seedSearchMessages(t, st, now)
+
+	for _, q := range []string{"deploy failed", "DEPLOY FAILED", "FaIlEd"} {
+		got, err := st.SearchMessages(ctx, q, now.AddDate(0, 0, -7), 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Key != "m2" {
+			t.Fatalf("q=%q 结果=%v，期望仅 m2", q, keys(got))
+		}
+	}
+}
+
+// TestSearchMessagesWildcardsLiteral 固定 instr 语义：% 和 _ 都是普通字符，
+// 不能像 LIKE 那样把整库都匹配出来。
+func TestSearchMessagesWildcardsLiteral(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	seedSearchMessages(t, st, now)
+
+	got, err := st.SearchMessages(ctx, "%", now.AddDate(0, 0, -7), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Key != "m3" {
+		t.Fatalf("%% 应只匹配含字面 %% 的 m3: %v", keys(got))
+	}
+	got, err = st.SearchMessages(ctx, "a_b", now.AddDate(0, 0, -7), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Key != "m4" {
+		t.Fatalf("_ 应只匹配字面 a_b（不得把 axb 当成通配）: %v", keys(got))
+	}
+	got, err = st.SearchMessages(ctx, "a_b 与 axb", now.AddDate(0, 0, -7), 50)
+	if err != nil || len(got) != 1 || got[0].Key != "m4" {
+		t.Fatalf("组合查询=%v err=%v", keys(got), err)
+	}
+}
+
+func TestSearchMessagesSinceCutoffAndOrder(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	seedSearchMessages(t, st, now)
+
+	// 7 天窗口排除 10 天前的 m5；30 天窗口包含它。
+	got, err := st.SearchMessages(ctx, "告警", now.AddDate(0, 0, -30), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Key != "m1" || got[1].Key != "m5" {
+		t.Fatalf("30 天窗口/倒序=%v，期望 [m1 m5]", keys(got))
+	}
+	// 严格晚于 since 的才会出现：since 取 m1 时间点之后 1 秒，m1 被排除。
+	got, err = st.SearchMessages(ctx, "告警", now.Add(-1*time.Hour+time.Second), 50)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("since 边界未生效: %v err=%v", keys(got), err)
+	}
+}
+
+func TestSearchMessagesLimitClamp(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	seedSearchMessages(t, st, now)
+
+	// 正文里没有“群”字：搜索只针对 messages.text，不搜会话名。
+	got, err := st.SearchMessages(ctx, "运维群", now.AddDate(0, 0, -7), 50)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("搜索不应命中会话名: %v err=%v", keys(got), err)
+	}
+	// “告警”在 30 天窗口内命中 m1/m5；limit=1 只返回最新一条。
+	got, err = st.SearchMessages(ctx, "告警", now.AddDate(0, 0, -30), 1)
+	if err != nil || len(got) != 1 || got[0].Key != "m1" {
+		t.Fatalf("limit=1 结果=%v err=%v", keys(got), err)
+	}
+	// limit<=0 夹到 1，而不是返回全量。
+	got, err = st.SearchMessages(ctx, "告警", now.AddDate(0, 0, -30), 0)
+	if err != nil || len(got) != 1 || got[0].Key != "m1" {
+		t.Fatalf("limit=0 应夹到 1: %v err=%v", keys(got), err)
+	}
+	// limit > 200 夹到 200：这里只有少量数据，只验证不报错且全量返回。
+	got, err = st.SearchMessages(ctx, "告警", now.AddDate(0, 0, -30), 999)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("limit=999 结果=%v err=%v", keys(got), err)
+	}
+}
+
+func keys(msgs []Message) []string {
+	out := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, m.Key)
+	}
+	return out
+}
+
 func TestMetaAndPrune(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()

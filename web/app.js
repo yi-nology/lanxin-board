@@ -2,6 +2,11 @@
 const TOKEN_KEY = 'lanxin-board-token';
 const ATTENTION_PAGE = 60;
 const ACTIVITY_PAGE = 80;
+// 动态搜索固定查最近 30 天（daemon 默认保留期）的前 100 条；服务端仍会按
+// 自身边界再夹一次。输入防抖避免每敲一个字都打一次 /api/search。
+const ACTIVITY_SEARCH_DAYS = 30;
+const ACTIVITY_SEARCH_LIMIT = 100;
+const ACTIVITY_SEARCH_DEBOUNCE_MS = 300;
 const REVOKE_WINDOW_MS = 2 * 60 * 1000;
 const SSE_REPLAY_WINDOW_MS = 800;
 const SSE_DEBOUNCE_MS = 150;
@@ -100,6 +105,22 @@ export function groupByDay(messages, now = Date.now()) {
     }))
     .sort((a, b) => (a.maxTs === b.maxTs ? 0 : a.maxTs > b.maxTs ? -1 : 1))
     .map(({ label, items }) => ({ label, items }));
+}
+
+// 动态搜索关键词：只 trim。大小写折叠交给服务端（instr lower 只折叠 ASCII），
+// 前端不做二次过滤，保证“搜索全部保留期”语义不被本地 2 天缓存限制。
+export function searchQueryText(q) {
+  return String(q || '').trim();
+}
+
+// 全保留期搜索路径；q 必须 URL 编码（中文、%、_ 等按字面传输）。
+export function searchPath(q, days = ACTIVITY_SEARCH_DAYS, limit = ACTIVITY_SEARCH_LIMIT) {
+  return `/api/search?q=${encodeURIComponent(searchQueryText(q))}&days=${days}&limit=${limit}`;
+}
+
+// 搜索结果标题：搜索“q”：N 条（最近 30 天）。
+export function searchHeader(q, count, days = ACTIVITY_SEARCH_DAYS) {
+  return `搜索“${searchQueryText(q)}”：${count} 条（最近 ${days} 天）`;
 }
 
 // MCP 客户端配置片段：command/args 来自 /api/mcp/info（daemon 可执行文件）。
@@ -283,6 +304,14 @@ let attentionItems = [];
 let pendingItems = [];
 let health = null;
 let activity = null;
+let activityError = '';
+// 搜索态与 2 天缓存分离：搜索请求带序号，过期响应直接丢弃；q 清空后立即
+// 回到缓存视图，不等待任何未完成请求。
+let activitySearch = null; // {q, items}：最近一次成功结果
+let activitySearchLoading = false;
+let activitySearchError = '';
+let activitySearchSeq = 0;
+let activitySearchTimer = 0;
 let mcpInfo = null;
 let mcpLoading = false;
 let mcpLoadSeq = 0;
@@ -750,35 +779,42 @@ function addRevokeNotice(info) {
   };
 }
 
+// 2 天缓存只服务“非搜索”视图；搜索态失败/为空不覆盖缓存，清空关键词即可恢复。
 async function loadActivity() {
   try {
     const msgs = await api('/api/activity?days=2');
     activity = (Array.isArray(msgs) ? msgs : []).map(normMessage);
-    if (view.tab === 'activity') renderActivity();
+    activityError = '';
   } catch (e) {
     activity = [];
-    if (view.tab === 'activity') {
-      const list = document.getElementById('activity-list');
-      list.replaceChildren(emptyBox('加载失败', e.message));
-    }
+    activityError = e.message;
   }
+  if (view.tab === 'activity') renderActivity();
 }
 
 function renderActivity() {
-  if (!activity) {
-    document.getElementById('activity-list').replaceChildren(el('div', 'muted', '加载中…'));
+  const list = document.getElementById('activity-list');
+  const hint = document.getElementById('activity-hint');
+  const more = document.getElementById('activity-more');
+  const q = searchQueryText(view.activityQ);
+  if (q) {
+    renderActivitySearch(list, hint, more, q);
     return;
   }
-  const q = view.activityQ.trim().toLowerCase();
-  const filtered = q
-    ? activity.filter(m => [m.chatName, m.sender, m.text].some(v => String(v || '').toLowerCase().includes(q)))
-    : activity;
-  const shown = filtered.slice(0, view.activityLimit);
-  const list = document.getElementById('activity-list');
+  hint.textContent = '';
+  more.classList.toggle('hidden', true);
+  if (activity === null) {
+    list.replaceChildren(el('div', 'muted', '加载中…'));
+    return;
+  }
+  if (activityError) {
+    list.replaceChildren(emptyBox('加载失败', activityError));
+    return;
+  }
+  const shown = activity.slice(0, view.activityLimit);
   list.replaceChildren();
   if (!shown.length) {
-    list.appendChild(emptyBox('没有匹配的动态', q ? '换个关键词试试。' : '最近 2 天没有消息。'));
-    document.getElementById('activity-more').classList.add('hidden');
+    list.appendChild(emptyBox('最近 2 天没有消息', '搜索框可检索最近 30 天的消息。'));
     return;
   }
   const groups = groupByDay(shown);
@@ -789,7 +825,77 @@ function renderActivity() {
     list.appendChild(head);
     for (const m of group.items) list.appendChild(messageCard(m));
   }
-  document.getElementById('activity-more').classList.toggle('hidden', shown.length >= filtered.length);
+  more.classList.toggle('hidden', shown.length >= activity.length);
+}
+
+// 搜索态渲染：同一份 messageCard（textContent + linkify），按自然日分组。
+// 标题展示命中数；加载中/错误都内联在列表区域，不弹窗。
+function renderActivitySearch(list, hint, more, q) {
+  more.classList.add('hidden');
+  const matched = activitySearch && activitySearch.q === q;
+  if (activitySearchLoading || (!matched && !activitySearchError)) hint.textContent = '搜索中…';
+  else if (matched) hint.textContent = searchHeader(q, activitySearch.items.length);
+  else hint.textContent = '';
+  if (activitySearchError) {
+    list.replaceChildren(emptyBox('搜索失败', activitySearchError));
+    return;
+  }
+  if (!matched) {
+    // 保留上一轮结果直到新响应到达，避免输入时列表反复闪空。
+    if (!activitySearchLoading) list.replaceChildren(el('div', 'muted', '搜索中…'));
+    return;
+  }
+  list.replaceChildren();
+  if (!activitySearch.items.length) {
+    list.appendChild(emptyBox('没有匹配的消息', '换个关键词，或放宽时间范围（当前 30 天）。'));
+    return;
+  }
+  for (const group of groupByDay(activitySearch.items)) {
+    const head = el('div', 'day-head');
+    head.appendChild(el('span', null, group.label));
+    head.appendChild(el('span', 'muted', `${group.items.length} 条`));
+    list.appendChild(head);
+    for (const m of group.items) list.appendChild(messageCard(m));
+  }
+}
+
+function scheduleActivitySearch() {
+  clearTimeout(activitySearchTimer);
+  // 任何输入变化都立即让在途响应失效：旧关键词的结果不得回填到新关键词下。
+  activitySearchSeq++;
+  activitySearchLoading = false;
+  activitySearchError = '';
+  const q = searchQueryText(view.activityQ);
+  if (!q) {
+    // 退出搜索：立即恢复 2 天缓存；缓存缺失时重新加载。
+    activitySearch = null;
+    renderActivity();
+    if (activity === null) loadActivity();
+    return;
+  }
+  renderActivity();
+  activitySearchTimer = setTimeout(() => runActivitySearch(q), ACTIVITY_SEARCH_DEBOUNCE_MS);
+}
+
+async function runActivitySearch(q) {
+  const seq = ++activitySearchSeq;
+  activitySearchLoading = true;
+  activitySearchError = '';
+  if (view.tab === 'activity') renderActivity();
+  try {
+    const msgs = await api(searchPath(q));
+    if (seq !== activitySearchSeq) return; // 过期响应：用户已改词/清空
+    activitySearch = { q, items: (Array.isArray(msgs) ? msgs : []).map(normMessage) };
+  } catch (e) {
+    if (seq !== activitySearchSeq) return;
+    activitySearch = null;
+    activitySearchError = e.message || '搜索失败';
+  } finally {
+    if (seq === activitySearchSeq) {
+      activitySearchLoading = false;
+      if (view.tab === 'activity') renderActivity();
+    }
+  }
 }
 
 function messageCard(m) {
@@ -912,7 +1018,8 @@ function boot() {
   document.getElementById('activity-search').addEventListener('input', e => {
     view.activityQ = e.target.value;
     view.activityLimit = ACTIVITY_PAGE;
-    renderActivity();
+    // 防抖后走 /api/search 搜全部保留期；清空则立即恢复 2 天缓存视图。
+    scheduleActivitySearch();
   });
   document.getElementById('activity-more').onclick = () => {
     view.activityLimit += ACTIVITY_PAGE;

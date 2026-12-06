@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -125,6 +125,39 @@ test('groupByDay orders groups by newest message when input is unordered', () =>
   // 组内也按 sendTime 倒序，与输入顺序无关。
   assert.deepEqual(groups[2].items.map(m => m.text), ['middle-late']);
   assert.equal(groups[0].items[0].text, 'today');
+});
+
+// 动态搜索：关键词只 trim；URL 用 encodeURIComponent（中文/%/_ 按字面传输）；
+// 标题展示命中数与 30 天窗口。
+test('searchQueryText trims but keeps case for server-side matching', () => {
+  assert.equal(searchQueryText('  告警  '), '告警');
+  assert.equal(searchQueryText(null), '');
+  assert.equal(searchQueryText(undefined), '');
+  assert.equal(searchQueryText('Deploy FAILED'), 'Deploy FAILED');
+});
+
+test('searchPath encodes query and fixes the 30-day window', () => {
+  assert.equal(searchPath(' 告警 '), '/api/search?q=%E5%91%8A%E8%AD%A6&days=30&limit=100');
+  assert.equal(searchPath('100% & a_b'), '/api/search?q=100%25%20%26%20a_b&days=30&limit=100');
+  assert.equal(searchPath('a/b?c=d'), '/api/search?q=a%2Fb%3Fc%3Dd&days=30&limit=100');
+});
+
+test('searchHeader shows query and hit count', () => {
+  assert.equal(searchHeader('告警', 3), '搜索“告警”：3 条（最近 30 天）');
+  assert.equal(searchHeader('  告警 ', 0), '搜索“告警”：0 条（最近 30 天）');
+});
+
+// 源码护栏：搜索必须走后端 /api/search（不能继续只过滤 2 天缓存），并且有
+// 防抖、过期响应序号与“搜索中…”提示。
+test('app.js searches via /api/search with debounce and stale guard', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('api(searchPath(q))'), 'missing /api/search call');
+  assert.ok(src.includes('activitySearchSeq'), 'missing stale-response sequence guard');
+  assert.ok(src.includes('ACTIVITY_SEARCH_DEBOUNCE_MS'), 'missing debounce window');
+  assert.ok(src.includes('scheduleActivitySearch'), 'input handler must schedule search');
+  assert.ok(src.includes('搜索中…'), 'missing pending state');
+  assert.ok(src.includes('groupByDay(activitySearch.items)'), 'search results must keep day grouping');
+  assert.ok(!src.includes('innerHTML'), 'search rendering must not use innerHTML');
 });
 
 test('snippetWithoutTitle drops the duplicated headline', () => {

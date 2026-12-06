@@ -413,6 +413,96 @@ func TestPruneUsesRetentionDays(t *testing.T) {
 	}
 }
 
+// TestSearchValidation：空/纯空白关键词与超长关键词必须 400；恰好 100 个
+// 字符允许（无匹配返回空而不是报错）。
+func TestSearchValidation(t *testing.T) {
+	svc, _, _ := newService(t)
+	ctx := context.Background()
+	for _, q := range []string{"", "   ", "\t\n"} {
+		_, err := svc.Search(ctx, q, 0, 0)
+		assertBadRequest(t, err, "搜索关键词不能为空")
+	}
+	_, err := svc.Search(ctx, strings.Repeat("告", maxSearchQueryRune+1), 7, 50)
+	assertBadRequest(t, err, "最多 100")
+	if _, err := svc.Search(ctx, strings.Repeat("告", maxSearchQueryRune), 7, 50); err != nil {
+		t.Fatalf("100 字符关键词不应报错: %v", err)
+	}
+	// 关键词先去空白再计长度/匹配。
+	if _, err := svc.Search(ctx, "  告警  ", 7, 50); err != nil {
+		t.Fatalf("带空白关键词不应报错: %v", err)
+	}
+}
+
+// TestSearchDaysAndLimitClamp：days 默认 7/上限 30，limit 默认 50/上限 200，
+// 返回值按发送时间倒序。
+func TestSearchDaysAndLimitClamp(t *testing.T) {
+	svc, _, st := newService(t)
+	ctx := context.Background()
+	now := time.Now()
+	seed := []store.Message{
+		{Key: "s1", ChatID: "c1", ChatName: "运维群", SendTime: now.Add(-1 * time.Hour), Type: "text", Text: "发布告警一", CreatedAt: now},
+		{Key: "s2", ChatID: "c1", ChatName: "运维群", SendTime: now.Add(-2 * time.Hour), Type: "text", Text: "发布告警二", CreatedAt: now},
+		{Key: "s3", ChatID: "c1", ChatName: "运维群", SendTime: now.Add(-3 * time.Hour), Type: "text", Text: "发布告警三", CreatedAt: now},
+		{Key: "s9", ChatID: "c1", ChatName: "运维群", SendTime: now.Add(-9 * 24 * time.Hour), Type: "text", Text: "九天前告警", CreatedAt: now},
+		{Key: "s29", ChatID: "c1", ChatName: "运维群", SendTime: now.Add(-29 * 24 * time.Hour), Type: "text", Text: "二十九天前告警", CreatedAt: now},
+		{Key: "s31", ChatID: "c1", ChatName: "运维群", SendTime: now.Add(-31 * 24 * time.Hour), Type: "text", Text: "三十一天前告警", CreatedAt: now},
+	}
+	if _, err := st.InsertMessages(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	// 默认 days=7：只命中最近 3 条，且最新在前。
+	got, err := svc.Search(ctx, "告警", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Key != "s1" || got[2].Key != "s3" {
+		t.Fatalf("默认窗口/倒序=%v", searchKeys(got))
+	}
+	// days 负数按默认 7 处理。
+	if got, err = svc.Search(ctx, "告警", -5, 0); err != nil || len(got) != 3 {
+		t.Fatalf("days=-5 应按默认 7: n=%d err=%v", len(got), err)
+	}
+	// limit 默认 50，显式 1 只返回 1 条。
+	if got, err = svc.Search(ctx, "告警", 0, 1); err != nil || len(got) != 1 || got[0].Key != "s1" {
+		t.Fatalf("limit=1: %v err=%v", searchKeys(got), err)
+	}
+	// days=99 夹到 30：包含 9/29 天前，排除 31 天前。
+	if got, err = svc.Search(ctx, "告警", 99, 0); err != nil || len(got) != 5 {
+		t.Fatalf("days=99 应夹到 30: n=%d err=%v", len(got), err)
+	}
+	// limit=999 夹到 200：数据量小，只验证全量返回。
+	if got, err = svc.Search(ctx, "告警", 30, 999); err != nil || len(got) != 5 {
+		t.Fatalf("limit=999 应夹到 200: n=%d err=%v", len(got), err)
+	}
+}
+
+func searchKeys(msgs []store.Message) []string {
+	out := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, m.Key)
+	}
+	return out
+}
+
+// assertBadRequest 断言 err 是 HTTP 400 的 BizError 且原因含 want。
+func assertBadRequest(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected 400 error containing %q", want)
+	}
+	be, ok := bizerr.AsBizError(err)
+	if !ok {
+		t.Fatalf("expected BizError, got %T: %v", err, err)
+	}
+	if be.HTTPCode != 400 {
+		t.Fatalf("http code=%d, want 400: %v", be.HTTPCode, err)
+	}
+	if !strings.Contains(be.Message, want) {
+		t.Fatalf("message %q does not contain %q", be.Message, want)
+	}
+}
+
 // readAuditEvents 读取审计链的全部事件（测试断言来源/结果/错误码）。
 func readAuditEvents(t *testing.T, path string) []audit.Event {
 	t.Helper()

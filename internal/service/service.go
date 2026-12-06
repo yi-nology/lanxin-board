@@ -3,8 +3,10 @@ package service
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/oekit/logx"
 	auditchain "github.com/oekit/pkg/auditchain"
@@ -139,6 +141,40 @@ func (s *Service) Activity(ctx context.Context, days int) ([]store.Message, erro
 		days = 2
 	}
 	return s.st.Activity(ctx, time.Now().AddDate(0, 0, -days), 500)
+}
+
+// 搜索参数边界：与 MCP 工具、Web 搜索框保持一致。
+const (
+	defaultSearchDays  = 7
+	maxSearchDays      = 30
+	defaultSearchLimit = 50
+	maxSearchLimit     = 200
+	maxSearchQueryRune = 100
+)
+
+// Search 在保留期内按正文关键词搜索消息（最近在前）。query 必填，
+// 空白/超长直接 400；days 默认 7、夹在 1..30；limit 默认 50、夹在 1..200。
+func (s *Service) Search(ctx context.Context, query string, days, limit int) ([]store.Message, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, bizerr.NewBadRequestError("搜索关键词不能为空")
+	}
+	if utf8.RuneCountInString(q) > maxSearchQueryRune {
+		return nil, bizerr.NewBadRequestError("搜索关键词过长（最多 100 个字符）")
+	}
+	if days <= 0 {
+		days = defaultSearchDays
+	}
+	if days > maxSearchDays {
+		days = maxSearchDays
+	}
+	if limit <= 0 {
+		limit = defaultSearchLimit
+	}
+	if limit > maxSearchLimit {
+		limit = maxSearchLimit
+	}
+	return s.st.SearchMessages(ctx, q, time.Now().AddDate(0, 0, -days), limit)
 }
 
 func (s *Service) ItemAction(ctx context.Context, id, action, origin string) error {
