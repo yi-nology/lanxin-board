@@ -77,11 +77,16 @@ claude mcp add lanxin-board -- /abs/path/to/lanxin-board mcp
 工具分级：
 
 - 只读（默认注册）：`lanxin_state`、`lanxin_attention`、`lanxin_pending`、
-  `lanxin_activity`、`lanxin_health`。
+  `lanxin_activity`、`lanxin_digest`、`lanxin_health`。
 - 低危变更（默认注册）：`lanxin_refresh`（立即同步）、`lanxin_dismiss`（忽略条目）。
 - 危险（**默认不注册**）：`lanxin_reply`（以张易本人身份发送）。仅当
   `mcp.allow_send=true` 时注册；每次调用还要求 `chatID` 精确出现在
   `mcp.send_allowlist` 中。
+
+`lanxin_digest` 是基于现有只读 API 的**规则统计**摘要（计数/Top 排序/会话聚合），
+不调用 LLM，也不新增后端路由；`days` 默认 1（1-7），`top` 默认 5（1-20）。LLM
+日报属于 P2，届时再接入。另提供 MCP prompt `lanxin-daily-brief`（今日蓝信简报），
+支持 MCP prompts 的客户端可直接选择，可选参数 `days`（1-7，默认 1）。
 
 ```yaml
 mcp:
@@ -103,13 +108,14 @@ mcp:
 `skills/lanxin-board/SKILL.md`。
 
 MCP 返回的是**完整消息正文**，没有 P2 的 500 字符截断与 PII 化名控制；请把 MCP
-结果视为敏感数据，不要外发。P1/P3 也没有 digest 路由，`lanxin_digest` 延后到 P2
-（需要与 P2 的日报/分诊一起设计），当前工具清单中不包含它。
+结果视为敏感数据，不要外发。`lanxin_digest` 只做规则统计（摘要内正文截断到 160
+字符并继续按不可信内容包裹），不是 LLM 日报；LLM 摘要/分诊仍属 P2。
 
 Web 看板通过 `GET /api/mcp/info`（需 board token）获取可执行文件路径、`mcp`
-参数、token 路径、`allow_send`、白名单与工具清单；MCP 设置页应直接展示该
-接口返回的 command 与 token_path。token 文件位于 `~/.lanxin-board/board-token`
-（随 `store.dsn` 所在目录推导），MCP 进程每次调用都会重新读取。
+参数、token 路径、`allow_send`、白名单、工具清单与提示词清单；MCP 设置页直接
+展示该接口返回的 command、token_path、tools 与 prompts。token 文件位于
+`~/.lanxin-board/board-token`（随 `store.dsn` 所在目录推导），MCP 进程每次调用
+都会重新读取。
 
 ## P1 范围 / P2 / P3
 

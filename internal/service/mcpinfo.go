@@ -8,14 +8,15 @@ import (
 )
 
 // McpInfo 是 /api/mcp/info 的返回体：给 Web UI 展示 MCP 接入命令、
-// token 路径与当前注册的工具集（危险工具是否出现取决于 allow_send）。
+// token 路径、当前注册的工具集与提示词（危险工具是否出现取决于 allow_send）。
 type McpInfo struct {
-	Command       string               `json:"command"`
-	Args          []string             `json:"args"`
-	AllowSend     bool                 `json:"allow_send"`
-	SendAllowlist []string             `json:"send_allowlist"`
-	TokenPath     string               `json:"token_path"`
-	Tools         []mcpserver.ToolInfo `json:"tools"`
+	Command       string                 `json:"command"`
+	Args          []string               `json:"args"`
+	AllowSend     bool                   `json:"allow_send"`
+	SendAllowlist []string               `json:"send_allowlist"`
+	TokenPath     string                 `json:"token_path"`
+	Tools         []mcpserver.ToolInfo   `json:"tools"`
+	Prompts       []mcpserver.PromptInfo `json:"prompts"`
 }
 
 // McpInfo 汇总 MCP 客户端接入所需的信息。command 取当前可执行文件路径；
@@ -31,6 +32,7 @@ func (s *Service) McpInfo() McpInfo {
 			Args:          []string{"mcp"},
 			SendAllowlist: []string{},
 			Tools:         mcpserver.ToolInfos(false),
+			Prompts:       mcpserver.PromptInfos(),
 		}
 	}
 	allowlist := append([]string{}, s.cfg.Mcp.SendAllowlist...)
@@ -41,5 +43,6 @@ func (s *Service) McpInfo() McpInfo {
 		SendAllowlist: allowlist,
 		TokenPath:     appconf.BoardTokenPath(s.cfg.Store.DSN),
 		Tools:         mcpserver.ToolInfos(s.cfg.Mcp.AllowSend),
+		Prompts:       mcpserver.PromptInfos(),
 	}
 }

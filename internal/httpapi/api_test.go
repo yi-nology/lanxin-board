@@ -530,6 +530,11 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 				ReadOnly    bool   `json:"read_only"`
 				Destructive bool   `json:"destructive"`
 			} `json:"tools"`
+			Prompts []struct {
+				Name        string `json:"name"`
+				Title       string `json:"title"`
+				Description string `json:"description"`
+			} `json:"prompts"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
@@ -547,8 +552,8 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 	if !strings.HasSuffix(resp.Data.TokenPath, "board-token") {
 		t.Fatalf("token_path=%q", resp.Data.TokenPath)
 	}
-	if len(resp.Data.Tools) != 7 {
-		t.Fatalf("tools=%d, want 7 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
+	if len(resp.Data.Tools) != 8 {
+		t.Fatalf("tools=%d, want 8 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
 	}
 	if resp.Data.Tools[0].Name != "lanxin_state" {
 		t.Fatalf("first tool=%q", resp.Data.Tools[0].Name)
@@ -560,5 +565,11 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 		if tool.Description == "" {
 			t.Fatalf("tool %q missing description", tool.Name)
 		}
+	}
+	if len(resp.Data.Prompts) != 1 || resp.Data.Prompts[0].Name != "lanxin-daily-brief" {
+		t.Fatalf("prompts=%+v", resp.Data.Prompts)
+	}
+	if resp.Data.Prompts[0].Title == "" || resp.Data.Prompts[0].Description == "" {
+		t.Fatalf("prompt metadata incomplete: %+v", resp.Data.Prompts[0])
 	}
 }

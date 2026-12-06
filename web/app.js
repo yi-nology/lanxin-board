@@ -358,12 +358,15 @@ function renderMcp() {
   const config = document.getElementById('mcp-config');
   const cli = document.getElementById('mcp-cli');
   const tools = document.getElementById('mcp-tools');
+  const prompts = document.getElementById('mcp-prompts');
   const info = mcpInfo;
   if (!info) {
     status.replaceChildren(kv('状态', '加载中…'));
     config.textContent = '加载中…';
     cli.textContent = '-';
     tools.replaceChildren();
+    prompts.replaceChildren();
+    document.getElementById('mcp-prompt-count').textContent = '';
     return;
   }
   if (info.error) {
@@ -371,7 +374,9 @@ function renderMcp() {
     config.textContent = 'daemon 未运行或 /api/mcp/info 不可用';
     cli.textContent = '-';
     tools.replaceChildren();
+    prompts.replaceChildren();
     document.getElementById('mcp-tool-count').textContent = '';
+    document.getElementById('mcp-prompt-count').textContent = '';
     return;
   }
   const allowlist = Array.isArray(info.send_allowlist) ? info.send_allowlist : [];
@@ -395,6 +400,19 @@ function renderMcp() {
     card.appendChild(head);
     card.appendChild(el('p', 'tool-desc', t.description || ''));
     tools.appendChild(card);
+  }
+  const promptList = Array.isArray(info.prompts) ? info.prompts : [];
+  document.getElementById('mcp-prompt-count').textContent = `${promptList.length} 个提示词`;
+  prompts.replaceChildren();
+  for (const p of promptList) {
+    const card = el('div', 'tool-card');
+    const head = el('div', 'tool-head');
+    head.appendChild(el('code', 'tool-name', p.name || ''));
+    head.appendChild(tag('提示词', 'tag-readonly'));
+    card.appendChild(head);
+    card.appendChild(el('p', 'tool-title', p.title || ''));
+    card.appendChild(el('p', 'tool-desc', p.description || ''));
+    prompts.appendChild(card);
   }
 }
 

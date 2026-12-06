@@ -122,7 +122,7 @@ var (
 		ReadOnly:    false,
 		Destructive: true,
 	}
-	baseTools = []ToolInfo{toolState, toolAttention, toolPending, toolActivity, toolHealth, toolRefresh, toolDismiss}
+	baseTools = []ToolInfo{toolState, toolAttention, toolPending, toolActivity, toolHealth, toolDigest, toolRefresh, toolDismiss}
 )
 
 // ToolInfos 返回注册集合与注册顺序：allowSend=false 时不包含 lanxin_reply
@@ -222,12 +222,14 @@ func (b *board) register(s *mcp.Server) {
 	mcp.AddTool(s, toolDef(toolPending), b.pending)
 	mcp.AddTool(s, toolDef(toolActivity), b.activity)
 	mcp.AddTool(s, toolDef(toolHealth), b.health)
+	mcp.AddTool(s, toolDef(toolDigest), b.digest)
 	mcp.AddTool(s, toolDef(toolRefresh), b.refresh)
 	mcp.AddTool(s, toolDef(toolDismiss), b.dismiss)
 	// 危险工具默认不注册：只有配置显式允许发送时才出现在 tools/list。
 	if b.allowSend {
 		mcp.AddTool(s, toolDef(toolReply), b.reply)
 	}
+	b.registerPrompt(s)
 }
 
 func toolDef(info ToolInfo) *mcp.Tool {

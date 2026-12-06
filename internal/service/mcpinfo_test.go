@@ -33,13 +33,19 @@ func TestMcpInfo(t *testing.T) {
 	if info.TokenPath != wantToken {
 		t.Fatalf("token_path=%q, want %q", info.TokenPath, wantToken)
 	}
-	if len(info.Tools) != 8 || info.Tools[7].Name != "lanxin_reply" {
+	if len(info.Tools) != 9 || info.Tools[8].Name != "lanxin_reply" {
 		t.Fatalf("tools=%+v", info.Tools)
 	}
 	for _, tool := range info.Tools {
 		if tool.Description == "" {
 			t.Fatalf("tool %q missing description", tool.Name)
 		}
+	}
+	if len(info.Prompts) != 1 || info.Prompts[0].Name != "lanxin-daily-brief" {
+		t.Fatalf("prompts=%+v", info.Prompts)
+	}
+	if info.Prompts[0].Title == "" || info.Prompts[0].Description == "" {
+		t.Fatalf("prompt metadata incomplete: %+v", info.Prompts[0])
 	}
 
 	// 返回的 allowlist 必须是副本：调用方修改不污染配置。
@@ -63,5 +69,11 @@ func TestMcpInfoAllowSendOff(t *testing.T) {
 	}
 	if !strings.HasSuffix(info.TokenPath, "board-token") {
 		t.Fatalf("token_path=%q", info.TokenPath)
+	}
+	if len(info.Tools) != 8 {
+		t.Fatalf("tools=%d, want 8 (reply hidden)", len(info.Tools))
+	}
+	if len(info.Prompts) != 1 || info.Prompts[0].Name != "lanxin-daily-brief" {
+		t.Fatalf("prompts=%+v", info.Prompts)
 	}
 }

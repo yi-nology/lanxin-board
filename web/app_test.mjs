@@ -58,6 +58,16 @@ test('MCP tab reloads info and gates the copy button', () => {
   assert.ok(src.includes('btn.disabled = mcpLoading'), 'copy button not gated by loading');
 });
 
+// 提示词元数据来自 /api/mcp/info.prompts；渲染必须用 textContent（禁止 innerHTML），
+// 并在加载/错误分支清空，避免展示上一份配置。
+test('MCP tab renders prompt metadata with textContent only', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('info.prompts'), 'missing prompts from /api/mcp/info');
+  assert.ok(src.includes("getElementById('mcp-prompts')"), 'missing prompts container');
+  assert.ok(src.includes("getElementById('mcp-prompt-count')"), 'missing prompt count');
+  assert.ok(!src.includes('innerHTML'), 'prompt rendering must not use innerHTML');
+});
+
 test('kindLabel maps known kinds to Chinese labels', () => {
   assert.equal(kindLabel('alert'), '告警');
   assert.equal(kindLabel('mention'), '@我');
