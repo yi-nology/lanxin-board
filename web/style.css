@@ -137,6 +137,15 @@ main { max-width: 1120px; margin: 0 auto; padding: 20px 22px 60px; }
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .overview-grid .panel { margin-bottom: 16px; }
 
+/* 首次使用清单：核心三步未完成时才出现。 */
+.onboarding-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.onboarding-step { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--surface-2); }
+.onboarding-step.ok { border-color: #bbf7d0; background: #f0fdf4; }
+.onboarding-step.todo { border-color: #fde68a; background: var(--warn-soft); }
+.onboarding-step .step-title { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.onboarding-step .step-hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.onboarding-step .btn { margin-top: 8px; padding: 4px 10px; font-size: 12px; }
+
 /* 今日总结：Markdown 按纯文本展示（换行保留），不解析 HTML。 */
 .digest-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .digest-content {

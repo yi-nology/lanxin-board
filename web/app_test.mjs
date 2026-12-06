@@ -271,6 +271,18 @@ test('app.js recovers from a missing or invalid board token', () => {
   assert.ok(!src.includes('innerHTML'), 'token UI must not use innerHTML');
 });
 
+// 首次使用清单：核心三步未完成时展示，全部完成后隐藏；不能使用 innerHTML。
+test('app.js renders a first-run onboarding checklist', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="onboarding"'), 'missing onboarding panel');
+  assert.ok(html.includes('id="onboarding-steps"'), 'missing onboarding steps container');
+  assert.ok(src.includes('function renderOnboarding'), 'missing onboarding renderer');
+  assert.ok(src.includes('core.every(Boolean)'), 'onboarding must hide once core checks pass');
+  assert.ok(src.includes('syncFromOnboarding'), 'missing first-sync action');
+  assert.ok(!src.includes('innerHTML'), 'onboarding must not use innerHTML');
+});
+
 test('verdictLabel maps triage verdicts', () => {
   assert.equal(verdictLabel('needs_reply'), '需回复');
   assert.equal(verdictLabel('fyi'), '知会');

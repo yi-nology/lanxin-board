@@ -481,6 +481,7 @@ async function loadLLMStatus() {
     llmStatus = null;
   }
   updateLLMControls();
+  renderOnboarding();
   if (view.tab === 'settings') renderSettings();
 }
 
@@ -704,6 +705,7 @@ function renderAll() {
   renderNav();
   renderHeader();
   renderBanners();
+  renderOnboarding();
   if (view.tab === 'overview') renderOverview();
   else if (view.tab === 'attention') renderAttention();
   else if (view.tab === 'pending') renderPending();
@@ -823,6 +825,74 @@ async function loadLatestDigest() {
     // daemon 暂不可用时保留“尚未生成”提示。
   }
   renderDigest();
+}
+
+// 首次使用清单：只在核心三步（令牌/授权/首次同步）未完成时出现。
+// 全部完成后自动隐藏；LLM/MCP 作为可选步骤展示。
+function renderOnboarding() {
+  const panel = document.getElementById('onboarding');
+  const list = document.getElementById('onboarding-steps');
+  const progress = document.getElementById('onboarding-progress');
+  if (!panel || !list || !progress) return;
+  const tokenOK = hasStoredToken() && !boardUnauthorized;
+  const authOK = !boardUnauthorized && Boolean(state.auth && !state.auth.needsAuth);
+  const syncOK = Boolean(state.sync && state.sync.lastTick && !state.sync.lastErr);
+  const core = [tokenOK, authOK, syncOK];
+  if (core.every(Boolean)) {
+    panel.classList.add('hidden');
+    return;
+  }
+  panel.classList.remove('hidden');
+  progress.textContent = `已就绪 ${core.filter(Boolean).length}/3 项核心检查`;
+
+  const step = (title, ok, hint, actionText, onClick, optional = false) => {
+    const box = el('div', `onboarding-step ${optional ? '' : ok ? 'ok' : 'todo'}`.trim());
+    box.appendChild(el('div', 'step-title', `${ok ? '✓' : '○'} ${title}`));
+    box.appendChild(el('div', 'step-hint', hint));
+    const btn = el('button', 'btn', actionText);
+    btn.type = 'button';
+    btn.onclick = onClick;
+    box.appendChild(btn);
+    return box;
+  };
+
+  list.replaceChildren(
+    step('本机访问令牌', tokenOK,
+      tokenOK ? '已保存，页面可以访问本地 API' : '在设置页粘贴 ~/.lanxin-board/board-token',
+      '去设置', () => switchTab('settings')),
+    step('蓝信授权', authOK,
+      authOK ? '授权正常' : '在设置页完成蓝信授权（约 30 天需续一次）',
+      '去设置', () => switchTab('settings')),
+    step('首次同步', syncOK,
+      syncOK ? `最近同步：${fmtTime(state.sync.lastTick)}` : '启动 daemon 后会自动回看 7 天；也可手动同步',
+      '立即同步', () => syncFromOnboarding()),
+    step('AI 能力（可选）', Boolean(llmStatus && llmStatus.enabled),
+      llmStatus && llmStatus.enabled ? `已启用 ${llmStatus.model || ''}` : '配置 LANXIN_BOARD_LLM_KEY 后可用；未配置仍可看规则摘要',
+      '去设置', () => switchTab('settings'), true),
+    step('接入 MCP（可选）', false,
+      '复制 MCP 配置给 Claude Code / ZCode；需要 daemon 运行',
+      '查看 MCP', () => switchTab('mcp'), true),
+  );
+}
+
+async function syncFromOnboarding() {
+  const btn = [...document.querySelectorAll('#onboarding-steps button')].find(b => b.textContent === '立即同步');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '同步中…';
+  }
+  try {
+    await api('/api/scan', { method: 'POST', body: '{}' });
+    toast('同步完成', 'ok');
+    await refresh();
+  } catch (e) {
+    toast('同步失败：' + e.message, 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '立即同步';
+    }
+  }
 }
 
 function renderOverview() {
