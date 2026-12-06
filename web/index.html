@@ -89,6 +89,7 @@
         <option value="chat">按会话</option>
       </select>
       <button id="attention-group-toggle" class="chip" aria-pressed="false">按群分组</button>
+      <button id="attention-expand-all" class="chip">全部展开</button>
     </div>
     <div id="attention-hint" class="hint"></div>
     <div id="attention-list" class="card-list"></div>
@@ -104,6 +105,7 @@
         <button data-verdict="closed" class="chip" aria-pressed="false">已结束 <span id="count-pending-closed"></span></button>
         <button data-verdict="none" class="chip" aria-pressed="false">未分诊 <span id="count-pending-none"></span></button>
       </div>
+      <button id="pending-group-toggle" class="chip active" aria-pressed="true">按群分组</button>
       <span id="pending-hint" class="hint"></span>
       <span id="pending-llm-hint" class="hint" aria-live="polite"></span>
       <button id="triage-run" class="btn btn-primary">AI 分诊</button>
@@ -114,6 +116,9 @@
   <section id="tab-activity" class="tab hidden">
     <div class="toolbar">
       <input id="activity-search" class="search" type="search" placeholder="搜索最近 30 天的消息内容…" aria-label="搜索消息">
+      <select id="activity-chat" class="select" aria-label="按会话筛选动态">
+        <option value="">全部会话</option>
+      </select>
     </div>
     <div id="activity-hint" class="hint" aria-live="polite"></div>
     <div id="activity-list" class="card-list"></div>

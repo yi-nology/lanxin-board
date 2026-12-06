@@ -286,7 +286,9 @@ function normAuth(raw) {
 function normMessage(raw) {
   const m = raw || {};
   return {
+    chatID: String(pick(m, ['chat_id', 'chatID', 'ChatID']) || ''),
     chatName: String(pick(m, ['chat_name', 'chatName', 'ChatName']) || ''),
+    isGroup: Boolean(pick(m, ['is_group', 'isGroup', 'IsGroup'])),
     sender: String(pick(m, ['sender', 'Sender']) || ''),
     sendTime: pick(m, ['send_time', 'sendTime', 'SendTime']) || '',
     text: String(pick(m, ['text', 'Text']) || ''),
@@ -452,9 +454,12 @@ const PREF = {
   sort: 'lb.attention.sort',
   grouped: 'lb.attention.grouped.v2',
   pendingVerdict: 'lb.pending.verdict',
+  pendingGrouped: 'lb.pending.grouped.v1',
   tab: 'lb.tab',
+  activityChat: 'lb.activity.chat',
 };
 const groupState = new Map();
+let attentionGroups = [];
 // 跨刷新/筛选保留快捷回复草稿；键含 lastSeen，会话来了新消息后旧草稿不
 // 会自动套到新内容上。
 const pendingDrafts = new Map();
@@ -465,8 +470,10 @@ const view = {
   sort: 'newest',
   grouped: true,
   pendingVerdict: 'all',
+  pendingGrouped: true,
   attentionLimit: ATTENTION_PAGE,
   activityQ: '',
+  activityChat: '',
   activityLimit: ACTIVITY_PAGE,
 };
 
@@ -477,8 +484,10 @@ function loadPrefs() {
     const sort = localStorage.getItem(PREF.sort);
     if (sort === 'newest' || sort === 'oldest' || sort === 'chat') view.sort = sort;
     view.grouped = localStorage.getItem(PREF.grouped) !== '0';
+    view.pendingGrouped = localStorage.getItem(PREF.pendingGrouped) !== '0';
     const verdict = localStorage.getItem(PREF.pendingVerdict);
     if (verdict === 'all' || verdict === 'needs_reply' || verdict === 'fyi' || verdict === 'closed' || verdict === 'none') view.pendingVerdict = verdict;
+    view.activityChat = localStorage.getItem(PREF.activityChat) || '';
     const tab = localStorage.getItem(PREF.tab);
     if (TABS.includes(tab)) view.tab = tab;
   } catch {
@@ -494,7 +503,9 @@ function savePrefs() {
     localStorage.setItem(PREF.sort, view.sort);
     localStorage.setItem(PREF.grouped, view.grouped ? '1' : '0');
     localStorage.setItem(PREF.pendingVerdict, view.pendingVerdict);
+    localStorage.setItem(PREF.pendingGrouped, view.pendingGrouped ? '1' : '0');
     localStorage.setItem(PREF.tab, view.tab);
+    localStorage.setItem(PREF.activityChat, view.activityChat);
   } catch {
     // 忽略隐私模式/配额错误。
   }
@@ -1046,8 +1057,17 @@ function renderAttention() {
   const more = document.getElementById('attention-more');
   list.replaceChildren();
 
+  const expandAll = document.getElementById('attention-expand-all');
   if (view.grouped) {
     const groups = groupAttentionByChat(sorted);
+    attentionGroups = groups;
+    const allExpanded = groups.length > 0 && groups.every(g => groupState.has(g.key) ? groupState.get(g.key) : g.items.length <= 3);
+    if (expandAll) {
+      expandAll.classList.remove('hidden');
+      expandAll.textContent = allExpanded ? '全部收起' : '全部展开';
+      expandAll.classList.toggle('active', allExpanded);
+      expandAll.setAttribute('aria-pressed', allExpanded ? 'true' : 'false');
+    }
     hint.textContent = `共 ${sorted.length} 条 · ${groups.length} 个会话（按群分组）`;
     more.classList.add('hidden');
     if (!groups.length) {
@@ -1058,6 +1078,8 @@ function renderAttention() {
     return;
   }
 
+  attentionGroups = [];
+  if (expandAll) expandAll.classList.add('hidden');
   const shown = sorted.slice(0, view.attentionLimit);
   const total = state.counts.attention || attentionItems.length;
   if (view.q || view.kind !== 'all') hint.textContent = `匹配 ${sorted.length} 条 · 显示 ${shown.length} 条`;
@@ -1200,9 +1222,17 @@ function renderPending() {
     chip.classList.toggle('active', on);
     chip.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
+  const groupBtn = document.getElementById('pending-group-toggle');
+  if (groupBtn) {
+    groupBtn.classList.toggle('active', view.pendingGrouped);
+    groupBtn.setAttribute('aria-pressed', view.pendingGrouped ? 'true' : 'false');
+  }
+  const groups = view.pendingGrouped ? groupAttentionByChat(filtered) : [];
   const hint = document.getElementById('pending-hint');
   hint.textContent = pendingItems.length
-    ? `${filtered.length}/${pendingItems.length} 条待回复${view.pendingVerdict === 'all' ? '' : '（已筛选）'}`
+    ? (view.pendingGrouped
+      ? `${filtered.length}/${pendingItems.length} 条 · ${groups.length} 个会话（按群分组）`
+      : `${filtered.length}/${pendingItems.length} 条待回复${view.pendingVerdict === 'all' ? '' : '（已筛选）'}`)
     : '';
 
   const list = document.getElementById('pending-list');
@@ -1222,7 +1252,11 @@ function renderPending() {
     updateLLMControls();
     return;
   }
-  sortAttention(filtered, 'newest').forEach(it => list.appendChild(pendingCard(it)));
+  if (view.pendingGrouped) {
+    groups.forEach(g => list.appendChild(pendingGroupCard(g)));
+  } else {
+    sortAttention(filtered, 'newest').forEach(it => list.appendChild(pendingCard(it)));
+  }
   if (drafts.size) {
     list.querySelectorAll('textarea[data-item-id]').forEach(t => {
       const v = drafts.get(t.dataset.itemId);
@@ -1237,13 +1271,53 @@ function renderPending() {
   updateLLMControls();
 }
 
-function pendingCard(item) {
+function pendingGroupCard(g) {
+  const wrap = el('section', 'group-card pending-group');
+  const head = el('div', 'group-head');
+  head.appendChild(el('div', 'group-title', g.chatName));
+  head.appendChild(tag(g.isGroup ? '群聊' : '私聊', 'tag-group'));
+  head.appendChild(tag(`${g.items.length} 条`, 'tag-count'));
+  head.appendChild(el('span', 'muted', `最新 ${timeAgo(g.latest)}`));
+  const spacer = el('span', 'spacer');
+  head.appendChild(spacer);
+  if (g.items.length > 1) {
+    const done = el('button', 'btn btn-ghost', '全部已处理');
+    done.onclick = () => donePendingGroup(g, done);
+    head.appendChild(done);
+  }
+  wrap.appendChild(head);
+  const body = el('div', 'group-items');
+  g.items.forEach(it => body.appendChild(pendingCard(it, true)));
+  wrap.appendChild(body);
+  return wrap;
+}
+
+async function donePendingGroup(g, btn) {
+  if (!confirm(`把「${g.chatName}」的 ${g.items.length} 条待回复全部标记已处理？`)) return;
+  if (btn) btn.disabled = true;
+  let ok = 0;
+  try {
+    for (const it of g.items) {
+      await api(`/api/items/${encodeURIComponent(it.id)}/done`, { method: 'POST', body: '{}' });
+      ok++;
+    }
+    toast(`已处理 ${ok} 条`, 'ok');
+  } catch (e) {
+    toast(`已处理 ${ok} 条，后续失败：${e.message}`, 'error');
+  } finally {
+    await refresh();
+  }
+}
+
+function pendingCard(item, grouped = false) {
   const card = el('article', 'card');
   const head = el('div', 'card-head');
   head.appendChild(tag('待回复', 'tag-pending'));
   if (item.llmVerdict) head.appendChild(tag(verdictLabel(item.llmVerdict), `tag-verdict tag-${item.llmVerdict}`));
-  head.appendChild(el('div', 'card-title', item.chatName || item.chatID));
-  head.appendChild(tag(item.isGroup ? '群聊' : '私聊', 'tag-group'));
+  if (!grouped) {
+    head.appendChild(el('div', 'card-title', item.chatName || item.chatID));
+    head.appendChild(tag(item.isGroup ? '群聊' : '私聊', 'tag-group'));
+  }
   card.appendChild(head);
   card.appendChild(el('div', 'card-meta', `${timeAgo(item.lastSeen)} · ${fmtTime(item.lastSeen)}`));
   card.appendChild(textBlock(item.snippet || '[非文本消息]', 'card-snippet pending-snippet', 4));
@@ -1449,17 +1523,66 @@ async function loadActivity() {
   if (view.tab === 'activity') renderActivity();
 }
 
+function activityAllMessages() {
+  return [...(Array.isArray(activity) ? activity : []), ...((activitySearch && activitySearch.items) || [])];
+}
+
+function activityChatLabel() {
+  const m = activityAllMessages().find(x => x.chatID === view.activityChat);
+  return m ? (m.chatName || m.chatID) : '';
+}
+
+function renderActivityChatOptions() {
+  const select = document.getElementById('activity-chat');
+  if (!select) return;
+  const seen = new Map();
+  for (const m of activityAllMessages()) {
+    if (!m.chatID || seen.has(m.chatID)) continue;
+    seen.set(m.chatID, `${m.chatName || m.chatID}${m.isGroup ? '（群）' : ''}`);
+  }
+  select.replaceChildren();
+  const all = document.createElement('option');
+  all.value = '';
+  all.textContent = '全部会话';
+  select.appendChild(all);
+  for (const [id, label] of seen) {
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = label;
+    select.appendChild(opt);
+  }
+  if (view.activityChat && !seen.has(view.activityChat)) {
+    const opt = document.createElement('option');
+    opt.value = view.activityChat;
+    opt.textContent = '已选会话';
+    select.appendChild(opt);
+  }
+  select.value = view.activityChat;
+}
+
+function filterActivityChat(msgs) {
+  const list = Array.isArray(msgs) ? msgs : [];
+  if (!view.activityChat) return list;
+  return list.filter(m => m.chatID === view.activityChat);
+}
+
+function activityChatHint() {
+  const name = activityChatLabel();
+  return view.activityChat ? `仅看：${name || view.activityChat}` : '';
+}
+
 function renderActivity() {
   const list = document.getElementById('activity-list');
   const hint = document.getElementById('activity-hint');
   const more = document.getElementById('activity-more');
+  renderActivityChatOptions();
   const q = searchQueryText(view.activityQ);
   if (q) {
     renderActivitySearch(list, hint, more, q);
     return;
   }
-  hint.textContent = state.activityFiltered ? '动态已按 rules.yaml 的 activity 规则过滤' : '';
-  more.classList.toggle('hidden', true);
+  hint.textContent = [state.activityFiltered ? '动态已按 rules.yaml 的 activity 规则过滤' : '', activityChatHint()]
+    .filter(Boolean).join(' · ');
   if (activity === null) {
     list.replaceChildren(el('div', 'muted', '加载中…'));
     return;
@@ -1468,10 +1591,11 @@ function renderActivity() {
     list.replaceChildren(emptyBox('加载失败', activityError));
     return;
   }
-  const shown = activity.slice(0, view.activityLimit);
+  const filtered = filterActivityChat(activity);
+  const shown = filtered.slice(0, view.activityLimit);
   list.replaceChildren();
   if (!shown.length) {
-    list.appendChild(emptyBox('最近 2 天没有消息', '搜索框可检索最近 30 天的消息。'));
+    list.appendChild(emptyBox(view.activityChat ? '该会话最近 2 天没有消息' : '最近 2 天没有消息', '搜索框可检索最近 30 天的消息。'));
     return;
   }
   const groups = groupByDay(shown);
@@ -1482,16 +1606,19 @@ function renderActivity() {
     list.appendChild(head);
     for (const m of group.items) list.appendChild(messageCard(m));
   }
-  more.classList.toggle('hidden', shown.length >= activity.length);
+  more.classList.toggle('hidden', shown.length >= filtered.length);
 }
 
 // 搜索态渲染：同一份 messageCard（textContent + linkify），按自然日分组。
 // 标题展示命中数；加载中/错误都内联在列表区域，不弹窗。
 function renderActivitySearch(list, hint, more, q) {
+  renderActivityChatOptions();
   more.classList.add('hidden');
   const matched = activitySearch && activitySearch.q === q;
+  const matchedItems = matched ? filterActivityChat(activitySearch.items) : [];
+  const chatSuffix = activityChatHint() ? ` · ${activityChatHint()}` : '';
   if (activitySearchLoading || (!matched && !activitySearchError)) hint.textContent = '搜索中…';
-  else if (matched) hint.textContent = searchHeader(q, activitySearch.items.length);
+  else if (matched) hint.textContent = searchHeader(q, matchedItems.length) + chatSuffix;
   else hint.textContent = '';
   if (activitySearchError) {
     list.replaceChildren(emptyBox('搜索失败', activitySearchError));
@@ -1503,11 +1630,11 @@ function renderActivitySearch(list, hint, more, q) {
     return;
   }
   list.replaceChildren();
-  if (!activitySearch.items.length) {
-    list.appendChild(emptyBox('没有匹配的消息', '换个关键词，或放宽时间范围（当前 30 天）。'));
+  if (!matchedItems.length) {
+    list.appendChild(emptyBox('没有匹配的消息', view.activityChat ? '当前筛选会话内没有命中，换关键词或切回全部会话。' : '换个关键词，或放宽时间范围（当前 30 天）。'));
     return;
   }
-  for (const group of groupByDay(activitySearch.items)) {
+  for (const group of groupByDay(matchedItems)) {
     const head = el('div', 'day-head');
     head.appendChild(el('span', null, group.label));
     head.appendChild(el('span', 'muted', `${group.items.length} 条`));
@@ -2224,6 +2351,16 @@ function boot() {
       renderPending();
     };
   });
+  const pendingGroupBtn = document.getElementById('pending-group-toggle');
+  if (pendingGroupBtn) {
+    pendingGroupBtn.classList.toggle('active', view.pendingGrouped);
+    pendingGroupBtn.setAttribute('aria-pressed', view.pendingGrouped ? 'true' : 'false');
+    pendingGroupBtn.onclick = () => {
+      view.pendingGrouped = !view.pendingGrouped;
+      savePrefs();
+      renderPending();
+    };
+  }
   document.getElementById('triage-run').onclick = runTriage;
   const groupBtn = document.getElementById('attention-group-toggle');
   groupBtn.classList.toggle('active', view.grouped);
@@ -2232,6 +2369,12 @@ function boot() {
     view.grouped = !view.grouped;
     groupState.clear();
     savePrefs();
+    renderAttention();
+  };
+  document.getElementById('attention-expand-all').onclick = () => {
+    if (!attentionGroups.length) return;
+    const allExpanded = attentionGroups.every(g => groupState.has(g.key) ? groupState.get(g.key) : g.items.length <= 3);
+    attentionGroups.forEach(g => groupState.set(g.key, !allExpanded));
     renderAttention();
   };
   document.getElementById('attention-search').addEventListener('input', e => {
@@ -2253,6 +2396,12 @@ function boot() {
     view.activityLimit = ACTIVITY_PAGE;
     // 防抖后走 /api/search 搜全部保留期；清空则立即恢复 2 天缓存视图。
     scheduleActivitySearch();
+  });
+  document.getElementById('activity-chat').addEventListener('change', e => {
+    view.activityChat = e.target.value || '';
+    view.activityLimit = ACTIVITY_PAGE;
+    savePrefs();
+    renderActivity();
   });
   document.getElementById('activity-more').onclick = () => {
     view.activityLimit += ACTIVITY_PAGE;

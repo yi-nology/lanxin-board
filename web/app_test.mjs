@@ -158,7 +158,7 @@ test('app.js searches via /api/search with debounce and stale guard', () => {
   assert.ok(src.includes('ACTIVITY_SEARCH_DEBOUNCE_MS'), 'missing debounce window');
   assert.ok(src.includes('scheduleActivitySearch'), 'input handler must schedule search');
   assert.ok(src.includes('搜索中…'), 'missing pending state');
-  assert.ok(src.includes('groupByDay(activitySearch.items)'), 'search results must keep day grouping');
+  assert.ok(src.includes('groupByDay(matchedItems)'), 'search results must keep day grouping');
   assert.ok(src.includes('activityFiltered'), 'missing activity filter hint');
   assert.ok(!src.includes('innerHTML'), 'search rendering must not use innerHTML');
 });
@@ -380,4 +380,39 @@ test('settings exposes the full web auth flow', () => {
   assert.ok(src.includes("api('/api/auth/login/start'"), 'missing auth start API');
   assert.ok(src.includes("api('/api/auth/login/code'"), 'missing auth code API');
   assert.ok(!src.includes('innerHTML'), 'auth flow must not use innerHTML');
+});
+
+// 待回复按群分组：默认开启，群头显示条数/最新时间，多条目可批量已处理。
+test('pending items are grouped by chat by default', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="pending-group-toggle"'), 'missing pending group toggle');
+  assert.ok(src.includes("pendingGrouped: 'lb.pending.grouped.v1'"), 'missing pending grouping pref');
+  assert.ok(src.includes('pendingGrouped: true'), 'pending grouping should default on');
+  assert.ok(src.includes('function pendingGroupCard'), 'missing pending group renderer');
+  assert.ok(src.includes('function donePendingGroup'), 'missing batch done');
+  assert.ok(src.includes('view.pendingGrouped ? groupAttentionByChat'), 'pending list not grouped');
+});
+
+// 动态按会话筛选：只影响展示，搜索同样过滤；选择写回偏好。
+test('activity can be filtered by chat', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="activity-chat"'), 'missing activity chat selector');
+  assert.ok(src.includes("activityChat: 'lb.activity.chat'"), 'missing activity chat pref');
+  assert.ok(src.includes('function filterActivityChat'), 'missing chat filter');
+  assert.ok(src.includes('function renderActivityChatOptions'), 'missing chat options');
+  assert.ok(src.includes('filterActivityChat(activitySearch.items)'), 'search results must be filtered by chat');
+});
+
+// 三个列表的分组/筛选控件：关注可全部展开，待回复默认按群，动态按会话筛选。
+test('grouping controls for attention, pending and activity', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="attention-expand-all"'), 'missing attention expand-all');
+  assert.ok(src.includes('attentionGroups'), 'missing attention group state');
+  assert.ok(src.includes('function pendingGroupCard'), 'missing pending groups');
+  assert.ok(html.includes('id="pending-group-toggle"'), 'missing pending group toggle');
+  assert.ok(html.includes('id="activity-chat"'), 'missing activity chat filter');
+  assert.ok(src.includes('function filterActivityChat'), 'missing activity chat filter helper');
 });
