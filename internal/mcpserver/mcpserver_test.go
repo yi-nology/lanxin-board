@@ -178,6 +178,17 @@ func (fd *fakeDaemon) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		writeEnvelope(w, http.StatusOK, 0, searchResults, "success")
 
+	case r.URL.Path == "/api/digest":
+		if r.Method != http.MethodPost {
+			writeEnvelope(w, http.StatusMethodNotAllowed, 405, nil, "method not allowed")
+			return
+		}
+		writeEnvelope(w, http.StatusOK, 0, map[string]any{
+			"markdown": "# LLM 日报\n- 需要回复：2",
+			"llm_used": true, "llm_status": "ok", "model": "fake-model",
+			"cached": false, "generated_at": "2026-12-06T09:00:00Z",
+		}, "success")
+
 	case r.URL.Path == "/api/triage":
 		if r.Method != http.MethodPost {
 			writeEnvelope(w, http.StatusMethodNotAllowed, 405, nil, "method not allowed")
@@ -427,8 +438,8 @@ func TestWrapUntrustedNeutralizesDelimiters(t *testing.T) {
 
 func TestToolInfos(t *testing.T) {
 	off := ToolInfos(false)
-	if len(off) != 12 {
-		t.Fatalf("disabled allow_send: %d tools, want 12", len(off))
+	if len(off) != 13 {
+		t.Fatalf("disabled allow_send: %d tools, want 13", len(off))
 	}
 	for _, info := range off {
 		if info.Name == toolReply.Name {
@@ -436,27 +447,30 @@ func TestToolInfos(t *testing.T) {
 		}
 	}
 	on := ToolInfos(true)
-	if len(on) != 13 || on[len(on)-1].Name != toolReply.Name || !on[len(on)-1].Destructive {
+	if len(on) != 14 || on[len(on)-1].Name != toolReply.Name || !on[len(on)-1].Destructive {
 		t.Fatalf("enabled allow_send: %+v", on)
 	}
 	// 顺序与注册一致：只读工具在前，低危其次，危险最后。
 	want := []string{"lanxin_state", "lanxin_attention", "lanxin_pending", "lanxin_activity",
-		"lanxin_search", "lanxin_health", "lanxin_digest", "lanxin_triage", "lanxin_suggest_reply",
-		"lanxin_refresh", "lanxin_dismiss", "lanxin_item_action", "lanxin_reply"}
+		"lanxin_search", "lanxin_health", "lanxin_digest", "lanxin_llm_digest", "lanxin_triage",
+		"lanxin_suggest_reply", "lanxin_refresh", "lanxin_dismiss", "lanxin_item_action", "lanxin_reply"}
 	for i, name := range want {
 		if on[i].Name != name {
 			t.Fatalf("tool[%d]=%q, want %q", i, on[i].Name, name)
 		}
 	}
 	// item_action 是低危变更：可写但非破坏性，且不能标成只读。
-	if itemAction := on[11]; itemAction.ReadOnly || itemAction.Destructive {
+	if itemAction := on[12]; itemAction.ReadOnly || itemAction.Destructive {
 		t.Fatalf("item_action flags=%+v", itemAction)
 	}
-	// triage/suggest_reply 会消耗 LLM 预算并写 advisory 字段：不是只读，但非破坏性。
-	if triage := on[7]; triage.ReadOnly || triage.Destructive {
+	// LLM digest/triage/suggest_reply 会消耗预算或写本地字段：不是只读，但非破坏性。
+	if llmDigest := on[7]; llmDigest.ReadOnly || llmDigest.Destructive {
+		t.Fatalf("llm_digest flags=%+v", llmDigest)
+	}
+	if triage := on[8]; triage.ReadOnly || triage.Destructive {
 		t.Fatalf("triage flags=%+v", triage)
 	}
-	if suggest := on[8]; suggest.ReadOnly || suggest.Destructive {
+	if suggest := on[9]; suggest.ReadOnly || suggest.Destructive {
 		t.Fatalf("suggest flags=%+v", suggest)
 	}
 }
@@ -987,7 +1001,7 @@ func TestInMemoryClientListsAndCallsTools(t *testing.T) {
 		}
 		names = append(names, tool.Name)
 	}
-	if len(names) != 12 || contains(names, toolReply.Name) {
+	if len(names) != 13 || contains(names, toolReply.Name) {
 		t.Fatalf("tools/list=%v", names)
 	}
 

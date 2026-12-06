@@ -211,3 +211,27 @@ func TestDigestEmptyState(t *testing.T) {
 		t.Fatalf("default top not applied:\n%s", md)
 	}
 }
+
+func TestLLMDigestToolForwardsForceAndReturnsStatus(t *testing.T) {
+	b, fd := newTestBoard(t, appconf.Mcp{})
+	res, out, err := b.llmDigest(context.Background(), nil, llmDigestIn{Force: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.LLMUsed || out.LLMStatus != "ok" || out.Model != "fake-model" || out.Cached {
+		t.Fatalf("out=%+v", out)
+	}
+	if !strings.Contains(out.Markdown, "LLM 日报") {
+		t.Fatalf("markdown=%q", out.Markdown)
+	}
+	if res == nil || len(res.Content) != 1 {
+		t.Fatalf("content missing: %+v", res)
+	}
+	req := fd.lastRequest(t)
+	if req.Method != "POST" || req.Path != "/api/digest" {
+		t.Fatalf("request=%+v", req)
+	}
+	if !strings.Contains(req.Body, `"force":true`) {
+		t.Fatalf("force not forwarded: %s", req.Body)
+	}
+}

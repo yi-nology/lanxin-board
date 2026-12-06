@@ -639,8 +639,8 @@ func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
 	if !strings.HasSuffix(resp.Data.TokenPath, "board-token") {
 		t.Fatalf("token_path=%q", resp.Data.TokenPath)
 	}
-	if len(resp.Data.Tools) != 12 {
-		t.Fatalf("tools=%d, want 12 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
+	if len(resp.Data.Tools) != 13 {
+		t.Fatalf("tools=%d, want 13 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
 	}
 	if resp.Data.Tools[0].Name != "lanxin_state" {
 		t.Fatalf("first tool=%q", resp.Data.Tools[0].Name)

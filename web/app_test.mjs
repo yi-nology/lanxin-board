@@ -290,6 +290,9 @@ test('app.js wires triage filter, AI suggestions and manual-send guard', () => {
   assert.ok(src.includes('filterPendingByVerdict'), 'pending list not filtered by verdict');
   assert.ok(src.includes("getElementById('triage-run').onclick"), 'triage button not wired');
   assert.ok(html.includes('data-verdict="needs_reply"'), 'missing pending verdict chips');
+  assert.ok(html.includes('id="pending-llm-hint"'), 'missing LLM availability hint');
+  assert.ok(src.includes('updateLLMControls'), 'LLM availability not reflected in pending controls');
+  assert.ok(src.includes('suggest-btn'), 'AI suggest buttons need a stable selector');
   assert.ok(src.includes('chip.dataset.verdict'), 'missing pending chip handler');
   assert.ok(src.includes('input.value = text'), 'suggestion click must fill textarea');
   const suggestFn = src.slice(src.indexOf('async function suggestFor'), src.indexOf('async function runTriage'));

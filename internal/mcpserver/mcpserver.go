@@ -162,7 +162,7 @@ var (
 		ReadOnly:    false,
 		Destructive: true,
 	}
-	baseTools = []ToolInfo{toolState, toolAttention, toolPending, toolActivity, toolSearch, toolHealth, toolDigest, toolTriage, toolSuggestReply, toolRefresh, toolDismiss, toolItemAction}
+	baseTools = []ToolInfo{toolState, toolAttention, toolPending, toolActivity, toolSearch, toolHealth, toolDigest, toolLLMDigest, toolTriage, toolSuggestReply, toolRefresh, toolDismiss, toolItemAction}
 )
 
 // ToolInfos 返回注册集合与注册顺序：allowSend=false 时不包含 lanxin_reply
@@ -266,6 +266,7 @@ func (b *board) register(s *mcp.Server) {
 	mcp.AddTool(s, toolDef(toolSearch), b.search)
 	mcp.AddTool(s, toolDef(toolHealth), b.health)
 	mcp.AddTool(s, toolDef(toolDigest), b.digest)
+	mcp.AddTool(s, toolDef(toolLLMDigest), b.llmDigest)
 	mcp.AddTool(s, toolDef(toolTriage), b.triage)
 	mcp.AddTool(s, toolDef(toolSuggestReply), b.suggestReply)
 	mcp.AddTool(s, toolDef(toolRefresh), b.refresh)

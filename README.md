@@ -138,15 +138,16 @@ Claude Code 命令形式：
 claude mcp add lanxin-board -- /abs/path/to/lanxin-board mcp
 ```
 
-工具分级（默认 12 个；`mcp.allow_send=true` 时 13 个）：
+工具分级（默认 13 个；`mcp.allow_send=true` 时 14 个）：
 
 - 只读（默认注册）：`lanxin_state`、`lanxin_attention`、`lanxin_pending`、
   `lanxin_activity`、`lanxin_search`、`lanxin_digest`、`lanxin_health`。
 - 低危变更（默认注册）：`lanxin_refresh`（立即同步）、`lanxin_dismiss`（忽略条目）、
   `lanxin_item_action`（`action=done|reopen` 标记已处理/重新打开）、
+  `lanxin_llm_digest`（LLM 日报，耗预算、30 分钟缓存、失败自动降级）、
   `lanxin_triage`（服务端 LLM 批量分诊，写 advisory 字段、耗预算）、
   `lanxin_suggest_reply`（单条候选回复草稿，耗预算、**绝不自动发送**）。这些工具
-  不发送消息；`lanxin_triage`/`lanxin_suggest_reply` 在 LLM 未配置时返回明确错误。
+  不发送消息；LLM 相关工具在未配置时返回明确错误或降级状态。
 - 危险（**默认不注册**）：`lanxin_reply`（以张易本人身份发送）。仅当
   `mcp.allow_send=true` 时注册；每次调用还要求 `chatID` 精确出现在
   `mcp.send_allowlist` 中。
@@ -158,9 +159,10 @@ claude mcp add lanxin-board -- /abs/path/to/lanxin-board mcp
 最多 100 条；清空关键词即回到最近 2 天的实时动态。
 
 `lanxin_digest` 是基于现有只读 API 的**规则统计**摘要（计数/Top 排序/会话聚合），
-不调用 LLM，也不新增后端路由；`days` 默认 1（1-7），`top` 默认 5（1-20）。P2 的
-LLM 日报目前只在 Web 概览页「今日总结」中提供（`POST /api/digest`，含缓存/预算/
-化名/降级），`lanxin_digest` 保持规则统计语义。
+不调用 LLM，也不新增后端路由；`days` 默认 1（1-7），`top` 默认 5（1-20）。
+`lanxin_llm_digest` 则调用 `POST /api/digest` 获取 Web 概览页同款 LLM 日报
+（缓存/预算/化名/降级均由 daemon 处理），返回 `markdown` 与
+`llm_used/llm_status/model/cached`；`force=true` 可跳过 30 分钟缓存。
 
 MCP 还暴露两个只读资源（`resources/list` + `resources/read`）：
 

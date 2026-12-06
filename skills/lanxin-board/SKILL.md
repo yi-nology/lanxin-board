@@ -29,16 +29,17 @@ daemon 直接读消息，也不应直接读取 token / 数据库文件。
 - 报 `daemon 未运行，请先运行 lanxin-board daemon` 时：提示用户启动 daemon 后
   重试；不要尝试其他端口或直接访问蓝信。
 
-## 工具一览（默认 12 个；`mcp.allow_send=true` 时 13 个）
+## 工具一览（默认 13 个；`mcp.allow_send=true` 时 14 个）
 
 | 工具 | 输入 | 输出 | 风险 |
 | --- | --- | --- | --- |
 | `lanxin_state` | 无 | `counts`、`auth`、`sync` | 只读 |
 | `lanxin_attention` | `kind=all\|alert\|mention`（默认 all）、`limit`（默认 20，最大 100） | `items[]` | 只读 |
-| `lanxin_pending` | `limit`（默认 20，最大 100） | `items[]` | 只读 |
+| `lanxin_pending` | `limit`（默认 20，最大 100） | `items[]`（含 `llmVerdict/llmReason`） | 只读 |
 | `lanxin_activity` | `days`（默认 2，1-7）、`limit`（默认 50，最大 200） | `items[]` | 只读 |
 | `lanxin_search` | `query` 必填（≤100 字）、`days`（默认 7，1-30）、`limit`（默认 50，最大 200） | `items[]` | 只读 |
 | `lanxin_digest` | `days`（默认 1，1-7）、`top`（默认 5，1-20） | `markdown` 规则摘要 | 只读 |
+| `lanxin_llm_digest` | `force`（默认 false） | `markdown`、`llm_used/llm_status/model/cached` | 低危写（耗 LLM 预算） |
 | `lanxin_health` | 无 | 版本、oekit 模块数、授权/同步状态 | 只读 |
 | `lanxin_triage` | 无 | `triaged/needs_reply/fyi/closed/model` | 低危写（advisory，耗 LLM 预算） |
 | `lanxin_suggest_reply` | `itemID` 必填 | `suggestions[]`、`notice` | 低危写（草稿，耗 LLM 预算，**绝不自动发送**） |
@@ -85,6 +86,8 @@ daemon 直接读消息，也不应直接读取 token / 数据库文件。
 ### 1. 早间简报
 
 1. `lanxin_digest(days=1, top=5)` 获取规则统计（需要更多天数时按 1-7 传）。
+   需要 LLM 总结时改用 `lanxin_llm_digest()`：会消耗一次预算，30 分钟内走缓存，
+   LLM 未配置/失败时自动降级，读取返回的 `llm_status` 说明。
 2. `lanxin_pending(limit=20)` 获取具体待回复条目；必要时
    `lanxin_attention(kind=all)` 补充告警/@我。
 3. 用中文按重要性汇报：需要关注、需要回复、值得注意的变化。只讲结论，

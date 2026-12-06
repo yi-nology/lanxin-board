@@ -463,7 +463,31 @@ async function loadLLMStatus() {
   } catch {
     llmStatus = null;
   }
+  updateLLMControls();
   if (view.tab === 'settings') renderSettings();
+}
+
+// 把 LLM 可用性同步到待回复页：未配置时禁用 AI 按钮并给出原因；
+// 已配置时展示模型与今日预算用量。
+function updateLLMControls() {
+  if (typeof document === 'undefined') return;
+  const hint = document.getElementById('pending-llm-hint');
+  const unavailable = Boolean(llmStatus && llmStatus.enabled === false);
+  if (hint) {
+    if (unavailable) hint.textContent = 'LLM 未配置，AI 分诊/建议不可用';
+    else if (llmStatus && llmStatus.enabled) {
+      hint.textContent = `AI：${llmStatus.model || '-'} · 今日 ${llmStatus.used_today || 0}/${llmStatus.daily_call_budget || 0} 次`;
+    } else hint.textContent = '';
+  }
+  const triage = document.getElementById('triage-run');
+  if (triage) {
+    triage.disabled = unavailable;
+    triage.title = unavailable ? '设置 LANXIN_BOARD_LLM_KEY 后重启 daemon' : '对最近 20 条待回复做 AI 分诊（消耗一次预算）';
+  }
+  document.querySelectorAll('#pending-list .suggest-btn').forEach(btn => {
+    btn.disabled = unavailable;
+    btn.title = unavailable ? 'LLM 未配置' : '基于最近消息生成候选回复（仅填入输入框）';
+  });
 }
 
 function notificationsEnabled() {
@@ -1032,10 +1056,12 @@ function renderPending() {
   list.replaceChildren();
   if (!pendingItems.length) {
     list.appendChild(emptyBox('没有待回复的私聊', '对方最后一条是文本、且不是结束语/纯链接时，会出现在这里。'));
+    updateLLMControls();
     return;
   }
   if (!filtered.length) {
     list.appendChild(emptyBox('没有符合筛选的待回复', '换一个分诊筛选试试。'));
+    updateLLMControls();
     return;
   }
   sortAttention(filtered, 'newest').forEach(it => list.appendChild(pendingCard(it)));
@@ -1050,6 +1076,7 @@ function renderPending() {
       if (counter) counter.textContent = `${t.value.length} 字`;
     });
   }
+  updateLLMControls();
 }
 
 function pendingCard(item) {
@@ -1089,7 +1116,7 @@ function pendingCard(item) {
   const actions = el('div', 'pending-actions');
   const counter = el('span', 'char-count', savedDraft ? `${savedDraft.length} 字` : '0 字');
   const send = el('button', 'btn btn-primary', '发送');
-  const suggest = el('button', 'btn', 'AI 建议');
+  const suggest = el('button', 'btn suggest-btn', 'AI 建议');
   suggest.type = 'button';
   suggest.title = '基于最近消息生成候选回复（仅填入输入框）';
   suggest.onclick = () => suggestFor(item, suggest);
@@ -1168,6 +1195,7 @@ async function suggestFor(item, btn) {
     }
     toast('已生成建议，点击候选填入输入框', 'ok');
     renderPending();
+    loadLLMStatus();
   } catch (e) {
     btn.disabled = false;
     btn.textContent = old;
@@ -1196,6 +1224,7 @@ async function runTriage() {
     }
     await refresh();
     if (view.tab === 'pending') renderPending();
+    loadLLMStatus();
   } catch (e) {
     toast('AI 分诊失败：' + e.message, 'error');
   } finally {
