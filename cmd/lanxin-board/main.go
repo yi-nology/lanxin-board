@@ -14,6 +14,7 @@ import (
 	"lanxin-board/internal/audit"
 	"lanxin-board/internal/daemon"
 	"lanxin-board/internal/lanxinsource"
+	"lanxin-board/internal/mcpserver"
 )
 
 var version = "dev"
@@ -35,6 +36,7 @@ func main() {
 			{Name: "daemon", Summary: "常驻：同步 + 规则 + 本地看板", Run: runDaemon},
 			{Name: "auth", Summary: "蓝信授权 login/code/status", Run: runAuth},
 			{Name: "audit", Summary: "发送审计链 verify", Run: runAudit},
+			{Name: "mcp", Summary: "MCP stdio 服务端（给 AI 客户端）", Run: runMcp},
 		},
 	}
 	os.Exit(app.Run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
@@ -69,6 +71,33 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	if err := daemon.Run(ctx, cfg, version, stdout); err != nil {
 		fmt.Fprintln(stderr, "daemon:", err)
+		return cli.ExitError
+	}
+	return cli.ExitOK
+}
+
+// runMcp 启动 stdio MCP 服务端：不构造 lanxinsource，也不向 stdout 打印
+// 任何内容（stdout 属于 MCP 协议通道）。
+func runMcp(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprintln(stdout, "用法: lanxin-board mcp")
+		return cli.ExitOK
+	}
+	fs := cli.NewFlagSet("mcp", stderr)
+	rest, code := cli.ParseFlags(fs, args)
+	if code != cli.ExitOK {
+		return code
+	}
+	if len(rest) > 0 {
+		fmt.Fprintln(stderr, "用法: lanxin-board mcp")
+		return cli.ExitUsage
+	}
+	cfg, ok := loadCfg(stderr)
+	if !ok {
+		return cli.ExitError
+	}
+	if err := mcpserver.Run(ctx, cfg, version); err != nil {
+		fmt.Fprintln(stderr, "mcp:", err)
 		return cli.ExitError
 	}
 	return cli.ExitOK

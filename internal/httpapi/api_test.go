@@ -356,3 +356,68 @@ func TestEventsRequiresToken(t *testing.T) {
 		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
 	}
 }
+
+func TestMcpInfoRequiresTokenAndReturnsTools(t *testing.T) {
+	_, h := newTestAPI(t)
+
+	w := doReq(h, http.MethodGet, "/api/mcp/info", nil)
+	if w.Code != 401 {
+		t.Fatalf("no token: code=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doReq(h, http.MethodGet, "/api/mcp/info", nil,
+		ut.Header{Key: "X-Board-Token", Value: "wrong"})
+	if w.Code != 401 {
+		t.Fatalf("wrong token: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	w = doReq(h, http.MethodGet, "/api/mcp/info", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			Command       string   `json:"command"`
+			Args          []string `json:"args"`
+			AllowSend     bool     `json:"allow_send"`
+			SendAllowlist []string `json:"send_allowlist"`
+			TokenPath     string   `json:"token_path"`
+			Tools         []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				ReadOnly    bool   `json:"read_only"`
+				Destructive bool   `json:"destructive"`
+			} `json:"tools"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v body=%s", err, w.Body.String())
+	}
+	if resp.Code != 0 {
+		t.Fatalf("envelope code=%d", resp.Code)
+	}
+	if resp.Data.Command == "" || len(resp.Data.Args) != 1 || resp.Data.Args[0] != "mcp" {
+		t.Fatalf("command/args=%+v", resp.Data)
+	}
+	if resp.Data.AllowSend {
+		t.Fatal("allow_send should default to false")
+	}
+	if !strings.HasSuffix(resp.Data.TokenPath, "board-token") {
+		t.Fatalf("token_path=%q", resp.Data.TokenPath)
+	}
+	if len(resp.Data.Tools) != 7 {
+		t.Fatalf("tools=%d, want 7 (reply hidden): %+v", len(resp.Data.Tools), resp.Data.Tools)
+	}
+	if resp.Data.Tools[0].Name != "lanxin_state" {
+		t.Fatalf("first tool=%q", resp.Data.Tools[0].Name)
+	}
+	for _, tool := range resp.Data.Tools {
+		if tool.Name == "lanxin_reply" {
+			t.Fatal("lanxin_reply must not be exposed when allow_send=false")
+		}
+		if tool.Description == "" {
+			t.Fatalf("tool %q missing description", tool.Name)
+		}
+	}
+}

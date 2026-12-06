@@ -95,6 +95,13 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
+// BoardTokenPath 返回 daemon 写入 board-token 的路径：store.dsn 指向
+// <dir>/data/board.db 时 token 位于 <dir>/board-token。MCP 客户端与 daemon
+// 必须使用同一算法，避免两处各自拼路径导致读不到 token。
+func BoardTokenPath(dsn string) string {
+	return filepath.Join(filepath.Dir(filepath.Dir(dsn)), "board-token")
+}
+
 // ExpandHome 展开 ~ / ~/ 前缀；其他路径原样返回。
 func ExpandHome(p string) string {
 	if p == "" || p[0] != '~' {

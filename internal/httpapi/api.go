@@ -55,6 +55,7 @@ func (a *API) Register(h *server.Hertz) {
 	api.GET("/items", a.getItems)
 	api.GET("/activity", a.getActivity)
 	api.GET("/health", a.getHealth)
+	api.GET("/mcp/info", a.getMcpInfo)
 	api.GET("/auth/status", a.getAuthStatus)
 	api.POST("/auth/reauthorize", a.postReauthorize)
 	api.POST("/items/:id/dismiss", a.itemAction("dismiss"))
@@ -269,6 +270,13 @@ func (a *API) getHealth(_ context.Context, c *app.RequestContext) {
 
 func (a *API) getAuthStatus(_ context.Context, c *app.RequestContext) {
 	mw.SuccessResp(c, a.svc.AuthStatus())
+}
+
+// getMcpInfo 返回 MCP 接入信息（可执行文件、参数、token 路径、工具清单）。
+// 与 /api 其他路由一样需要 board token：token 路径与工具白名单属于本机
+// 配置，不能匿名读取。
+func (a *API) getMcpInfo(_ context.Context, c *app.RequestContext) {
+	mw.SuccessResp(c, a.svc.McpInfo())
 }
 
 // postReauthorize 在后台启动交互式重授权并立即返回；浏览器流程可能持续数

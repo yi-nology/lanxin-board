@@ -99,3 +99,15 @@ func TestLoadEnvFillsFieldAbsentFromFile(t *testing.T) {
 		t.Fatalf("env did not fill field absent from file: %v", cfg.Sync.Interval)
 	}
 }
+
+func TestBoardTokenPath(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "home", "data", "board.db")
+	want := filepath.Join(filepath.Dir(filepath.Dir(dsn)), "board-token")
+	if got := BoardTokenPath(dsn); got != want {
+		t.Fatalf("BoardTokenPath=%q, want %q", got, want)
+	}
+	// 正常部署形态：~/.lanxin-board/data/board.db → ~/.lanxin-board/board-token
+	if got := BoardTokenPath("/home/u/.lanxin-board/data/board.db"); got != "/home/u/.lanxin-board/board-token" {
+		t.Fatalf("got %q", got)
+	}
+}

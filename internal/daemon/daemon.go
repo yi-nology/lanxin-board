@@ -236,7 +236,7 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 		return err
 	}
 	defer lock.Release()
-	token, err := EnsureToken(filepath.Join(tokenDir, "board-token"))
+	token, err := EnsureToken(appconf.BoardTokenPath(cfg.Store.DSN))
 	if err != nil {
 		return err
 	}

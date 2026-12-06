@@ -76,6 +76,36 @@ func TestAuditHelpShortCircuitsToUsage(t *testing.T) {
 	}
 }
 
+func TestMcpHelpShortCircuitsToUsage(t *testing.T) {
+	for _, arg := range []string{"--help", "-h", "-help"} {
+		var out, errb bytes.Buffer
+		code := runMcp(context.Background(), []string{arg}, &out, &errb)
+		if code != cli.ExitOK {
+			t.Fatalf("mcp %s: exit=%d, want %d", arg, code, cli.ExitOK)
+		}
+		if !strings.Contains(out.String(), "用法: lanxin-board mcp") {
+			t.Fatalf("mcp %s stdout=%q", arg, out.String())
+		}
+		if errb.Len() != 0 {
+			t.Fatalf("mcp %s stderr=%q, want empty", arg, errb.String())
+		}
+	}
+}
+
+func TestMcpRejectsExtraArgs(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := runMcp(context.Background(), []string{"extra"}, &out, &errb)
+	if code != cli.ExitUsage {
+		t.Fatalf("exit=%d, want %d", code, cli.ExitUsage)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("stdout must stay empty for mcp: %q", out.String())
+	}
+	if !strings.Contains(errb.String(), "用法: lanxin-board mcp") {
+		t.Fatalf("stderr=%q", errb.String())
+	}
+}
+
 func TestRemainingDays(t *testing.T) {
 	if got := remainingDays(time.Time{}); got != 0 {
 		t.Fatalf("零值时间 remainingDays=%d, want 0", got)
