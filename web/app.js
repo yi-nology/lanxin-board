@@ -441,6 +441,7 @@ async function refresh() {
     pendingItems = toItems(pending);
     renderAll();
     maybeNotifyPending();
+    if (view.tab === 'pending' || view.tab === 'settings') loadLLMStatus();
     if (view.tab === 'activity') loadActivity();
     if (view.tab === 'mcp') loadMcp();
   } catch (e) {
