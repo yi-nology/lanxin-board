@@ -1242,6 +1242,10 @@ function attentionGroupCard(g) {
     renderAttention();
   };
   head.appendChild(toggle);
+  const mute = el('button', 'btn btn-ghost', '静音');
+  mute.title = '永久静音此会话（写入关注规则，可在设置中取消）';
+  mute.onclick = () => muteGroup(g);
+  head.appendChild(mute);
   const dismiss = el('button', 'btn btn-danger', '忽略本会话');
   dismiss.onclick = () => dismissGroup(g);
   head.appendChild(dismiss);
@@ -1260,6 +1264,49 @@ function attentionGroupCard(g) {
   }
   wrap.appendChild(body);
   return wrap;
+}
+
+// 把会话 ID 写成锚定的正则，避免同名会话被误静音；chatID 里的正则
+// 元字符必须先转义。
+export function regexpEscape(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function muteGroup(g) {
+  if (!g.chatID) {
+    toast('该会话缺少 chatID，无法静音', 'error');
+    return;
+  }
+  if (!confirm(`永久静音「${g.chatName}」？\n\n将写入关注规则：此后该会话不再产生告警、@我 或待回复；当前 ${g.items.length} 条也会被忽略。可在「设置 → 关注规则」取消。`)) return;
+  try {
+    const form = await api('/api/rules/form', { timeoutMs: 30000 });
+    const next = { ...(form || {}) };
+    const chats = Array.isArray(next.mute_chats) ? [...next.mute_chats] : [];
+    const exact = `^${regexpEscape(g.chatID)}$`;
+    if (!chats.includes(exact) && !chats.includes(g.chatID) && !chats.includes(g.chatName)) chats.push(exact);
+    next.mute_chats = chats;
+    await api('/api/rules/form', {
+      method: 'PUT',
+      body: JSON.stringify(next),
+      timeoutMs: 30000,
+    });
+    let dismissed = true;
+    try {
+      const kinds = [...new Set(g.items.map(i => i.kind))];
+      await api('/api/items/dismiss-batch', {
+        method: 'POST',
+        body: JSON.stringify({ chatID: g.chatID, kinds }),
+      });
+    } catch {
+      dismissed = false;
+    }
+    groupState.delete(g.key);
+    if (dismissed) toast(`已静音「${g.chatName}」，后续不再提醒`, 'ok');
+    else toast(`已静音「${g.chatName}」；当前条目忽略失败，可稍后重试`, 'info');
+    refresh();
+  } catch (e) {
+    toast('静音失败（规则未保存）：' + e.message, 'error');
+  }
 }
 
 function dismissGroup(g) {

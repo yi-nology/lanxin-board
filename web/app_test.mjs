@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -238,6 +238,26 @@ test('groupAttentionByChat groups by chat and orders by latest', () => {
   assert.equal(groups[0].items.length, 2);
   assert.equal(groups[0].latest, '2026-12-06T04:00:00+08:00');
   assert.equal(groups[1].chatID, 'u1');
+});
+
+
+test('regexpEscape anchors chat IDs safely', () => {
+  assert.equal(regexpEscape('g-1'), 'g-1');
+  assert.equal(regexpEscape('a.b+c'), 'a\\.b\\+c');
+  assert.equal(regexpEscape('x[y]'), 'x\\[y\\]');
+  const escaped = regexpEscape('team(prod)|urgent');
+  assert.ok(new RegExp(`^${escaped}$`).test('team(prod)|urgent'));
+  assert.ok(!new RegExp(`^${escaped}$`).test('teamXprodXurgent'));
+});
+
+test('app.js wires one-click group mute through the rules form', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('async function muteGroup('), 'missing muteGroup');
+  assert.ok(src.includes("mute.onclick = () => muteGroup(g)"), 'mute button not wired');
+  assert.ok(src.includes("api('/api/rules/form'"), 'mute must read rules form');
+  assert.ok(src.includes('next.mute_chats = chats'), 'mute must persist mute_chats');
+  assert.ok(src.includes("method: 'PUT'"), 'mute must PUT rules form');
+  assert.ok(src.includes("'/api/items/dismiss-batch'"), 'mute must dismiss current items');
 });
 
 test('app.js wires grouped attention, batch dismiss, prefs and shortcuts', () => {
