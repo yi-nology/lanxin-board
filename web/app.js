@@ -235,6 +235,7 @@ async function api(path, opts = {}) {
     return body.data;
   } catch (e) {
     if (e && e.name === 'AbortError') throw new Error('请求超时');
+    if (e instanceof TypeError) throw new Error('无法连接 daemon，请确认 daemon 正在运行后刷新页面');
     throw e;
   } finally {
     clearTimeout(timer);
@@ -390,6 +391,7 @@ let state = { counts: {}, auth: null, sync: null };
 let attentionItems = [];
 let pendingItems = [];
 let health = null;
+let pageVersion = '';
 let activity = null;
 let activityError = '';
 // 搜索态与 2 天缓存分离：搜索请求带序号，过期响应直接丢弃；q 清空后立即
@@ -655,6 +657,17 @@ async function refresh() {
 async function loadHealth() {
   try {
     health = await api('/api/health');
+    if (health && health.version) {
+      if (!pageVersion) pageVersion = health.version;
+      else if (pageVersion !== health.version) {
+        const banner = document.getElementById('update-banner');
+        if (banner) {
+          banner.classList.remove('hidden');
+          const text = document.getElementById('update-text');
+          if (text) text.textContent = `看板已更新（${pageVersion} → ${health.version}），刷新页面以加载新功能`;
+        }
+      }
+    }
     if (view.tab === 'settings') renderSettings();
   } catch {
     health = null;
@@ -3041,7 +3054,7 @@ export function filterContacts(chats, kind = 'all', q = '') {
 }
 
 function contactInitial(name) {
-  const chars = Array.from(String(name || '').trim()).filter(ch => /[\p{L}\p{N}]/u.test(ch));
+  const chars = Array.from(String(name || '').trim()).filter(ch => /[0-9A-Za-z\u4e00-\u9fff]/.test(ch));
   return chars[0] || '?';
 }
 
@@ -3572,6 +3585,8 @@ function boot() {
       if (e.target === helpDialog) helpDialog.close();
     });
   }
+  const updateReload = document.getElementById('update-reload');
+  if (updateReload) updateReload.onclick = () => location.reload();
   document.getElementById('refresh-now').onclick = async () => {
     const btn = document.getElementById('refresh-now');
     if (btn.disabled) return;
@@ -3664,6 +3679,7 @@ function boot() {
   loadLatestDigest();
   loadHealth();
   loadLLMStatus();
+  setInterval(loadHealth, 30000);
   connectSSE();
   setInterval(refresh, 30000);
 }

@@ -581,6 +581,15 @@ test('settings page has anchored sidebar navigation', () => {
   assert.ok(src.includes('stat-icon'), 'missing decorative stat icons');
 });
 
+test('app.js notices daemon version changes and guides a refresh', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('pageVersion'), 'missing page version tracking');
+  assert.ok(src.includes('update-banner'), 'missing update banner');
+  assert.ok(src.includes('setInterval(loadHealth'), 'health/version not polled');
+  assert.ok(src.includes('无法连接 daemon'), 'network failures need a friendly message');
+  assert.ok(!src.includes('\\p{L}'), 'avoid Unicode property escapes in the in-app browser');
+});
+
 test('app.js has request timeout, retry and executive hero/help', () => {
   const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');

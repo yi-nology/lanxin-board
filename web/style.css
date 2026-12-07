@@ -465,6 +465,8 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
 /* banners / revoke */
 .banner { padding: 9px 22px; background: var(--warn-soft); border-bottom: 1px solid #fcd34d; color: #92400e; }
 .banner-error { background: var(--danger-soft); border-bottom-color: #fca5a5; color: #991b1b; }
+.update-banner { display: flex; align-items: center; justify-content: center; gap: 12px; background: var(--accent-soft); border-bottom-color: #c9d7e4; color: var(--accent); }
+.update-banner .btn { padding: 4px 10px; font-size: 12px; background: #fff; }
 .revoke-bar:empty { display: none; }
 
 /* 登录验证码：独立于关注列表，短期显示在顶栏下方；只存在内存中。 */
