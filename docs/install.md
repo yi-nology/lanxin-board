@@ -40,7 +40,7 @@ cd lanxin-board_<version>_<os>_<arch>
 | 路径 | 说明 |
 | --- | --- |
 | `~/.local/bin/lanxin-board` | 二进制（可用 `--prefix` 改） |
-| `~/.lanxin-board/config.yaml` | 配置，0600；不存在时用内置默认值 |
+| `~/.lanxin-board/config.yaml` | 配置，0600；不存在时用内置默认值；也可在「设置 → 系统配置」编辑 |
 | `~/.lanxin-board/mcp.json` | MCP 客户端配置片段，0600 |
 | `~/.lanxin-board/data/board.db` | SQLite（首次 daemon 启动创建） |
 | `~/.lanxin-board/board-token` | 本地 API token（daemon 创建） |

@@ -458,6 +458,62 @@ const RULE_FORM_GROUPS = [
   },
 ];
 const RULE_FORM_FIELDS = RULE_FORM_GROUPS.flatMap(g => g.fields);
+
+// 系统配置：config.yaml 的全部字段（LLM key 只显示环境变量名/是否已设置）。
+// 保存后统一提示重启 daemon，因为监听、数据库、同步器和 LLM 客户端都在启动时装配。
+const CONFIG_GROUPS = [
+  {
+    title: '服务与同步',
+    hint: '修改后重启 daemon 生效',
+    fields: [
+      { key: 'listen', label: '监听地址', hint: 'host:port；默认 127.0.0.1:8787，只建议监听本机；改动后需用新地址打开看板', placeholder: '127.0.0.1:8787' },
+      { key: 'sync_interval_seconds', label: '同步间隔（秒）', hint: '30-600 秒；默认 120', type: 'number', min: 30, max: 600 },
+      { key: 'sync_overlap_seconds', label: '重叠窗口（秒）', hint: '0-300 秒；防止边界消息漏拉', type: 'number', min: 0, max: 300 },
+      { key: 'sync_concurrency', label: '同步并发', hint: '1-8；默认 4', type: 'number', min: 1, max: 8 },
+      { key: 'bootstrap_days', label: '首次回看天数', hint: '1-90 天；首次启动建立基线用', type: 'number', min: 1, max: 90 },
+    ],
+  },
+  {
+    title: '存储与生命周期',
+    hint: '数据库位置改动后需重启',
+    fields: [
+      { key: 'dsn', label: '数据库文件', hint: '绝对路径或 ~/ 开头；默认 ~/.lanxin-board/data/board.db；改动后 board-token 位置也会变', wide: true },
+      { key: 'retention_days', label: '消息保留天数', hint: '1-365 天；默认 30', type: 'number', min: 1, max: 365 },
+      { key: 'pending_max_age_hours', label: '待回复有效期（小时）', hint: '1-720 小时；超时自动过期', type: 'number', min: 1, max: 720 },
+    ],
+  },
+  {
+    title: 'LLM',
+    hint: 'key 只从环境变量读取，不写入配置',
+    fields: [
+      { key: 'llm_base_url', label: 'LLM 地址', hint: 'OpenAI 兼容网关，需 http(s)', wide: true },
+      { key: 'llm_model', label: '模型名', hint: '例如 cec-ds-flash' },
+      { key: 'llm_api_key_env', label: 'API key 环境变量名', hint: '默认 LANXIN_BOARD_LLM_KEY；改动后重启并确保该变量已设置' },
+      { key: 'llm_key_status', label: 'API key 状态', hint: '密钥不会显示在页面上', type: 'key-status' },
+      { key: 'llm_include_private', label: 'LLM 可分析私聊', hint: '关闭后只送群聊候选；隐私更保守', type: 'checkbox' },
+      { key: 'llm_daily_call_budget', label: '每日调用预算', hint: '0-10000；0 表示禁止调用', type: 'number', min: 0, max: 10000 },
+      { key: 'llm_allow_domains', label: '允许的 LLM 域名', hint: '逗号分隔；内网网关域名必须列在这里', type: 'list', wide: true },
+    ],
+  },
+  {
+    title: 'MCP',
+    hint: '代发默认关闭；改动后 AI 客户端需重连',
+    fields: [
+      { key: 'mcp_allow_send', label: '允许 MCP 代发消息', hint: '开启后还必须配置发送白名单', type: 'checkbox' },
+      { key: 'mcp_send_allowlist', label: 'MCP 发送白名单', hint: '逗号分隔 chatID；为空时不允许任何会话', type: 'list', wide: true },
+    ],
+  },
+  {
+    title: '蓝信凭证',
+    hint: '一般保持默认',
+    fields: [
+      { key: 'lanxin_state_path', label: '凭证库路径', hint: '留空使用 SDK 默认；绝对路径或 ~/ 开头', wide: true },
+      { key: 'lanxin_profile', label: 'profile', hint: '多账号/多环境时区分；默认 default' },
+    ],
+  },
+];
+let configValues = null;
+const configInputs = new Map();
 let ruleChats = [];
 const ruleFormLabels = new Map();
 let prevPending = null;
@@ -2275,6 +2331,173 @@ function renderRuleForm() {
   }
 }
 
+function configFieldValue(key) {
+  return configValues && Object.prototype.hasOwnProperty.call(configValues, key) ? configValues[key] : '';
+}
+
+function markConfigDirty() {
+  const status = document.getElementById('config-save-status');
+  if (status) status.textContent = '有未保存修改';
+}
+
+function renderConfigForm() {
+  const box = document.getElementById('config-form');
+  if (!box) return;
+  box.replaceChildren();
+  configInputs.clear();
+  const pathEl = document.getElementById('config-path');
+  if (pathEl) {
+    const path = configValues && configValues.config_path ? String(configValues.config_path) : '';
+    pathEl.textContent = path ? `配置文件：${path}` : '';
+  }
+  if (!configValues) {
+    box.appendChild(el('div', 'muted', '配置加载中…'));
+    return;
+  }
+  for (const group of CONFIG_GROUPS) {
+    const section = el('section', 'rule-group');
+    const head = el('div', 'rule-group-head');
+    head.appendChild(el('strong', 'rule-group-title', group.title));
+    head.appendChild(el('span', 'rule-group-hint', group.hint));
+    section.appendChild(head);
+    const grid = el('div', 'rule-group-fields');
+    for (const field of group.fields) {
+      const card = el('div', 'rule-field' + (field.wide ? ' config-wide' : ''));
+      card.appendChild(el('div', 'rule-field-label', field.label));
+      card.appendChild(el('div', 'rule-field-hint', field.hint));
+      if (field.type === 'key-status') {
+        const state = el('div', 'config-key-state');
+        const configured = Boolean(configFieldValue('llm_api_key_configured'));
+        state.appendChild(tag(configured ? '已设置' : '未设置', configured ? 'tag-ok' : 'tag-warn'));
+        state.appendChild(el('span', 'muted', ` 环境变量：${configFieldValue('llm_api_key_env') || '-'}`));
+        card.appendChild(state);
+        grid.appendChild(card);
+        continue;
+      }
+      if (field.type === 'checkbox') {
+        const label = el('label', 'config-check');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = Boolean(configFieldValue(field.key));
+        input.dataset.configKind = 'checkbox';
+        input.onchange = markConfigDirty;
+        label.appendChild(input);
+        label.appendChild(el('span', null, '开启'));
+        card.appendChild(label);
+        configInputs.set(field.key, input);
+        grid.appendChild(card);
+        continue;
+      }
+      const input = document.createElement('input');
+      input.className = 'search';
+      input.type = field.type === 'number' ? 'number' : 'text';
+      input.dataset.configKind = field.type || 'text';
+      if (field.min !== undefined) input.min = String(field.min);
+      if (field.max !== undefined) input.max = String(field.max);
+      if (field.placeholder) input.placeholder = field.placeholder;
+      const raw = configFieldValue(field.key);
+      if (field.type === 'list') input.value = Array.isArray(raw) ? raw.join(', ') : String(raw || '');
+      else input.value = raw === null || raw === undefined ? '' : String(raw);
+      input.oninput = markConfigDirty;
+      card.appendChild(input);
+      configInputs.set(field.key, input);
+      grid.appendChild(card);
+    }
+    section.appendChild(grid);
+    box.appendChild(section);
+  }
+}
+
+function collectConfigValues() {
+  const out = {};
+  for (const [key, input] of configInputs) {
+    const kind = input.dataset.configKind;
+    if (kind === 'checkbox') out[key] = input.checked;
+    else if (kind === 'number') out[key] = input.value.trim() === '' ? NaN : Number(input.value);
+    else if (kind === 'list') {
+      out[key] = input.value.split(/[,，\n]/).map(v => v.trim()).filter(Boolean);
+    } else out[key] = input.value.trim();
+  }
+  return out;
+}
+
+export function validateConfigValues(v) {
+  const numbers = [
+    ['sync_interval_seconds', '同步间隔', 30, 600],
+    ['sync_overlap_seconds', '重叠窗口', 0, 300],
+    ['sync_concurrency', '同步并发', 1, 8],
+    ['bootstrap_days', '首次回看天数', 1, 90],
+    ['retention_days', '消息保留天数', 1, 365],
+    ['pending_max_age_hours', '待回复有效期', 1, 720],
+    ['llm_daily_call_budget', '每日调用预算', 0, 10000],
+  ];
+  for (const [key, label, min, max] of numbers) {
+    const n = Number(v[key]);
+    if (!Number.isInteger(n) || n < min || n > max) return `${label}必须是 ${min}-${max} 的整数`;
+    v[key] = n;
+  }
+  if (!v.listen) return '监听地址不能为空';
+  if (!v.dsn) return '数据库路径不能为空';
+  if (!/^https?:\/\/\S+$/i.test(v.llm_base_url || '')) return 'LLM 地址必须是 http(s) URL';
+  if (!v.llm_model) return 'LLM 模型不能为空';
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.llm_api_key_env || '')) return 'API key 环境变量名不合法';
+  if (!v.lanxin_profile) return '蓝信 profile 不能为空';
+  return '';
+}
+
+async function loadConfig() {
+  const status = document.getElementById('config-status');
+  const saveStatus = document.getElementById('config-save-status');
+  const note = document.getElementById('config-restart-note');
+  if (status) status.textContent = '加载中…';
+  if (saveStatus) saveStatus.textContent = '';
+  if (note) note.classList.add('hidden');
+  try {
+    const data = await api('/api/config', { timeoutMs: 30000 });
+    configValues = data && typeof data === 'object' ? data : {};
+    renderConfigForm();
+    if (status) status.textContent = '已加载';
+  } catch (e) {
+    configValues = null;
+    renderConfigForm();
+    if (status) status.textContent = '加载失败：' + e.message;
+  }
+}
+
+async function saveConfig() {
+  const btn = document.getElementById('config-save');
+  const status = document.getElementById('config-save-status');
+  if (!configValues || !btn) return;
+  const payload = collectConfigValues();
+  const invalid = validateConfigValues(payload);
+  if (invalid) {
+    if (status) status.textContent = invalid;
+    return;
+  }
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '保存中…';
+  try {
+    await api('/api/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+      timeoutMs: 30000,
+    });
+    toast('配置已保存，重启 daemon 后生效', 'ok');
+    await loadConfig();
+    const note = document.getElementById('config-restart-note');
+    if (note) note.classList.remove('hidden');
+    const saveStatus = document.getElementById('config-save-status');
+    if (saveStatus) saveStatus.textContent = '已保存，待重启';
+  } catch (e) {
+    if (status) status.textContent = '保存失败：' + e.message;
+    toast('保存配置失败：' + e.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old || '保存配置';
+  }
+}
+
 async function loadRulesForm() {
   const status = document.getElementById('rules-form-status');
   if (status) status.textContent = '加载中…';
@@ -2481,6 +2704,7 @@ function switchTab(name, updateURL = true) {
     renderSettings();
     loadLLMStatus();
     loadRules();
+    loadConfig();
     resumeAuthFlow();
   }
 }
@@ -2617,6 +2841,10 @@ function boot() {
   };
   document.getElementById('token-save').onclick = saveBoardToken;
   document.getElementById('token-clear').onclick = clearBoardToken;
+  const configSave = document.getElementById('config-save');
+  if (configSave) configSave.onclick = saveConfig;
+  const configReload = document.getElementById('config-reload');
+  if (configReload) configReload.onclick = () => loadConfig();
   document.getElementById('rules-reload').onclick = () => loadRules();
   document.getElementById('rules-form-save').onclick = saveRulesForm;
   document.getElementById('rules-save').onclick = () => saveRules(false);

@@ -219,6 +219,26 @@
         <p id="llm-status" class="setting-line">-</p>
         <p class="muted">配置 <code>LANXIN_BOARD_LLM_KEY</code> 后重启 daemon；未配置时使用规则摘要。</p>
       </section>
+      <section class="panel config-panel">
+        <div class="panel-head">
+          <h2>系统配置</h2>
+          <span id="config-status" class="hint" aria-live="polite"></span>
+        </div>
+        <p class="muted">对应 <code>config.yaml</code> 的全部字段。保存会原子写入本机配置文件，重启 daemon 后生效；LLM key 只从环境变量读取，不会显示或写入配置。</p>
+        <p id="config-path" class="muted config-path">-</p>
+        <div id="config-form" class="rules-form">
+          <div class="muted">加载中…</div>
+        </div>
+        <div class="btn-row">
+          <button id="config-save" class="btn btn-primary">保存配置</button>
+          <button id="config-reload" class="btn">重新加载</button>
+          <span id="config-save-status" class="hint" aria-live="polite"></span>
+        </div>
+        <div id="config-restart-note" class="config-notice hidden">
+          <strong>已保存，重启 daemon 后生效。</strong>
+          <span class="muted">命令行运行时先停止旧进程，再执行 <code>lanxin-board daemon</code>；用 launchd/systemd 安装的服务按对应方式重启。</span>
+        </div>
+      </section>
       <section class="panel rules-panel">
         <div class="panel-head">
           <h2>关注规则</h2>

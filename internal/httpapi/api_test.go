@@ -110,7 +110,8 @@ func newTestAPIStackWithCfg(t *testing.T, token string, reauth ReauthFunc, cfg *
 		t.Fatal(err)
 	}
 	svc := service.New(service.Deps{Store: st, Syncer: syn, Hub: hub, Audit: al,
-		Lanxin: nopLangxin{}, Cfg: cfg, LLM: llmClient, Rules: eng})
+		Lanxin: nopLangxin{}, Cfg: cfg, LLM: llmClient, Rules: eng,
+		ConfigPath: filepath.Join(t.TempDir(), "config.yaml")})
 	api := New(svc, token, hub, "test", testHost, reauth)
 	h := server.New()
 	api.Register(h)
@@ -131,6 +132,71 @@ func jsonReq(h *server.Hertz, method, path, body string, headers ...ut.Header) *
 	all = append(all, ut.Header{Key: "Content-Type", Value: "application/json"})
 	all = append(all, headers...)
 	return doReq(h, method, path, &ut.Body{Len: len(body), Body: strings.NewReader(body)}, all...)
+}
+
+func TestConfigAPIReadsWritesAndHidesKey(t *testing.T) {
+	_, h := newTestAPI(t)
+	t.Setenv("LANXIN_BOARD_LLM_KEY", "secret-config-value")
+
+	w := doReq(h, http.MethodGet, "/api/config", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 {
+		t.Fatalf("get config: code=%d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "secret-config-value") {
+		t.Fatal("config API leaked the LLM key")
+	}
+	var env struct {
+		Code int             `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	var view map[string]any
+	if err := json.Unmarshal(env.Data, &view); err != nil {
+		t.Fatal(err)
+	}
+	if view["llm_api_key_configured"] != true {
+		t.Fatalf("llm key configured flag=%v", view["llm_api_key_configured"])
+	}
+	if view["sync_interval_seconds"] != float64(120) {
+		t.Fatalf("default interval=%v", view["sync_interval_seconds"])
+	}
+	path, _ := view["config_path"].(string)
+	if path == "" {
+		t.Fatal("config_path empty")
+	}
+
+	view["sync_interval_seconds"] = 45
+	body, _ := json.Marshal(view)
+	w = jsonReq(h, http.MethodPut, "/api/config", string(body),
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"restart_required":true`) {
+		t.Fatalf("put config: code=%d body=%s", w.Code, w.Body.String())
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("config perm=%o, want 600", st.Mode().Perm())
+	}
+	cfg, err := appconf.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sync.Interval != 45*time.Second {
+		t.Fatalf("saved interval=%v", cfg.Sync.Interval)
+	}
+
+	view["sync_interval_seconds"] = 5
+	body, _ = json.Marshal(view)
+	w = jsonReq(h, http.MethodPut, "/api/config", string(body),
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 400 {
+		t.Fatalf("invalid config: code=%d body=%s", w.Code, w.Body.String())
+	}
 }
 
 func TestAuthMatrix(t *testing.T) {

@@ -25,11 +25,7 @@ import (
 var version = "dev"
 
 func configPath() string {
-	if p := os.Getenv("LANXIN_BOARD_CONFIG"); p != "" {
-		return p
-	}
-	home, _ := os.UserHomeDir()
-	return home + "/.lanxin-board/config.yaml"
+	return appconf.Path()
 }
 
 func main() {

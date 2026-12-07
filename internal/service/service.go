@@ -64,19 +64,22 @@ type Deps struct {
 	Rules *rules.Engine
 	// RulesName 是规则里 @我 判定使用的本人显示名；空时回退 "我"。
 	RulesName string
+	// ConfigPath 是 config.yaml 的绝对路径；设置页读写配置时使用。
+	ConfigPath string
 }
 
 type Service struct {
-	st        *store.Store
-	syn       *syncer.Syncer
-	hub       *events.Hub
-	audit     *audit.Log
-	lanxin    Lanxin
-	cfg       *appconf.Config
-	llm       *llmx.Client
-	rules     *rules.Engine
-	rulesMu   sync.RWMutex
-	rulesName string
+	st         *store.Store
+	syn        *syncer.Syncer
+	hub        *events.Hub
+	audit      *audit.Log
+	lanxin     Lanxin
+	cfg        *appconf.Config
+	llm        *llmx.Client
+	rules      *rules.Engine
+	rulesMu    sync.RWMutex
+	rulesName  string
+	configPath string
 
 	scanMu sync.Mutex
 
@@ -101,6 +104,7 @@ func New(d Deps) *Service {
 	s := &Service{st: d.Store, syn: d.Syncer, hub: d.Hub, audit: d.Audit, lanxin: d.Lanxin, cfg: d.Cfg,
 		rules:       d.Rules,
 		rulesName:   d.RulesName,
+		configPath:  d.ConfigPath,
 		digestCache: make(map[string]digestCacheEntry), suggestCache: make(map[string]suggestCacheEntry)}
 	s.llm = d.LLM
 	if s.llm == nil {

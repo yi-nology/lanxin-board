@@ -20,6 +20,7 @@ import (
 	mw "github.com/oekit/middleware"
 	oekit "github.com/oekit/oekit"
 
+	"lanxin-board/internal/appconf"
 	"lanxin-board/internal/events"
 	"lanxin-board/internal/rules"
 	"lanxin-board/internal/service"
@@ -101,6 +102,8 @@ func (a *API) Register(h *server.Hertz) {
 	api.GET("/rules/presets", a.getRulePresets)
 	api.PUT("/rules", a.putRules)
 	api.PUT("/rules/form", a.putRulesForm)
+	api.GET("/config", a.getConfig)
+	api.PUT("/config", a.putConfig)
 	api.POST("/items/dismiss-batch", a.postDismissBatch)
 	api.POST("/items/:id/dismiss", a.itemAction("dismiss"))
 	api.POST("/items/:id/done", a.itemAction("done"))
@@ -497,6 +500,32 @@ func (a *API) putRules(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	mw.SuccessResp(c, map[string]any{"saved": true, "restart_required": restartRequired})
+}
+
+// getConfig 返回 config.yaml 的完整可编辑视图；LLM key 只返回环境变量名与
+// 是否已配置，绝不返回密钥本身。
+func (a *API) getConfig(ctx context.Context, c *app.RequestContext) {
+	view, err := a.svc.ConfigView()
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, view)
+}
+
+// putConfig 校验后原子写入 config.yaml。监听地址、数据库、同步器和 LLM
+// 客户端都在启动时装配，因此返回 restart_required=true，由页面提示重启。
+func (a *API) putConfig(ctx context.Context, c *app.RequestContext) {
+	var view appconf.View
+	if err := validatorh.BindJSON(c, &view); err != nil {
+		mw.ErrorResp(c, 400, err.Error())
+		return
+	}
+	if err := a.svc.SaveConfig(view); err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, map[string]any{"saved": true, "restart_required": true})
 }
 
 // getMcpInfo 返回 MCP 接入信息（可执行文件、参数、token 路径、工具清单）。

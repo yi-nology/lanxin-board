@@ -374,6 +374,14 @@ main { max-width: 1120px; margin: 0 auto; padding: 26px 26px 72px; }
 .auth-code .search { flex: 1 1 240px; }
 .token-input { flex: 1 1 220px; min-width: 160px; }
 .rules-panel { grid-column: 1 / -1; }
+.config-panel { grid-column: 1 / -1; }
+.config-path { font-size: 12px; word-break: break-all; margin: 4px 0 0; }
+.config-wide { grid-column: 1 / -1; }
+.config-check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.config-check input { width: 16px; height: 16px; }
+.config-key-state { margin-top: 2px; }
+.config-notice { margin-top: 14px; border: 1px solid #bfdbfe; background: var(--accent-soft); border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.55; }
+.config-notice strong { display: block; margin-bottom: 3px; }
 .rules-form { display: flex; flex-direction: column; gap: 18px; margin: 12px 0 4px; }
 .rules-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 12px 0 2px; }
 .rules-preset { text-align: left; border: 1px solid var(--border); background: var(--surface); border-radius: 10px; padding: 10px 12px; cursor: pointer; }

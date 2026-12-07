@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape, validateConfigValues } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -240,6 +240,54 @@ test('groupAttentionByChat groups by chat and orders by latest', () => {
   assert.equal(groups[1].chatID, 'u1');
 });
 
+
+test('validateConfigValues covers ranges and formats', () => {
+  const base = {
+    listen: '127.0.0.1:8787',
+    sync_interval_seconds: 120,
+    sync_overlap_seconds: 90,
+    sync_concurrency: 4,
+    bootstrap_days: 7,
+    dsn: '~/.lanxin-board/data/board.db',
+    retention_days: 30,
+    pending_max_age_hours: 72,
+    llm_base_url: 'https://tokens.kylinos.cn/v1',
+    llm_model: 'cec-ds-flash',
+    llm_api_key_env: 'LANXIN_BOARD_LLM_KEY',
+    llm_daily_call_budget: 200,
+    lanxin_profile: 'default',
+  };
+  assert.equal(validateConfigValues({ ...base }), '');
+  const bad = (patch) => validateConfigValues({ ...base, ...patch });
+  assert.match(bad({ sync_interval_seconds: 5 }), /同步间隔/);
+  assert.match(bad({ sync_interval_seconds: 120.5 }), /同步间隔/);
+  assert.match(bad({ sync_concurrency: 0 }), /同步并发/);
+  assert.match(bad({ listen: '' }), /监听地址/);
+  assert.match(bad({ dsn: '' }), /数据库/);
+  assert.match(bad({ llm_base_url: 'ftp://x/y' }), /http/);
+  assert.match(bad({ llm_model: '' }), /模型/);
+  assert.match(bad({ llm_api_key_env: '1-BAD' }), /环境变量/);
+  assert.match(bad({ lanxin_profile: '' }), /profile/);
+});
+
+test('settings exposes every config.yaml field and a restart notice', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const key of [
+    'listen', 'sync_interval_seconds', 'sync_overlap_seconds', 'sync_concurrency', 'bootstrap_days',
+    'dsn', 'retention_days', 'pending_max_age_hours',
+    'llm_base_url', 'llm_model', 'llm_api_key_env', 'llm_include_private',
+    'llm_daily_call_budget', 'llm_allow_domains',
+    'mcp_allow_send', 'mcp_send_allowlist',
+    'lanxin_state_path', 'lanxin_profile',
+  ]) {
+    assert.ok(src.includes(`key: '${key}'`), `missing config field ${key}`);
+  }
+  assert.ok(src.includes("api('/api/config'"), 'missing config API call');
+  assert.ok(src.includes("method: 'PUT'"), 'missing config save');
+  assert.ok(src.includes('config-restart-note'), 'missing restart notice');
+  assert.ok(src.includes('llm_api_key_configured'), 'missing api key configured flag');
+  assert.ok(!src.includes('innerHTML'), 'config rendering must not use innerHTML');
+});
 
 test('regexpEscape anchors chat IDs safely', () => {
   assert.equal(regexpEscape('g-1'), 'g-1');

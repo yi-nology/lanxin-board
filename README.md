@@ -131,6 +131,8 @@ CLI 的手动兑换是 `lanxin-board auth code <CODE>`。
 
 默认读取 `~/.lanxin-board/config.yaml`；文件不存在时全部使用默认值（`server.listen=127.0.0.1:8787`、`sync.interval=120s`、`sync.bootstrap_days=7`、`store.retention_days=30`、`pending.max_age=72h`）。用 `LANXIN_BOARD_CONFIG` 指定其他配置文件；`server.listen` 与 `sync.interval` 还可用 `LANXIN_BOARD_LISTEN`、`LANXIN_BOARD_SYNC_INTERVAL` 覆盖。配置为严格模式：未知键会拒绝启动。
 
+「设置 → 系统配置」把 `config.yaml` 的全部字段放到网页：监听地址、同步间隔/重叠/并发/首次回看、数据库与保留期、待回复有效期、LLM 地址/模型/预算/域名、MCP 代发与白名单、蓝信凭证路径/profile。保存会严格校验并原子写入 0600 文件，**重启 daemon 后生效**；LLM key 始终只从环境变量读取，页面只显示环境变量名和是否已设置，不回显密钥。对应接口 `GET/PUT /api/config`（仍需 board-token）。
+
 规则可由 `~/.lanxin-board/rules.yaml`（可选）覆盖内嵌的 `rules.default.yaml`：未出现的键沿用默认值，出现的键按整值覆盖（例如 `alert_patterns` 整体替换，不与默认列表合并）；同样为严格模式，未知键会拒绝启动。
 
 除了告警/共现/@我/结束语，还可以配置 `mute_chats`/`mute_senders`/`mute_patterns`

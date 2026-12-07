@@ -291,7 +291,7 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 	}
 	_ = os.Chmod(auditPath, 0o600)
 	syn := syncer.New(src, st, eng, hub, cfg.Sync)
-	svc := service.New(service.Deps{Store: st, Syncer: syn, Hub: hub, Audit: auditLog, Lanxin: src, Cfg: cfg, Rules: eng, RulesName: me.Name})
+	svc := service.New(service.Deps{Store: st, Syncer: syn, Hub: hub, Audit: auditLog, Lanxin: src, Cfg: cfg, Rules: eng, RulesName: me.Name, ConfigPath: appconf.Path()})
 
 	// 先绑定端口再打印 URL：端口冲突必须在启动阶段以可操作错误失败，而不是
 	// 被 oekit/hertz 转成 RequestShutdown 后让 boot.Run 返回 nil（exit 0）。
