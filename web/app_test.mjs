@@ -249,6 +249,7 @@ test('app.js wires grouped attention, batch dismiss, prefs and shortcuts', () =>
   assert.ok(src.includes('grouped: true'), 'grouped default missing');
   assert.ok(src.includes('${alerts} 告警'), 'group header missing alert count');
   assert.ok(src.includes('${mentions} @我'), 'group header missing mention count');
+  assert.ok(src.includes('@我 优先'), 'grouped attention must prioritize mentions');
 });
 
 test('app.js wires toasts, notifications, LLM status and MCP resources', () => {

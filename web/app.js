@@ -1118,6 +1118,13 @@ function renderAttention() {
   const expandAll = document.getElementById('attention-expand-all');
   if (view.grouped) {
     const groups = groupAttentionByChat(sorted);
+    // @我 的群优先，其次按最新活跃；避免超大告警群把人工 @ 顶到下面。
+    groups.sort((a, b) => {
+      const am = a.items.filter(i => i.kind === 'mention').length;
+      const bm = b.items.filter(i => i.kind === 'mention').length;
+      if (am !== bm) return bm - am;
+      return (Date.parse(b.latest) || 0) - (Date.parse(a.latest) || 0);
+    });
     attentionGroups = groups;
     const allExpanded = groups.length > 0 && groups.every(g => groupState.has(g.key) ? groupState.get(g.key) : g.items.length <= 3);
     if (expandAll) {
@@ -1126,7 +1133,7 @@ function renderAttention() {
       expandAll.classList.toggle('active', allExpanded);
       expandAll.setAttribute('aria-pressed', allExpanded ? 'true' : 'false');
     }
-    hint.textContent = `共 ${sorted.length} 条 · ${groups.length} 个会话（按群分组）`;
+    hint.textContent = `共 ${sorted.length} 条 · ${groups.length} 个会话（按群分组，@我 优先）`;
     more.classList.add('hidden');
     if (!groups.length) {
       list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警或 @我。'));
