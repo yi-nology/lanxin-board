@@ -89,6 +89,8 @@ func newTestAPIStackWithCfg(t *testing.T, token string, reauth ReauthFunc, cfg *
 	t.Helper()
 	// 与宿主机 key 隔离：未显式注入 LLM 时固定走禁用/规则摘要路径。
 	t.Setenv("LANXIN_BOARD_LLM_KEY", "")
+	// 测试不读取真实通知中心；验证码来源由 otp 包单测覆盖。
+	t.Setenv("LANXIN_BOARD_NOTIFY_DB", filepath.Join(t.TempDir(), "missing-notifications.db"))
 	dbPath := filepath.Join(t.TempDir(), "api.db")
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -132,6 +134,18 @@ func jsonReq(h *server.Hertz, method, path, body string, headers ...ut.Header) *
 	all = append(all, ut.Header{Key: "Content-Type", Value: "application/json"})
 	all = append(all, headers...)
 	return doReq(h, method, path, &ut.Body{Len: len(body), Body: strings.NewReader(body)}, all...)
+}
+
+func TestCodesAPIEmptyShape(t *testing.T) {
+	_, h := newTestAPI(t)
+	w := doReq(h, http.MethodGet, "/api/codes", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 {
+		t.Fatalf("codes: code=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"codes":[]`) {
+		t.Fatalf("codes must be an empty array, got %s", w.Body.String())
+	}
 }
 
 func TestConfigAPIReadsWritesAndHidesKey(t *testing.T) {

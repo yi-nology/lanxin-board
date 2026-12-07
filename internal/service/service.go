@@ -20,6 +20,7 @@ import (
 	"lanxin-board/internal/events"
 	"lanxin-board/internal/lanxinsource"
 	"lanxin-board/internal/llmx"
+	"lanxin-board/internal/otp"
 	"lanxin-board/internal/rules"
 	"lanxin-board/internal/store"
 	"lanxin-board/internal/syncer"
@@ -66,6 +67,8 @@ type Deps struct {
 	RulesName string
 	// ConfigPath 是 config.yaml 的绝对路径；设置页读写配置时使用。
 	ConfigPath string
+	// CodesFunc 可选注入验证码来源（测试）；nil 时读取消息库 + 本机通知。
+	CodesFunc func(context.Context) ([]otp.Code, error)
 }
 
 type Service struct {
@@ -80,6 +83,11 @@ type Service struct {
 	rulesMu    sync.RWMutex
 	rulesName  string
 	configPath string
+	codesFunc  func(context.Context) ([]otp.Code, error)
+
+	codesMu    sync.Mutex
+	codesCache []otp.Code
+	codesAt    time.Time
 
 	scanMu sync.Mutex
 
@@ -105,6 +113,7 @@ func New(d Deps) *Service {
 		rules:       d.Rules,
 		rulesName:   d.RulesName,
 		configPath:  d.ConfigPath,
+		codesFunc:   d.CodesFunc,
 		digestCache: make(map[string]digestCacheEntry), suggestCache: make(map[string]suggestCacheEntry)}
 	s.llm = d.LLM
 	if s.llm == nil {

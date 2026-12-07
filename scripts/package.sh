@@ -51,6 +51,10 @@ for target in "${targets[@]}"; do
 		die "$SK_ERR" "复制安装脚本失败"
 	fs_ensure_dir "$dir/third_party" || die "$SK_ERR" "创建 third_party 目录失败"
 	run cp -R "$ROOT_DIR/third_party/shellkit" "$dir/third_party/shellkit"
+	fs_atomic_copy "$ROOT_DIR/third_party/README.md" "$dir/third_party/README.md" ||
+		die "$SK_ERR" "复制 third_party 说明失败"
+	fs_atomic_copy "$ROOT_DIR/third_party/plist.LICENSE" "$dir/third_party/plist.LICENSE" ||
+		die "$SK_ERR" "复制 plist 许可证失败"
 	run tar -czf "$OUT/$name.tar.gz" -C "$STAGE" "$name"
 	log_ok "$OUT/$name.tar.gz"
 done

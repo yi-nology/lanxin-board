@@ -395,6 +395,28 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
 .banner { padding: 9px 22px; background: var(--warn-soft); border-bottom: 1px solid #fcd34d; color: #92400e; }
 .banner-error { background: var(--danger-soft); border-bottom-color: #fca5a5; color: #991b1b; }
 .revoke-bar:empty { display: none; }
+
+/* 登录验证码：独立于关注列表，短期显示在顶栏下方；只存在内存中。 */
+.otp-bar {
+  position: sticky;
+  top: var(--topbar-h, 58px);
+  z-index: 19;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 24px;
+  background: #142b44;
+  color: #fff;
+  border-bottom: 3px solid var(--gold);
+  box-shadow: 0 6px 18px rgba(16, 24, 40, .14);
+}
+.otp-label { font-size: 11px; letter-spacing: .1em; color: #b9c6d5; flex: none; }
+.otp-code { font: 650 22px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .18em; color: #fff; flex: none; }
+.otp-source { font-size: 12px; color: #b9c6d5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.otp-spacer { flex: 1; }
+.otp-remaining { font-size: 12px; color: #e2c48c; font-variant-numeric: tabular-nums; flex: none; }
+.otp-copy { background: #fff; color: #142b44; border-color: #fff; border-radius: 4px; padding: 6px 12px; font-weight: 600; box-shadow: none; }
+.otp-copy:hover { background: #eef2f6; border-color: #eef2f6; box-shadow: none; }
 .revoke-notice { display: flex; gap: 10px; align-items: center; padding: 8px 22px; background: #ecfeff; border-bottom: 1px solid #a5f3fc; }
 
 .toast-bar {
@@ -598,6 +620,12 @@ p code { background: #eef2f7; border-radius: 4px; padding: 0 4px; font-size: 12p
   .topbar-right { order: 2; }
   #tabs { order: 3; width: 100%; }
   #tabs button { padding: 9px 10px; }
+  .otp-bar { gap: 9px; padding: 9px 12px; }
+  .otp-label { display: inline; font-size: 0; }
+  .otp-label::after { content: "验证码"; font-size: 11px; letter-spacing: .06em; }
+  .otp-code { font-size: 19px; letter-spacing: .14em; }
+  .otp-source { display: none; }
+  .otp-copy { padding: 6px 10px; font-size: 12px; }
   #tabs button.active::after { left: 10px; right: 10px; }
   .brand h1 { display: block; font-size: 14px; }
   .status, .topbar-right .dot { display: none; }

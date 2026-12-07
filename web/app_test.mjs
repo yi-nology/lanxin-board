@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape, validateConfigValues } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape, validateConfigValues, activeOTP, otpRemaining } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -287,6 +287,30 @@ test('settings exposes every config.yaml field and a restart notice', () => {
   assert.ok(src.includes('config-restart-note'), 'missing restart notice');
   assert.ok(src.includes('llm_api_key_configured'), 'missing api key configured flag');
   assert.ok(!src.includes('innerHTML'), 'config rendering must not use innerHTML');
+});
+
+test('activeOTP keeps fresh codes only and sorts newest first', () => {
+  const now = Date.parse('2026-12-07T12:42:00+08:00');
+  const codes = [
+    { code: '111111', expires_at: '2026-12-07T12:44:00+08:00', received_at: '2026-12-07T12:40:00+08:00', chat_name: 'A' },
+    { code: '222222', expires_at: '2026-12-07T12:46:00+08:00', received_at: '2026-12-07T12:41:00+08:00', chat_name: 'B' },
+    { code: '333333', expires_at: '2026-12-07T12:41:00+08:00', received_at: '2026-12-07T12:39:00+08:00', chat_name: 'C' },
+    { code: 'bad', expires_at: '2026-12-07T12:46:00+08:00', received_at: '2026-12-07T12:41:00+08:00' },
+  ];
+  const active = activeOTP(codes, now);
+  assert.deepEqual(active.map(c => c.code), ['222222', '111111']);
+  assert.equal(otpRemaining('2026-12-07T12:46:32+08:00', now), '4:32');
+  assert.equal(otpRemaining('invalid', now), '--');
+});
+
+test('OTP bar is wired to /api/codes with countdown and copy', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes("api('/api/codes'"), 'missing codes API');
+  assert.ok(src.includes('otp-bar'), 'missing OTP bar render');
+  assert.ok(src.includes('otpRemaining'), 'missing countdown');
+  assert.ok(src.includes('copyOTPCode'), 'missing copy handler');
+  assert.ok(src.includes('loadCodes()'), 'codes must refresh with dashboard state');
+  assert.ok(!src.includes('innerHTML'), 'OTP rendering must not use innerHTML');
 });
 
 test('regexpEscape anchors chat IDs safely', () => {
