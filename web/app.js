@@ -600,6 +600,7 @@ async function refresh() {
     attentionItems = [...toItems(mentions), ...toItems(alerts)];
     pendingItems = toItems(pending);
     renderAll();
+    loadCodes();
     maybeNotifyPending();
     if (view.tab === 'pending' || view.tab === 'settings') loadLLMStatus();
     if (view.tab === 'activity') loadActivity();
@@ -835,6 +836,94 @@ function renderMcp() {
       resources.appendChild(card);
     }
   }
+}
+
+let otpCodes = [];
+let otpTimer = 0;
+
+// 只展示未过期、格式合法的验证码；按接收时间倒序，最新的在最前。
+export function activeOTP(codes, now = Date.now()) {
+  if (!Array.isArray(codes)) return [];
+  return codes.filter(c => {
+    if (!c || !/^[0-9]{4,8}$/.test(String(c.code || ''))) return false;
+    const end = Date.parse(c.expires_at);
+    return Number.isFinite(end) && end > now;
+  }).sort((a, b) => (Date.parse(b.received_at) || 0) - (Date.parse(a.received_at) || 0));
+}
+
+export function otpRemaining(iso, now = Date.now()) {
+  const end = Date.parse(iso);
+  if (!Number.isFinite(end)) return '--';
+  const sec = Math.max(0, Math.ceil((end - now) / 1000));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+}
+
+function stopOTPTimer() {
+  if (otpTimer) {
+    clearInterval(otpTimer);
+    otpTimer = 0;
+  }
+}
+
+function renderOTP() {
+  const bar = document.getElementById('otp-bar');
+  if (!bar) return;
+  const active = activeOTP(otpCodes);
+  if (!active.length) {
+    bar.classList.add('hidden');
+    stopOTPTimer();
+    return;
+  }
+  const current = active[0];
+  const code = document.getElementById('otp-code');
+  const source = document.getElementById('otp-source');
+  const remaining = document.getElementById('otp-remaining');
+  if (code) code.textContent = current.code;
+  if (source) {
+    const kind = current.source === 'notification' ? '本机通知' : '消息';
+    source.textContent = current.chat_name ? `${current.chat_name} · ${kind}` : kind;
+  }
+  if (remaining) remaining.textContent = `剩余 ${otpRemaining(current.expires_at)}`;
+  bar.classList.remove('hidden');
+  if (!otpTimer) {
+    otpTimer = setInterval(() => {
+      const live = activeOTP(otpCodes);
+      if (!live.length) {
+        renderOTP();
+        loadCodes();
+        return;
+      }
+      const left = document.getElementById('otp-remaining');
+      if (left) left.textContent = `剩余 ${otpRemaining(live[0].expires_at)}`;
+    }, 1000);
+  }
+}
+
+async function loadCodes() {
+  try {
+    const data = await api('/api/codes', { timeoutMs: 10000 });
+    otpCodes = Array.isArray(data && data.codes) ? data.codes : [];
+  } catch {
+    // 旧版 daemon 没有 /api/codes 时静默隐藏，不影响看板其他功能。
+  }
+  renderOTP();
+}
+
+function copyOTPCode() {
+  const active = activeOTP(otpCodes);
+  if (!active.length) {
+    loadCodes();
+    toast('验证码已过期，请等待新验证码', 'info');
+    return;
+  }
+  const btn = document.getElementById('otp-copy');
+  copyText(active[0].code, btn).then(() => toast('验证码已复制', 'ok')).catch(() => toast('复制失败', 'error'));
+}
+
+function syncTopbarHeight() {
+  const bar = document.querySelector('.topbar');
+  if (!bar) return;
+  document.documentElement.style.setProperty('--topbar-h', `${bar.offsetHeight}px`);
 }
 
 async function copyText(text, btn) {
@@ -2771,6 +2860,8 @@ function switchTab(name, updateURL = true) {
 
 function boot() {
   loadPrefs();
+  syncTopbarHeight();
+  window.addEventListener('resize', syncTopbarHeight);
   initSettingsNav();
   document.querySelectorAll('#tabs button').forEach(btn => {
     btn.onclick = () => switchTab(btn.dataset.tab);
@@ -2854,6 +2945,11 @@ function boot() {
     renderActivity();
   };
   const helpDialog = document.getElementById('help-dialog');
+  const otpCopy = document.getElementById('otp-copy');
+  if (otpCopy) otpCopy.onclick = copyOTPCode;
+  // 认证平台通知不会进入 chats/fetch，因此不能只等同步 SSE；每 10 秒轻量
+  // 轮询一次本机通知，保证新验证码能自动出现。
+  setInterval(loadCodes, 10000);
   document.getElementById('help-open').onclick = () => {
     if (helpDialog && typeof helpDialog.showModal === 'function') helpDialog.showModal();
     else if (helpDialog) helpDialog.setAttribute('open', '');

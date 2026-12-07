@@ -22,6 +22,7 @@ import (
 
 	"lanxin-board/internal/appconf"
 	"lanxin-board/internal/events"
+	"lanxin-board/internal/otp"
 	"lanxin-board/internal/rules"
 	"lanxin-board/internal/service"
 	"lanxin-board/web"
@@ -83,6 +84,7 @@ func (a *API) Register(h *server.Hertz) {
 	h.Use(a.securityHeaders())
 	api := h.Group("/api", a.authMW())
 	api.GET("/state", a.getState)
+	api.GET("/codes", a.getCodes)
 	api.GET("/items", a.getItems)
 	api.GET("/items/:id/context", a.getItemContext)
 	api.GET("/activity", a.getActivity)
@@ -500,6 +502,20 @@ func (a *API) putRules(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	mw.SuccessResp(c, map[string]any{"saved": true, "restart_required": restartRequired})
+}
+
+// getCodes 返回仍在有效期内的登录验证码（本机消息库 + macOS 通知中心）。
+// 验证码是敏感短期凭证：接口仍走 board-token，响应不落日志，不进 MCP。
+func (a *API) getCodes(ctx context.Context, c *app.RequestContext) {
+	codes, err := a.svc.Codes(ctx)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	if codes == nil {
+		codes = []otp.Code{}
+	}
+	mw.SuccessResp(c, map[string]any{"codes": codes})
 }
 
 // getConfig 返回 config.yaml 的完整可编辑视图；LLM key 只返回环境变量名与

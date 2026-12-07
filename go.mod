@@ -19,7 +19,9 @@ require (
 	github.com/oekit/oekit v0.12.7
 	github.com/oekit/pkg v0.69.0
 	github.com/oekit/timertask v0.6.3
+	gopkg.in/yaml.v3 v3.0.1
 	gorm.io/gorm v1.31.2
+	howett.net/plist v1.0.1
 )
 
 require (
@@ -84,7 +86,6 @@ require (
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/genproto v0.0.0-20261026165753-2ffab32bce7e // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 	gorm.io/driver/mysql v1.6.0 // indirect
 	modernc.org/libc v1.67.6 // indirect
 	modernc.org/mathutil v1.7.1 // indirect

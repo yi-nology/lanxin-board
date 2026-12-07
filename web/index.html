@@ -32,6 +32,14 @@
 <div id="auth-banner" class="banner hidden" role="alert"></div>
 <div id="sync-banner" class="banner banner-error hidden" role="alert"></div>
 <div id="revoke-bar" class="revoke-bar" aria-live="polite"></div>
+<div id="otp-bar" class="otp-bar hidden" role="status" aria-live="polite">
+  <span class="otp-label">登录验证码</span>
+  <strong id="otp-code" class="otp-code">------</strong>
+  <span id="otp-source" class="otp-source"></span>
+  <span class="otp-spacer"></span>
+  <span id="otp-remaining" class="otp-remaining" aria-hidden="true"></span>
+  <button id="otp-copy" class="btn otp-copy" type="button">复制验证码</button>
+</div>
 <div id="toast-bar" class="toast-bar" aria-live="polite"></div>
 <main>
   <section id="tab-overview" class="tab">

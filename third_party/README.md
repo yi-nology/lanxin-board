@@ -9,3 +9,7 @@
 - 不放在根目录 `vendor/`，避免 Go 把它当成 Go module vendor 目录。
 - 升级：从上游 release 取同版本文件覆盖本目录，再跑
   `make test` 与 `./scripts/install.sh --dry-run`；不要手改库文件。
+## third_party/plist.LICENSE
+
+`howett.net/plist v1.0.1` 的 BSD-2-Clause 许可证原文。该库仅用于在 macOS
+上只读解析通知中心的二进制 plist（提取登录验证码），不参与网络请求或写盘。
