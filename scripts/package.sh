@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# 构建可分发归档：每个平台一个 tar.gz，内含二进制、README、安装文档、SKILL、
+# 安装脚本与 vendor 的 shellkit。纯 Go SQLite 驱动，支持交叉编译；产物在 dist/。
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+SHELLKIT_MODULES="${SHELLKIT_MODULES:-error log fs run trap os}"
+export SHELLKIT_MODULES
+# shellcheck source=../third_party/shellkit/lib/bootstrap.sh
+. "$ROOT_DIR/third_party/shellkit/lib/bootstrap.sh"
+require_bash 3 2 || exit $?
+require_cmd go tar || exit $?
+
+VERSION="${VERSION:-$(git -C "$ROOT_DIR" describe --tags --always --dirty 2>/dev/null || echo dev)}"
+OUT="$ROOT_DIR/dist"
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/lanxin-board-dist.XXXXXX")"
+trap_push "rm -rf -- '$STAGE'"
+trap_install
+
+fs_ensure_dir "$OUT" || die "$SK_ERR" "无法创建输出目录: $OUT"
+
+targets=(
+	"darwin arm64"
+	"darwin amd64"
+	"linux amd64"
+	"linux arm64"
+)
+
+for target in "${targets[@]}"; do
+	read -r goos goarch <<<"$target"
+	name="lanxin-board_${VERSION}_${goos}_${goarch}"
+	dir="$STAGE/$name"
+	fs_ensure_dir "$dir" || die "$SK_ERR" "无法创建暂存目录: $dir"
+	log_section "构建 $name"
+	run env CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+		go -C "$ROOT_DIR" build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
+		-o "$dir/lanxin-board" ./cmd/lanxin-board
+	fs_atomic_copy "$ROOT_DIR/README.md" "$dir/README.md" || die "$SK_ERR" "复制 README 失败"
+	fs_ensure_dir "$dir/docs" || die "$SK_ERR" "创建 docs 目录失败"
+	fs_atomic_copy "$ROOT_DIR/docs/install.md" "$dir/docs/install.md" || die "$SK_ERR" "复制安装文档失败"
+	fs_atomic_copy "$ROOT_DIR/docs/rules.md" "$dir/docs/rules.md" || die "$SK_ERR" "复制规则文档失败"
+	fs_atomic_copy "$ROOT_DIR/docs/user-guide.md" "$dir/docs/user-guide.md" || die "$SK_ERR" "复制使用手册失败"
+	fs_ensure_dir "$dir/examples/rules" || die "$SK_ERR" "创建规则示例目录失败"
+	run cp "$ROOT_DIR"/examples/rules/*.yaml "$dir/examples/rules/"
+	fs_ensure_dir "$dir/skills/lanxin-board" || die "$SK_ERR" "创建 skills 目录失败"
+	fs_atomic_copy "$ROOT_DIR/skills/lanxin-board/SKILL.md" "$dir/skills/lanxin-board/SKILL.md" ||
+		die "$SK_ERR" "复制 SKILL 失败"
+	fs_ensure_dir "$dir/scripts" || die "$SK_ERR" "创建 scripts 目录失败"
+	fs_atomic_copy "$ROOT_DIR/scripts/install.sh" "$dir/scripts/install.sh" 0755 ||
+		die "$SK_ERR" "复制安装脚本失败"
+	fs_ensure_dir "$dir/third_party" || die "$SK_ERR" "创建 third_party 目录失败"
+	run cp -R "$ROOT_DIR/third_party/shellkit" "$dir/third_party/shellkit"
+	run tar -czf "$OUT/$name.tar.gz" -C "$STAGE" "$name"
+	log_ok "$OUT/$name.tar.gz"
+done
+
+log_section "发布包已生成"
+log_info "$OUT"
+run ls -lh "$OUT"/*.tar.gz

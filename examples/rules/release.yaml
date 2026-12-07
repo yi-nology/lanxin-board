@@ -1,0 +1,6 @@
+# 发布预设：关注上线/回滚关键词，按 release 单号归并。
+alert_patterns: ['上线', '发布', '回滚', 'rollback', 'release']
+alert_chat_allow: ['^发布群$', '^Release-']
+resolve_patterns: ['上线成功', '回滚完成', 'released']
+correlation_patterns: ['release/([A-Za-z0-9._-]+)']
+correlation_prefix: 'release:'

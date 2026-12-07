@@ -1,0 +1,9 @@
+# 运维预设：只看生产告警，静音观测群/巡检噪音。
+# 复制到 ~/.lanxin-board/rules.yaml 后重启 daemon，或
+# `lanxin-board rules init` 生成默认文件后再改。
+alert_chat_allow: ['^【生产告警】', '^Prod-']
+mute_chats: ['^【观测-告警】']
+mute_patterns: ['^心跳', '^巡检正常']
+activity:
+  exclude_chats: ['^【观测-告警】']
+  exclude_patterns: ['^心跳', '^巡检正常']

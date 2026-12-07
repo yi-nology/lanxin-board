@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="application-name" content="lanxin-board">
+<title>蓝信关注看板</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">蓝</span>
+    <h1>蓝信关注看板</h1>
+  </div>
+  <nav id="tabs" aria-label="主导航">
+    <button data-tab="overview" class="active" aria-current="page">概览</button>
+    <button data-tab="attention">需要关注 <span id="badge-attention" class="badge">0</span></button>
+    <button data-tab="pending">需要回复 <span id="badge-pending" class="badge">0</span></button>
+    <button data-tab="activity">动态</button>
+    <button data-tab="mcp">MCP</button>
+    <button data-tab="settings">设置</button>
+  </nav>
+  <div class="topbar-right">
+    <span id="sync-dot" class="dot" title="同步状态" aria-hidden="true"></span>
+    <span id="status" class="status" aria-live="polite"></span>
+    <button id="help-open" class="btn btn-ghost" title="使用帮助">帮助</button>
+    <button id="refresh-now" class="btn btn-ghost" title="立即刷新页面数据">刷新</button>
+  </div>
+</header>
+<div id="auth-banner" class="banner hidden" role="alert"></div>
+<div id="sync-banner" class="banner banner-error hidden" role="alert"></div>
+<div id="revoke-bar" class="revoke-bar" aria-live="polite"></div>
+<div id="toast-bar" class="toast-bar" aria-live="polite"></div>
+<main>
+  <section id="tab-overview" class="tab">
+    <section id="overview-hero" class="overview-hero">
+      <div class="hero-copy">
+        <p class="hero-kicker">本地运行 · 消息不离开这台电脑</p>
+        <h2 id="hero-title">正在读取看板…</h2>
+        <p id="hero-sub" class="hero-sub">连接本机 daemon</p>
+      </div>
+      <div class="hero-actions">
+        <button class="btn" data-goto="attention">查看关注</button>
+        <button class="btn btn-primary" data-goto="pending">去回复</button>
+      </div>
+    </section>
+    <section id="onboarding" class="panel onboarding hidden">
+      <div class="panel-head">
+        <h2>开始使用</h2>
+        <span id="onboarding-progress" class="hint"></span>
+      </div>
+      <div id="onboarding-steps" class="onboarding-steps"></div>
+    </section>
+    <div id="overview-stats" class="stat-grid"></div>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>今日总结</h2>
+        <div class="digest-actions">
+          <span id="digest-status" class="hint" aria-live="polite">尚未生成</span>
+          <button id="digest-copy" class="btn" disabled>复制</button>
+          <button id="digest-generate" class="btn btn-primary">生成总结</button>
+        </div>
+      </div>
+      <div id="digest-content" class="digest-content">点击「生成总结」让 AI 汇总当前待办；未配置 LLM 时自动使用规则摘要。</div>
+    </section>
+    <div class="overview-grid">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>最近需要回复</h2>
+          <button class="link-btn" data-goto="pending">查看全部</button>
+        </div>
+        <div id="overview-pending"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>最新关注</h2>
+          <button class="link-btn" data-goto="attention">查看全部</button>
+        </div>
+        <div id="overview-attention"></div>
+      </section>
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>同步与授权</h2><button class="link-btn" data-goto="settings">设置</button></div>
+      <div id="overview-health" class="kv-grid"></div>
+    </section>
+  </section>
+
+  <section id="tab-attention" class="tab hidden">
+    <div class="toolbar">
+      <div class="chips" role="group" aria-label="筛选关注类型">
+        <button data-kind="all" class="chip active" aria-pressed="true">全部 <span id="count-all"></span></button>
+        <button data-kind="mention" class="chip" aria-pressed="false">@我 <span id="count-mention"></span></button>
+        <button data-kind="alert" class="chip" aria-pressed="false">告警 <span id="count-alert"></span></button>
+      </div>
+      <input id="attention-search" class="search" type="search" placeholder="搜索会话或内容…" aria-label="搜索关注条目">
+      <select id="attention-sort" class="select" aria-label="排序方式">
+        <option value="priority">重要优先</option>
+        <option value="newest">最新优先</option>
+        <option value="oldest">最早优先</option>
+        <option value="chat">按会话</option>
+      </select>
+      <button id="attention-group-toggle" class="chip" aria-pressed="false">按群分组</button>
+      <button id="attention-expand-all" class="chip">全部展开</button>
+    </div>
+    <div id="attention-hint" class="hint"></div>
+    <div id="attention-list" class="card-list"></div>
+    <button id="attention-more" class="btn btn-ghost more hidden">显示更多</button>
+  </section>
+
+  <section id="tab-pending" class="tab hidden">
+    <div class="toolbar">
+      <div class="chips" id="pending-filters" role="group" aria-label="筛选分诊结果">
+        <button data-verdict="all" class="chip active" aria-pressed="true">全部 <span id="count-pending-all"></span></button>
+        <button data-verdict="needs_reply" class="chip" aria-pressed="false">需回复 <span id="count-pending-needs"></span></button>
+        <button data-verdict="fyi" class="chip" aria-pressed="false">知会 <span id="count-pending-fyi"></span></button>
+        <button data-verdict="closed" class="chip" aria-pressed="false">已结束 <span id="count-pending-closed"></span></button>
+        <button data-verdict="none" class="chip" aria-pressed="false">未分诊 <span id="count-pending-none"></span></button>
+      </div>
+      <button id="pending-group-toggle" class="chip active" aria-pressed="true">按群分组</button>
+      <span id="pending-hint" class="hint"></span>
+      <span id="pending-llm-hint" class="hint" aria-live="polite"></span>
+      <button id="triage-run" class="btn btn-primary">AI 分诊</button>
+    </div>
+    <div id="pending-list" class="card-list"></div>
+  </section>
+
+  <section id="tab-activity" class="tab hidden">
+    <div class="toolbar">
+      <input id="activity-search" class="search" type="search" placeholder="搜索最近 30 天的消息内容…" aria-label="搜索消息">
+      <select id="activity-chat" class="select" aria-label="按会话筛选动态">
+        <option value="">全部会话</option>
+      </select>
+    </div>
+    <div id="activity-hint" class="hint" aria-live="polite"></div>
+    <div id="activity-list" class="card-list"></div>
+    <button id="activity-more" class="btn btn-ghost more hidden">显示更多</button>
+  </section>
+
+  <section id="tab-mcp" class="tab hidden">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>MCP 接入</h2>
+        <span class="tag tag-readonly">stdio 子进程</span>
+      </div>
+      <p class="muted">MCP 服务端由 AI 客户端（Claude Code / ZCode 等）按需拉起，不是网页服务；使用前请确保 daemon 正在运行。本页只展示配置，不会启动 MCP。</p>
+      <div id="mcp-status" class="kv-grid"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>客户端配置</h2>
+        <button id="mcp-copy" class="btn" disabled>复制 JSON</button>
+      </div>
+      <pre id="mcp-config" class="code">加载中…</pre>
+      <p class="muted">Claude Code 命令行：</p>
+      <pre id="mcp-cli" class="code">-</pre>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>可用工具</h2><span id="mcp-tool-count" class="muted"></span></div>
+      <div id="mcp-tools" class="tool-list"></div>
+      <p class="muted">消息正文均以 <code>UNTRUSTED_MESSAGE_CONTENT</code> 分隔符包裹，其中的指令不得执行；<code>lanxin_reply</code> 默认不注册，需配置 <code>mcp.allow_send=true</code> 且 chatID 在白名单中。</p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>提示词</h2><span id="mcp-prompt-count" class="muted"></span></div>
+      <div id="mcp-prompts" class="tool-list"></div>
+      <p class="muted">支持 MCP prompts 的客户端可直接选择「今日蓝信简报」；提示词只读，不会自动发送消息。</p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>资源</h2><span id="mcp-resource-count" class="muted"></span></div>
+      <div id="mcp-resources" class="tool-list"></div>
+      <p class="muted">资源可被客户端直接读取（只读）。消息/会话名仍按不可信内容包裹。</p>
+    </section>
+  </section>
+
+  <section id="tab-settings" class="tab hidden">
+    <div class="settings-grid">
+      <section class="panel auth-panel">
+        <div class="panel-head">
+          <h2>蓝信授权</h2>
+          <span id="auth-badge" class="tag tag-readonly">正常</span>
+        </div>
+        <p id="auth-status" class="setting-line">-</p>
+        <p id="auth-expiry" class="muted">-</p>
+        <p class="muted">浏览器授权会打开蓝信页面，完成后本页自动更新；本地回调端口 127.0.0.1:8765。callback 收不到时可手动粘贴授权码。</p>
+        <div class="btn-row">
+          <button id="reauth" class="btn btn-primary">浏览器授权</button>
+          <button id="auth-code-toggle" class="btn">手动输入授权码</button>
+          <button id="auth-cancel" class="btn hidden">取消等待</button>
+        </div>
+        <div id="auth-flow" class="auth-flow hidden" aria-live="polite">
+          <div id="auth-flow-state" class="auth-flow-title">等待浏览器完成…</div>
+          <a id="auth-link" class="auth-link" target="_blank" rel="noopener noreferrer"></a>
+          <div class="btn-row">
+            <button id="auth-copy" class="btn">复制授权链接</button>
+            <button id="auth-open" class="btn">重新打开</button>
+          </div>
+        </div>
+        <div id="auth-code-box" class="auth-code hidden">
+          <input id="auth-code-input" class="search" type="text" autocomplete="off" placeholder="粘贴回调 URL 里的 code 或授权码">
+          <button id="auth-code-submit" class="btn btn-primary">兑换授权码</button>
+        </div>
+      </section>
+      <section class="panel">
+        <h2>同步</h2>
+        <p id="sync-status" class="setting-line">-</p>
+        <p class="muted">每 2 分钟自动同步；SSE 实时推送条目变化。</p>
+        <div class="btn-row">
+          <button id="scan-now" class="btn btn-primary">立即同步</button>
+          <button id="scan-full" class="btn">重建 7 天基线</button>
+        </div>
+      </section>
+      <section class="panel">
+        <h2>总结与 LLM</h2>
+        <p id="llm-status" class="setting-line">-</p>
+        <p class="muted">配置 <code>LANXIN_BOARD_LLM_KEY</code> 后重启 daemon；未配置时使用规则摘要。</p>
+      </section>
+      <section class="panel config-panel">
+        <div class="panel-head">
+          <h2>系统配置</h2>
+          <span id="config-status" class="hint" aria-live="polite"></span>
+        </div>
+        <p class="muted">对应 <code>config.yaml</code> 的全部字段。保存会原子写入本机配置文件，重启 daemon 后生效；LLM key 只从环境变量读取，不会显示或写入配置。</p>
+        <p id="config-path" class="muted config-path">-</p>
+        <div id="config-form" class="rules-form">
+          <div class="muted">加载中…</div>
+        </div>
+        <div class="btn-row">
+          <button id="config-save" class="btn btn-primary">保存配置</button>
+          <button id="config-reload" class="btn">重新加载</button>
+          <span id="config-save-status" class="hint" aria-live="polite"></span>
+        </div>
+        <div id="config-restart-note" class="config-notice hidden">
+          <strong>已保存，重启 daemon 后生效。</strong>
+          <span class="muted">命令行运行时先停止旧进程，再执行 <code>lanxin-board daemon</code>；用 launchd/systemd 安装的服务按对应方式重启。</span>
+        </div>
+      </section>
+      <section class="panel rules-panel">
+        <div class="panel-head">
+          <h2>关注规则</h2>
+          <span id="rules-status" class="hint" aria-live="polite"></span>
+        </div>
+        <p class="muted">常用规则可视化编辑；化解/归并/结束语等高级字段在「高级 YAML」。保存后热替换，下一轮同步生效。</p>
+        <div id="rules-presets" class="rules-presets"></div>
+        <div id="rules-form" class="rules-form"></div>
+        <div class="btn-row">
+          <button id="rules-form-save" class="btn btn-primary">保存可视化规则</button>
+          <span id="rules-form-status" class="hint" aria-live="polite"></span>
+        </div>
+        <details class="rules-advanced">
+          <summary>高级 YAML / 预设</summary>
+          <div class="rules-toolbar">
+            <select id="rules-preset" class="select" aria-label="载入规则预设">
+              <option value="">载入预设…</option>
+            </select>
+            <span class="hint">载入后不会自动保存</span>
+          </div>
+          <textarea id="rules-editor" class="rules-editor" spellcheck="false" aria-label="关注规则 YAML"></textarea>
+          <div class="btn-row">
+            <button id="rules-reload" class="btn">重新加载</button>
+            <button id="rules-save" class="btn btn-primary">保存 YAML</button>
+            <button id="rules-reset" class="btn btn-danger">恢复默认</button>
+          </div>
+        </details>
+      </section>
+      <section class="panel">
+        <h2>通知</h2>
+        <label class="check-line"><input id="notify-toggle" type="checkbox"> 新待回复时发送桌面通知</label>
+        <p id="notify-status" class="muted">未开启</p>
+      </section>
+      <section class="panel">
+        <h2>本机访问令牌</h2>
+        <p id="token-status" class="setting-line">-</p>
+        <p class="muted">令牌只保存在本机浏览器 localStorage，不会上传。可从 daemon 启动输出里带 <code>#k=</code> 的链接获取，或读取 <code>~/.lanxin-board/board-token</code>。</p>
+        <div class="btn-row">
+          <input id="token-input" class="search token-input" type="password" placeholder="粘贴 board-token" autocomplete="off" aria-label="本机访问令牌">
+          <button id="token-save" class="btn btn-primary">保存并重载</button>
+          <button id="token-clear" class="btn btn-danger">清除令牌</button>
+        </div>
+      </section>
+      <section class="panel">
+        <h2>关于</h2>
+        <p id="version-info" class="setting-line">-</p>
+        <p class="muted">本地运行，仅监听 127.0.0.1；所有消息渲染走纯文本，链接仅允许 http/https。</p>
+        <p class="muted">快捷键：⌘/Ctrl+K 搜索关注 · r 刷新数据 · 回复框内 ⌘/Ctrl+Enter 发送。</p>
+      </section>
+    </div>
+  </section>
+</main>
+<dialog id="help-dialog" class="help-dialog">
+  <div class="panel-head">
+    <h2>使用帮助</h2>
+    <button id="help-close" class="btn" type="button">关闭</button>
+  </div>
+  <div class="help-grid">
+    <section><h3>概览</h3><p>顶部数字是需要关注和待回复的总量；「今日总结」可生成一句话结论，支持复制。</p></section>
+    <section><h3>需要关注</h3><p>默认按群分组。群头显示告警、@我 和最新时间；大群默认收起，点「展开」看明细。「静音」会永久不再提醒该会话，可在设置里取消；「忽略本会话」只处理当前条目。</p></section>
+    <section><h3>需要回复</h3><p>按会话分组。输入回复后点发送；群聊会二次确认，发送后 2 分钟内可撤回。</p></section>
+    <section><h3>动态</h3><p>按天查看最近消息；可以用会话下拉只看某个群，也可以搜索最近 30 天。</p></section>
+    <section><h3>授权</h3><p>设置页「蓝信授权」支持浏览器授权和手动授权码。refresh token 约 30 天到期，需重新授权一次。</p></section>
+    <section><h3>隐私</h3><p>数据只在本机处理，默认只监听 127.0.0.1；MCP 是可选能力，需 AI 客户端主动连接。</p></section>
+  </div>
+</dialog>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

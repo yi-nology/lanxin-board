@@ -4329,3 +4329,54 @@ git commit -m "docs: P1 README + 实网关验收记录"
 - Spec 覆盖：§7.1→Task 2；§7.2→Task 8；§7.3→Task 4；§7.4→Task 5；§7.6→Task 10/11；§7.8→Task 3/12；§7.9→Task 7；§9 错误处理→Task 2/9/10；§11 测试→各 Task 测试；§12 P1 范围→全部。LLM（§7.5）、MCP（§7.7）属 P2/P3，不在本计划。
 - 无占位步骤；每个 Task 的测试与实现均为可编译代码（个别类型字段名标注了「以 SDK 导出面为准」的编译期校正点，不改变断言）。
 - 类型一致性：`Message.Key/ChatID/SenderIsMe/...` 在 Task 2/4/8 一致；`Item.State` 常量统一用 `store.StateXxx`；`service.Lanxin` 与 `lanxinsource.Source` 的方法签名一致；`events.Hub` 同时满足 `pkg/sse.Source` 与 `ReplayFunc`。
+
+---
+
+## 验收记录（2026-12-06，实网关）
+
+环境：macOS arm64、go1.27.4、CEC 私有化蓝信、真实账号。运行数据只落 `~/.lanxin-board/`，仓库无真实消息；发送类验收未代用户执行。
+
+| # | 验收项 | 结果 | 证据/说明 |
+|---|---|---|---|
+| 1 | `auth status` 显示 refresh 到期 | ✅ | `refresh_token_expiry=2027-01-04T13:19:37+08:00`、`remaining_days=29` |
+| 2 | 首次启动 bootstrap 7 天基线 ≤60s；`/api/health` code 0 | ✅ | 基线 03:26:25→03:26:32（约 6.5s，2177 条消息/438 条目）；health `code:0` |
+| 3 | 桌面端发消息 → 2 分钟内进「动态」、SSE 秒级推送 | ⏳ 待用户确认 | 未代用户发送真实消息；SSE 通道已用条目状态变更实测（命名事件 replay + live） |
+| 4 | 私聊快捷回复 → 手机收到、条目 done、`audit verify` OK | ⏳ 待用户确认 | 未发送真实消息（避免未授权外发）；发送/撤回审计路径由单测覆盖，条目 dismiss/reopen 实测审计 `checked=2 ok=true` |
+| 5 | 2 分钟内撤回 → 手机消息消失、审计多一条 revoke | ⏳ 待用户确认 | 同上 |
+| 6 | `kill -TERM` 重启 → 从游标补齐、无重复条目 | ✅ | token 稳定、计数不变；空窗口修复后 manual scan `code:0`、无 lastErr、游标不前移（宁扩窗不跳消息） |
+| 7 | `grep` 无 token/secret 泄漏；权限 0700/0600 | ✅ | board dir/log 无 `user_token=…` 等命中；`~/.lanxin-board` 0700、db/audit/token/backup 0600 |
+| 8 | `sync.interval=5s` 被 range 拒绝 | ✅ | exit 1：`value 5s out of range [30s,10m]`；相对 DSN 亦 exit 1 |
+
+补充实测与修复：
+- **AF1**：`chats/fetch` 在窗口内无活跃会话时返回 `errCode 63001`（空 2/5/10/30 分钟窗口必现；含消息窗口正常；`messages/fetch` 不受影响）。已按「空窗口」处理且不前移游标（commit 40746aa）；修复后安静时段 tick/manual scan 均 `code:0`。
+- **AF2**：补齐 spec §7.4 的内容哈希 10 分钟去重（无 pipeline 键告警）与 `~/.lanxin-board/rules.yaml` 覆盖（commit 2472588，26/26 规则测试）。
+- **AF3**：凭证备份 `~/.lanxin-board/credential-backup.json`（0600，启动时 app 凭证缺失自动恢复/合并，commit 0b670f4）；页面新增同步失败横幅。
+- **观察 O1**：`需要我关注` 375 条中 370 条来自【观测-告警】自动化群。按 spec 只对含 `pipelines/(\d+)` 的告警归并，通用告警按消息建条目且无 pipeline 键难以被 ✅ 自动化解。建议 P2 LLM 分诊或为告警群增加规则（P1 不改语义）。
+
+### P1.1 已知差距（不阻塞 P1 合并）
+
+以下项在 P1 验收中确认为已知差距，记录在案、留待 P1.1 处理；均不影响现有功能正确性与单机可用性：
+
+- **同步重试/退避/熔断缺失**：一 tick 内会话拉取失败只记录并下一轮补拉，没有指数退避或熔断；连续 3 个 tick 失败将 `health=error` 的阈值逻辑（spec §7.1/§9）未实现。
+- **重试/待处理规则仅存内存**：`syncer.retry` 与 `pendingRules` 不落库；游标回退保证「失败缺口」在重启后仍会重拉，但「消息已入库、规则尚未生效」的状态在崩溃时丢失（重启后不会自动重放）。
+- **凭证 token 集混合（已在 final review follow-up 修复）**：`credstore.mergeFromBackup` 改为按「整套 token」恢复：当前 profile 已有任一 token 素材（非空 `user_tokens`、`user_token` 或 `refresh_token`）时不再从备份补任何 token 字段；完全没有 token 时才整套恢复（优先 nested `user_tokens`，否则 flat 字段）。避免 SDK `LoadUserToken("")` 优先 stale flat 值而遮蔽 fresh nested 值。
+- **持续失败会话的游标回退与窗口增长**：单会话持续失败时内存 `retry` 保留首次失败窗口起点；每 tick 游标回退到最早重试起点（再受 `bootstrap_days` 下限夹取），下一 tick 的 `MessagesSince` 重新拉取 `now-since` 整窗，窗口随失败时长增长直到 bootstrap 下限。P1.1 应持久化 retry 状态或为重试窗口设年龄上限。
+- **既有验收数据不做回溯修复**：本次 follow-up 只影响新写入/新合并的数据；修复前已生成的状态（如已处理告警被晚到旧消息误重开、已混写的凭证集合）不会被回溯修正，需要时手工处理并重新验收。
+- **审计 Append 中途短写**：`audit.Append` 只检查 `Write` 的 error，未显式校验返回的写入字节数；若底层 writer 出现 `n<len` 且 `err=nil` 的短写，可能留下半行。当前使用 `os.File`（短写会返回错误）风险低，P1.1 补显式短写检测。
+- **单会话分页上限 500 条且无 per-chat 游标**：`MessagesSince` 每会话每轮最多 5 页（500 条），达到上限仅 WARN；成功拉取的会话照常前移全局游标，该窗口超出的更旧消息不会在后续窗口补回（spec 接受；无 per-chat 游标，无法按会话续拉）。
+- **告警条目不随 age 过期，条目列表仍封顶 500**：只有待回复条目按 `max_age` 过期，未处理的告警/mention 会一直保留；`/api/state` 的 Items 仍是最近 500 条页面切片（本次修复后 Counts 已是全量真实值）。
+- **`UpsertItem` 使用 `Save`**：整行覆盖写，理论上可能与并发的用户操作（dismiss/done）发生罕见的丢失更新；P1 以单进程串行规则处理为主，未改为按字段更新/乐观锁。
+- **审计链未加密钥且 ChatName 不在 canonical**：哈希链可检测行内篡改与断链，但攻击者若重算整条链则无法发现（无 HMAC/外部锚）；`ChatName` 未纳入 canonical（加入会使既有审计链全部失效），因此修改历史行的 `chat_name` 不改变校验结果——这是有意保留的兼容性取舍。
+- **LLM 分诊/MCP 属于 P2/P3**：当前代码不含 LLM 与 MCP（见 README「P1 范围 / P2 计划」）。
+
+### 最终审查修复与复验（2026-12-06）
+
+整分支最终审查（36c6fd6..0873148）指出 2 个 Critical 与若干 Important，均已修复并复验：
+
+- **C1 消息顺序**：SDK 按最新在前返回，原实现按该顺序跑规则，导致 @我 的“已回复”判定与告警合并反转（真实库 14/19 已 resolved 的 mention 由更早消息解决；合并告警 `first_seen > last_seen`）。修复：syncer 每会话按 `SendTime` 稳定升序后处理；规则对本人消息加 `!m.SendTime.Before(it.LastSeen)` 守卫；告警 `FirstSeen=min/LastSeen=max`，仅最新消息更新 Snippet；commit 74e160c。
+- **C2 私聊发送通道**：原 `SendText` 走私聊机器人通道（`/v1/bot/messages/create`），不是本人代发。修复：私聊改 `SendUserMessage`（`/v1/messages/chat/create`），群聊改 `SendGroupMessage`（`/v1/messages/group/create`，`senderId=本人`）；正文必须放 `msgData.text.content`（扁平 `msgData.content` 会被网关 40060 判为空）；空 msgID 不再提供撤回；撤回仍用 staff/group + senderId；fake-gateway 测了路径/请求体/失败/撤回；commit 74e160c + 40060 修复。
+- **Important 批次**（commit 5bf9591）：`pending.max_age` 生效；SQL 日志增补 `chat_name/sender/chat_id` 脱敏；`COUNT(*)` 真实计数；dismiss/done 审计补会话字段、reauthorize 审计、Append 失败记日志；CLI 凭证恢复/合并与扫描/重授权后备份；空 token fail-closed、`?k` 仅 SSE、完整 Origin 比对、`X-Frame-Options`/CSP；GoSafe；`daemon --help`；审计尾部换行；SendTime/分页 WARN。
+- **UI 批次**（commit 688cc08）：刷新保留回复草稿；150ms 去抖；SSE 重连 800ms 回放窗口内不逐事件刷新，仅一次合并刷新。
+- **Follow-up**（commit 4ddfb08）：凭证 token 集按单元恢复（有 nested 不补 flat）；告警 done 仅被“不早于 last_seen”的新消息重开。
+
+复验（全新 DB，真实网关只读）：`first_seen > last_seen` = 0；mention resolved/new 与“其后是否有本人消息”完全一致（0 反例）；API Counts == SQL COUNT（356/7，另一轮 332/7）；安静窗口 manual scan `code:0`；`/api/state?k=` 401、`/api/events?k=` 200、`GET /` 200 且带 `X-Frame-Options: DENY` 与 `frame-ancestors 'none'`；`credential-backup.json` 0600；无 ERROR 日志。`go build/vet/gofmt`、`go test ./...`、`go test -race ./...`、`node --test web/app_test.mjs`（6/6）全绿。验收用 `~/.lanxin-board/data/board.db` 已用修复后代码重建（435 条目，上述不变量为 0），审计链保留（`checked=2`），token 未变。验收第 3–5 项（真实发消息/手机确认回复与撤回）仍待用户执行。

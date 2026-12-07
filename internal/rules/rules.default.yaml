@@ -1,0 +1,47 @@
+# lanxin-board 默认关注规则。可在 ~/.lanxin-board/rules.yaml 覆盖（严格模式，
+# 未知键会拒绝启动）；未出现的键沿用这里的值，出现的切片按键整体替换。
+#
+# 所有 *_pattern(s) / *_allow / *_deny / mute_* / exclude_* 都是 Go 正则。
+# chat 规则同时匹配 chatID 与会话名；sender 规则匹配发送人；text 规则匹配正文。
+# 空列表表示不启用该过滤。
+
+# 哪些发送人/正文算告警（命中任意一个即告警）
+alert_senders: ["流水线通知", "流水线机器人", "Pipeline-test", "agent-ci-router"]
+alert_patterns: ['❌', '失败', 'failed', 'canceled', '告警', 'ERROR']
+
+# 成功/恢复消息：用于化解对应 pipeline 告警
+resolve_patterns: ['✅', 'success', 'succeeded', '通过', '恢复']
+
+# 从正文提取归并键（必须含至少一个捕获组）；没有键的告警按内容哈希去重
+correlation_patterns: ['pipelines/(\d+)']
+correlation_prefix: 'pipeline:'
+
+# 非空时覆盖默认的「@<本人显示名> + 边界」@我 判定
+mention_pattern: ''
+
+# 私聊最后一条是这些内容时，不生成待回复（结束语/纯链接）
+close_patterns: ['^(好的?|好哒|收到|嗯+|行|OK|ok|谢谢|感谢|多谢)[\s。！!~，,]*$', '^(\[[^\]]+\])+$']
+max_age: 72h
+
+# 全局静音：命中后不新建 alert/mention/pending（已有条目仍可正常化解）。
+# 例：mute_chats: ['^【观测-告警】']、mute_senders: ['^CI 机器人$']
+mute_chats: []
+mute_senders: []
+mute_patterns: []
+
+# 告警/@我 的会话范围：deny 优先；allow 非空时只在这些会话生效。
+alert_chat_allow: []
+alert_chat_deny: []
+mention_chat_allow: []
+mention_chat_deny: []
+
+# 待回复过滤（只作用于私聊；群聊不会生成 pending）
+pending:
+  sender_deny: []
+  text_deny: []
+
+# 「动态」视图隐藏哪些消息：只影响展示，不影响入库、搜索、条目上下文。
+activity:
+  exclude_chats: []
+  exclude_senders: []
+  exclude_patterns: []
