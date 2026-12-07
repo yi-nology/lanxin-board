@@ -866,11 +866,16 @@ function setStatus(text) {
 function renderDigestMarkdown(container, markdown) {
   container.replaceChildren();
   const lines = String(markdown || '').split('\n');
+  let skippedTitle = false;
   for (const raw of lines) {
     const line = raw.replace(/\s+$/, '');
     if (!line.trim()) continue;
     const heading = line.match(/^(#{1,4})\s+(.*)$/);
     if (heading) {
+      if (!skippedTitle && heading[2].trim() === '今日总结') {
+        skippedTitle = true;
+        continue;
+      }
       const h = document.createElement(heading[1].length <= 2 ? 'h3' : 'h4');
       appendRichText(h, heading[2]);
       container.appendChild(h);
