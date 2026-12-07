@@ -1205,3 +1205,14 @@ func TestRulesFormAPI(t *testing.T) {
 		t.Fatalf("reset rules: code=%d body=%s", w.Code, w.Body.String())
 	}
 }
+
+func TestStaticAssetsAreNotCached(t *testing.T) {
+	_, h := newTestAPI(t)
+	w := doReq(h, http.MethodGet, "/app.js", nil)
+	if w.Code != 200 {
+		t.Fatalf("app.js code=%d", w.Code)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control=%q, want no-store", got)
+	}
+}

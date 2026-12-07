@@ -127,6 +127,7 @@ func (a *API) staticFile(name, contentType string) app.HandlerFunc {
 			c.AbortWithStatusJSON(404, map[string]any{"code": 404, "message": "not found"})
 			return
 		}
+		c.Header("Cache-Control", "no-store")
 		c.Data(200, contentType, b)
 	}
 }
