@@ -90,6 +90,7 @@ func (a *API) Register(h *server.Hertz) {
 	api.GET("/activity", a.getActivity)
 	api.GET("/chats", a.getChats)
 	api.GET("/chats/:chatID/messages", a.getChatMessages)
+	api.GET("/contacts/search", a.getContactSearch)
 	api.GET("/search", a.getSearch)
 	api.GET("/health", a.getHealth)
 	api.GET("/mcp/info", a.getMcpInfo)
@@ -364,6 +365,17 @@ func (a *API) getChats(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	mw.SuccessResp(c, chats)
+}
+
+// getContactSearch 搜索企业通讯录（姓名/手机/邮箱）。需要 board-token；
+// 关键词只在内存中传递，不写日志。
+func (a *API) getContactSearch(ctx context.Context, c *app.RequestContext) {
+	contacts, err := a.svc.SearchContacts(ctx, c.Query("q"))
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, map[string]any{"contacts": contacts})
 }
 
 // getChatMessages 返回某会话最近消息（倒序）。

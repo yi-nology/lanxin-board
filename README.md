@@ -135,9 +135,11 @@ CLI 的手动兑换是 `lanxin-board auth code <CODE>`。
 `POST /api/reply`（审计、可撤回、不会自动发送）。
 
 会话列表通过 `GET /api/chats?days=30&limit=100` 获取，包含最后一条文本预览；
-历史通过 `GET /api/chats/{chatID}/messages?days=30&limit=200` 获取。这里只列出
-最近 30 天有消息的会话，不是企业全量组织架构通讯录（全量联系人需要额外的通讯录
-读取权限，当前未启用）。
+历史通过 `GET /api/chats/{chatID}/messages?days=30&limit=200` 获取。
+
+搜索框输入 2 个字以上时，会额外调用 `GET /api/contacts/search?q=...` 搜索企业
+通讯录（需要蓝信应用的“通讯录读取”权限）。搜到最近会话之外的同事时，可以直接
+打开并发送第一条消息；该会话的本地历史要等后续同步补齐。
 
 ## 配置
 

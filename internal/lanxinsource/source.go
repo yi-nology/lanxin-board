@@ -48,6 +48,13 @@ type Chat struct {
 	IsGroup bool
 }
 
+// Contact 是通讯录搜索返回的员工；Sectors 是部门路径（可能为空）。
+type Contact struct {
+	StaffID string   `json:"staff_id"`
+	Name    string   `json:"name"`
+	Sectors []string `json:"sectors,omitempty"`
+}
+
 type Message struct {
 	Key        string
 	ChatID     string
@@ -194,6 +201,65 @@ func (s *sdkSource) ListChats(ctx context.Context, since time.Time) ([]Chat, err
 		chats = append(chats, Chat{ID: gi.GroupID, Name: gi.GroupName, IsGroup: true})
 	}
 	return chats, nil
+}
+
+// SearchStaff 按姓名/手机号/邮箱搜索企业通讯录（需要通讯录读取权限）。
+// 只返回 staffId/姓名/部门，不返回手机号等敏感字段。
+func (s *sdkSource) SearchStaff(ctx context.Context, keyword string) ([]Contact, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil, nil
+	}
+	tok, err := s.userToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	me, err := s.Me(ctx)
+	if err != nil {
+		return nil, err
+	}
+	client, _, _ := s.snapshot()
+	res, err := client.SearchStaff(ctx, keyword, tok, me.StaffID, true, nil, 1, 20)
+	if err != nil {
+		return nil, wrap("staffs/search", err)
+	}
+	if !res.Success {
+		return nil, wrapResult("staffs/search", res.Error, res.ErrCode)
+	}
+	out := make([]Contact, 0, len(res.StaffInfo))
+	for _, m := range res.StaffInfo {
+		id := strings.TrimSpace(mapString(m, "staffId"))
+		if id == "" {
+			id = strings.TrimSpace(mapString(m, "staff_id"))
+		}
+		name := strings.TrimSpace(mapString(m, "name"))
+		if id == "" || name == "" {
+			continue
+		}
+		out = append(out, Contact{StaffID: id, Name: name, Sectors: mapStrings(m["sectorNames"])})
+	}
+	return out, nil
+}
+
+func mapString(m map[string]any, key string) string {
+	if v, ok := m[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func mapStrings(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (s *sdkSource) MessagesSince(ctx context.Context, chat Chat, since time.Time) ([]Message, error) {

@@ -540,6 +540,11 @@ let activeContact = null;
 let contactMessages = [];
 let contactHistorySeq = 0;
 let contactsSeq = 0;
+let contactRemote = [];
+let contactSearchSeq = 0;
+let contactSearchTimer = 0;
+let contactSearchLoading = false;
+let contactSearchError = '';
 const contactDrafts = new Map();
 
 let attentionGroups = [];
@@ -2828,7 +2833,10 @@ function contactRow(c) {
   line.appendChild(el('span', 'contact-name', c.chatName || c.chatID));
   line.appendChild(el('span', 'contact-time', c.lastMessage ? timeAgo(c.lastMessage) : ''));
   main.appendChild(line);
-  main.appendChild(el('div', 'contact-preview', c.lastText || (c.messageCount ? '（暂无文本预览）' : '')));
+  const preview = c.remote
+    ? (Array.isArray(c.sectors) && c.sectors.length ? `全公司 · ${c.sectors.join(' / ')}` : '全公司联系人')
+    : (c.lastText || (c.messageCount ? '（暂无文本预览）' : ''));
+  main.appendChild(el('div', 'contact-preview', preview));
   row.appendChild(main);
   row.onclick = () => openContact(c);
   row.onkeydown = e => {
@@ -2853,15 +2861,73 @@ function renderContacts() {
   const filtered = filterContacts(contactChats, contactKind, contactQuery)
     .sort((a, b) => (Date.parse(b.lastMessage) || 0) - (Date.parse(a.lastMessage) || 0));
   list.replaceChildren();
-  if (!contactChats.length) {
+  if (!contactChats.length && contactQuery.trim().length < 2) {
     list.appendChild(emptyBox('还没有最近会话', '最近 30 天没有同步到联系人或群消息。'));
     return;
   }
-  if (!filtered.length) {
+  if (!filtered.length && contactQuery.trim().length < 2) {
     list.appendChild(emptyBox('没有匹配的会话', '换一个关键词或筛选条件试试。'));
     return;
   }
   filtered.forEach(c => list.appendChild(contactRow(c)));
+
+  if (contactQuery.trim().length >= 2) {
+    list.appendChild(el('div', 'contacts-section-label', '全公司联系人'));
+    if (contactSearchLoading) {
+      list.appendChild(el('div', 'muted contacts-loading', '搜索全公司通讯录…'));
+    } else if (contactSearchError) {
+      list.appendChild(el('div', 'muted contacts-loading', `全公司搜索不可用：${contactSearchError}`));
+    } else {
+      const known = new Set(contactChats.map(c => c.chatID));
+      const remote = contactRemote.filter(c => !known.has(c.chatID));
+      if (!remote.length) list.appendChild(el('div', 'muted contacts-loading', '没有其他匹配的全公司联系人'));
+      remote.forEach(c => list.appendChild(contactRow(c)));
+    }
+  }
+}
+
+function scheduleContactSearch() {
+  if (contactSearchTimer) clearTimeout(contactSearchTimer);
+  const q = contactQuery.trim();
+  if (q.length < 2) {
+    contactSearchLoading = false;
+    contactSearchError = '';
+    contactRemote = [];
+    renderContacts();
+    return;
+  }
+  contactSearchLoading = true;
+  contactSearchError = '';
+  renderContacts();
+  contactSearchTimer = setTimeout(() => searchContactsRemote(q), 350);
+}
+
+async function searchContactsRemote(q) {
+  const seq = ++contactSearchSeq;
+  try {
+    const data = await api(`/api/contacts/search?q=${encodeURIComponent(q)}`, { timeoutMs: 30000 });
+    if (seq !== contactSearchSeq) return;
+    contactRemote = (Array.isArray(data && data.contacts) ? data.contacts : []).map(c => ({
+      chatID: String(c.staff_id || c.staffID || ''),
+      chatName: String(c.name || ''),
+      isGroup: false,
+      messageCount: 0,
+      lastMessage: '',
+      lastText: '',
+      remote: true,
+      sectors: Array.isArray(c.sectors) ? c.sectors.map(String) : [],
+    })).filter(c => c.chatID && c.chatName);
+  } catch (e) {
+    if (seq !== contactSearchSeq) return;
+    contactRemote = [];
+    const msg = String(e.message || '');
+    contactSearchError = /10005|无权限|权限/.test(msg) ? '需要通讯录读取权限' : msg;
+  } finally {
+    if (seq === contactSearchSeq) {
+      contactSearchLoading = false;
+      renderContacts();
+    }
+  }
 }
 
 async function loadContacts() {
@@ -2909,8 +2975,11 @@ function renderConversation() {
   empty.classList.add('hidden');
   conv.classList.remove('hidden');
   document.getElementById('contact-name').textContent = activeContact.chatName || activeContact.chatID;
-  document.getElementById('contact-meta').textContent =
-    `${activeContact.isGroup ? '群聊' : '私聊'} · 最近 30 天 · 共 ${activeContact.messageCount || 0} 条`;
+  document.getElementById('contact-meta').textContent = activeContact.remote
+    ? (Array.isArray(activeContact.sectors) && activeContact.sectors.length
+      ? `全公司联系人 · ${activeContact.sectors.join(' / ')}`
+      : '全公司联系人 · 暂无本地消息，可直接发送')
+    : `${activeContact.isGroup ? '群聊' : '私聊'} · 最近 30 天 · 共 ${activeContact.messageCount || 0} 条`;
   document.getElementById('contact-count').textContent = `${activeContact.messageCount || 0} 条`;
   const input = document.getElementById('contact-reply');
   const draft = contactDrafts.get(activeContact.chatID) || '';
@@ -3216,7 +3285,7 @@ function boot() {
   const helpDialog = document.getElementById('help-dialog');
   document.getElementById('contacts-search').addEventListener('input', e => {
     contactQuery = e.target.value;
-    renderContacts();
+    scheduleContactSearch();
   });
   document.querySelectorAll('#contacts-filters .chip').forEach(chip => {
     chip.onclick = () => {

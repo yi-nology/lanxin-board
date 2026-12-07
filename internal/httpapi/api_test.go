@@ -136,6 +136,15 @@ func jsonReq(h *server.Hertz, method, path, body string, headers ...ut.Header) *
 	return doReq(h, method, path, &ut.Body{Len: len(body), Body: strings.NewReader(body)}, all...)
 }
 
+func TestContactSearchUnsupportedSource(t *testing.T) {
+	_, h := newTestAPI(t)
+	w := doReq(h, http.MethodGet, "/api/contacts/search?q=%E5%BC%A0", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "不支持通讯录搜索") {
+		t.Fatalf("contact search: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestCodesAPIEmptyShape(t *testing.T) {
 	_, h := newTestAPI(t)
 	w := doReq(h, http.MethodGet, "/api/codes", nil,

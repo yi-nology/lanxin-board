@@ -468,6 +468,7 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
 .contacts-filters .chip { padding: 4px 10px; font-size: 12px; }
 .contacts-list { flex: 1; min-height: 0; overflow-y: auto; }
 .contacts-loading { padding: 20px 16px; }
+.contacts-section-label { padding: 14px 14px 6px; margin-top: 4px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11px; letter-spacing: .08em; }
 .contact-row {
   display: flex;
   align-items: center;
