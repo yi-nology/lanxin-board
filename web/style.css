@@ -450,8 +450,13 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
 }
 .settings-nav a:hover { background: var(--surface-2); color: var(--text); }
 .settings-nav a.active { background: #f2f4f7; border-left-color: var(--accent); color: var(--accent); font-weight: 600; }
-.settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; align-items: start; }
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; align-items: stretch; }
 .settings-grid .panel { margin-bottom: 0; scroll-margin-top: 88px; }
+/* 桌面端普通设置卡统一高度，避免同一行卡片高低不齐；配置/规则是整行长卡，
+   不受此限制；窄屏单列时恢复内容自适应，避免小卡片被撑出大片空白。 */
+@media (min-width: 1001px) {
+  .settings-grid > .panel:not(.config-panel):not(.rules-panel) { min-height: 290px; }
+}
 .setting-line { margin: 10px 0 6px; }
 .auth-panel .btn-row { gap: 8px; }
 .auth-panel .btn-row .btn { padding: 7px 11px; font-size: 12.5px; }
