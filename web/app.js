@@ -82,6 +82,10 @@ export function sortAttention(items, mode) {
   const ts = it => Date.parse(it.lastSeen) || 0;
   if (mode === 'oldest') return list.sort((a, b) => ts(a) - ts(b));
   if (mode === 'chat') return list.sort((a, b) => String(a.chatName || '').localeCompare(String(b.chatName || ''), 'zh') || ts(b) - ts(a));
+  if (mode === 'priority') {
+    const rank = it => (it.kind === 'mention' ? 2 : 0) + (it.severity === 'high' ? 1 : 0);
+    return list.sort((a, b) => rank(b) - rank(a) || ts(b) - ts(a));
+  }
   return list.sort((a, b) => ts(b) - ts(a));
 }
 
@@ -494,7 +498,7 @@ function loadPrefs() {
     const kind = localStorage.getItem(PREF.kind);
     if (kind === 'all' || kind === 'alert' || kind === 'mention') view.kind = kind;
     const sort = localStorage.getItem(PREF.sort);
-    if (sort === 'newest' || sort === 'oldest' || sort === 'chat') view.sort = sort;
+    if (sort === 'newest' || sort === 'oldest' || sort === 'chat' || sort === 'priority') view.sort = sort;
     view.grouped = localStorage.getItem(PREF.grouped) !== '0';
     view.pendingGrouped = localStorage.getItem(PREF.pendingGrouped) !== '0';
     const verdict = localStorage.getItem(PREF.pendingVerdict);
@@ -1043,7 +1047,7 @@ function renderOverview() {
 
   const attentionBox = document.getElementById('overview-attention');
   attentionBox.replaceChildren();
-  const recentAttention = sortAttention(attentionItems, 'newest').slice(0, 5);
+  const recentAttention = sortAttention(attentionItems, 'priority').slice(0, 5);
   if (!recentAttention.length) attentionBox.appendChild(emptyBox('暂无关注', '告警与 @我 会出现在这里。'));
   recentAttention.forEach(it => attentionBox.appendChild(miniCard(it, 'attention')));
 

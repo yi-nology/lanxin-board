@@ -92,8 +92,9 @@ test('filterAttention filters by kind and keyword', () => {
   assert.equal(filterAttention(items, 'alert', '审批').length, 0);
 });
 
-test('sortAttention respects newest/oldest/chat', () => {
+test('sortAttention respects priority/newest/oldest/chat', () => {
   assert.deepEqual(sortAttention(items, 'newest').map(i => i.title), ['@张易 看下', '磁盘不足', '部署失败']);
+  assert.equal(sortAttention(items, 'priority')[0].kind, 'mention');
   assert.deepEqual(sortAttention(items, 'oldest').map(i => i.title), ['部署失败', '磁盘不足', '@张易 看下']);
   const byChat = sortAttention(items, 'chat').map(i => i.chatName);
   assert.deepEqual(byChat, ['告警群', '项目群', '项目群']);
