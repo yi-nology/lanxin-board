@@ -489,6 +489,19 @@ test('grouping controls for attention, pending and activity', () => {
 });
 
 // 稳定性：请求有超时，连接失败自动重试；首屏有执行摘要，帮助入口可用。
+test('settings page has anchored sidebar navigation', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('class="settings-nav"'), 'missing settings sidebar');
+  for (const id of ['panel-auth', 'panel-sync', 'panel-llm', 'panel-config', 'panel-rules', 'panel-notify', 'panel-token', 'panel-about']) {
+    assert.ok(html.includes(`id="${id}"`), `missing settings anchor ${id}`);
+    assert.ok(html.includes(`href="#${id}"`), `missing settings nav link ${id}`);
+  }
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('initSettingsNav'), 'missing settings nav init');
+  assert.ok(src.includes('updateSettingsNavActive'), 'missing active section tracking');
+  assert.ok(src.includes('stat-icon'), 'missing decorative stat icons');
+});
+
 test('app.js has request timeout, retry and executive hero/help', () => {
   const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');

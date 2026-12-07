@@ -1133,8 +1133,8 @@ function renderOverview() {
   stats.replaceChildren(
     statCard('需要关注', counts.attention ?? attentionItems.length, `${alerts} 告警 · ${mentions} @我（已加载）`, 'attention'),
     statCard('需要回复', counts.pending ?? pendingItems.length, '私聊待回复', 'pending'),
-    statCard('上次同步', sync.lastTick ? timeAgo(sync.lastTick) : '—', sync.lastErr ? '同步异常' : '自动同步正常', ''),
-    statCard('授权剩余', left === null ? '—' : `${Math.max(0, left)} 天`, auth.needsAuth ? '需要重新授权' : 'refresh token', ''),
+    statCard('上次同步', sync.lastTick ? timeAgo(sync.lastTick) : '—', sync.lastErr ? '同步异常' : '自动同步正常', 'sync'),
+    statCard('授权剩余', left === null ? '—' : `${Math.max(0, left)} 天`, auth.needsAuth ? '需要重新授权' : 'refresh token', 'auth'),
   );
 
   const pendingBox = document.getElementById('overview-pending');
@@ -1161,6 +1161,10 @@ function renderOverview() {
 
 function statCard(label, value, sub, cls) {
   const box = el('div', `stat ${cls}`.trim());
+  const icons = { attention: '!', pending: '↩', sync: '↻', auth: '◎' };
+  const icon = el('span', 'stat-icon', icons[cls] || '·');
+  icon.setAttribute('aria-hidden', 'true');
+  box.appendChild(icon);
   box.appendChild(el('div', 'label', label));
   box.appendChild(el('div', 'value', String(value)));
   box.appendChild(el('div', 'sub', sub));
@@ -2668,9 +2672,64 @@ function connectSSE() {
   };
 }
 
+let settingsNavReady = false;
+let settingsNavState = null;
+
+// 设置页很长：侧边导航按「当前滚动位置上方最近的卡片」高亮，而不是按
+// 可见面积最大的卡片（后者在首屏会把下面的系统配置误标为当前项）。
+function updateSettingsNavActive() {
+  const state = settingsNavState;
+  if (!state) return;
+  const y = window.scrollY + 140;
+  // 同一行的卡片 top 相同：保留 DOM 中第一个（左起第一张），避免把右侧
+  // 的「总结与 LLM」误判成当前项。
+  let current = state.panels[0] && state.panels[0].id;
+  let bestTop = -Infinity;
+  for (const panel of state.panels) {
+    const top = panel.getBoundingClientRect().top + window.scrollY;
+    if (top <= y && top > bestTop + 1) {
+      bestTop = top;
+      current = panel.id || current;
+    }
+  }
+  if (!current) return;
+  state.links.forEach(a => a.classList.toggle('active', a.getAttribute('href') === `#${current}`));
+}
+
+function initSettingsNav() {
+  if (settingsNavReady) return;
+  settingsNavReady = true;
+  const nav = document.querySelector('.settings-nav');
+  if (!nav) return;
+  const links = [...nav.querySelectorAll('a[href^="#"]')];
+  const panels = [...document.querySelectorAll('#tab-settings .settings-grid > .panel')];
+  const setActive = id => links.forEach(a => a.classList.toggle('active', a.getAttribute('href') === `#${id}`));
+  links.forEach(a => {
+    a.onclick = e => {
+      e.preventDefault();
+      const id = String(a.getAttribute('href') || '').slice(1);
+      const target = document.getElementById(id);
+      if (!target) return;
+      setActive(id);
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  });
+  settingsNavState = { links, panels };
+  window.addEventListener('scroll', updateSettingsNavActive, { passive: true });
+  updateSettingsNavActive();
+}
+
 function switchTab(name, updateURL = true) {
   if (!TABS.includes(name)) name = 'overview';
+  const changed = view.tab !== name;
   view.tab = name;
+  if (changed) {
+    try {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } catch {
+      // 非浏览器环境忽略。
+    }
+  }
   document.querySelectorAll('#tabs button').forEach(b => {
     const active = b.dataset.tab === name;
     b.classList.toggle('active', active);
@@ -2706,11 +2765,13 @@ function switchTab(name, updateURL = true) {
     loadRules();
     loadConfig();
     resumeAuthFlow();
+    updateSettingsNavActive();
   }
 }
 
 function boot() {
   loadPrefs();
+  initSettingsNav();
   document.querySelectorAll('#tabs button').forEach(btn => {
     btn.onclick = () => switchTab(btn.dataset.tab);
   });

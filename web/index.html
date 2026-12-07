@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="application-name" content="lanxin-board">
 <title>蓝信关注看板</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%232563eb'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='43' font-size='33' text-anchor='middle' fill='white' font-family='PingFang SC,sans-serif'%3E%E8%93%9D%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -178,8 +178,19 @@
   </section>
 
   <section id="tab-settings" class="tab hidden">
-    <div class="settings-grid">
-      <section class="panel auth-panel">
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="设置导航">
+        <a href="#panel-auth">蓝信授权</a>
+        <a href="#panel-sync">同步</a>
+        <a href="#panel-llm">总结与 LLM</a>
+        <a href="#panel-config">系统配置</a>
+        <a href="#panel-rules">关注规则</a>
+        <a href="#panel-notify">通知</a>
+        <a href="#panel-token">访问令牌</a>
+        <a href="#panel-about">关于</a>
+      </nav>
+      <div class="settings-grid">
+      <section id="panel-auth" class="panel auth-panel">
         <div class="panel-head">
           <h2>蓝信授权</h2>
           <span id="auth-badge" class="tag tag-readonly">正常</span>
@@ -205,7 +216,7 @@
           <button id="auth-code-submit" class="btn btn-primary">兑换授权码</button>
         </div>
       </section>
-      <section class="panel">
+      <section id="panel-sync" class="panel">
         <h2>同步</h2>
         <p id="sync-status" class="setting-line">-</p>
         <p class="muted">每 2 分钟自动同步；SSE 实时推送条目变化。</p>
@@ -214,12 +225,12 @@
           <button id="scan-full" class="btn">重建 7 天基线</button>
         </div>
       </section>
-      <section class="panel">
+      <section id="panel-llm" class="panel">
         <h2>总结与 LLM</h2>
         <p id="llm-status" class="setting-line">-</p>
         <p class="muted">配置 <code>LANXIN_BOARD_LLM_KEY</code> 后重启 daemon；未配置时使用规则摘要。</p>
       </section>
-      <section class="panel config-panel">
+      <section id="panel-config" class="panel config-panel">
         <div class="panel-head">
           <h2>系统配置</h2>
           <span id="config-status" class="hint" aria-live="polite"></span>
@@ -239,7 +250,7 @@
           <span class="muted">命令行运行时先停止旧进程，再执行 <code>lanxin-board daemon</code>；用 launchd/systemd 安装的服务按对应方式重启。</span>
         </div>
       </section>
-      <section class="panel rules-panel">
+      <section id="panel-rules" class="panel rules-panel">
         <div class="panel-head">
           <h2>关注规则</h2>
           <span id="rules-status" class="hint" aria-live="polite"></span>
@@ -267,12 +278,12 @@
           </div>
         </details>
       </section>
-      <section class="panel">
+      <section id="panel-notify" class="panel">
         <h2>通知</h2>
         <label class="check-line"><input id="notify-toggle" type="checkbox"> 新待回复时发送桌面通知</label>
         <p id="notify-status" class="muted">未开启</p>
       </section>
-      <section class="panel">
+      <section id="panel-token" class="panel">
         <h2>本机访问令牌</h2>
         <p id="token-status" class="setting-line">-</p>
         <p class="muted">令牌只保存在本机浏览器 localStorage，不会上传。可从 daemon 启动输出里带 <code>#k=</code> 的链接获取，或读取 <code>~/.lanxin-board/board-token</code>。</p>
@@ -282,12 +293,13 @@
           <button id="token-clear" class="btn btn-danger">清除令牌</button>
         </div>
       </section>
-      <section class="panel">
+      <section id="panel-about" class="panel">
         <h2>关于</h2>
         <p id="version-info" class="setting-line">-</p>
         <p class="muted">本地运行，仅监听 127.0.0.1；所有消息渲染走纯文本，链接仅允许 http/https。</p>
         <p class="muted">快捷键：⌘/Ctrl+K 搜索关注 · r 刷新数据 · 回复框内 ⌘/Ctrl+Enter 发送。</p>
       </section>
+      </div>
     </div>
   </section>
 </main>
