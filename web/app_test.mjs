@@ -214,7 +214,8 @@ test('overview digest panel renders plain text and never auto-calls', () => {
   assert.ok(html.includes('id="digest-generate"'), 'missing digest button');
   assert.ok(html.includes('id="digest-copy"'), 'missing digest copy button');
   assert.ok(html.includes('id="digest-status"'), 'missing digest status line');
-  assert.ok(css.includes('.digest-content') && css.includes('white-space: pre-wrap'), 'digest text must pre-wrap');
+  assert.ok(css.includes('.digest-content'), 'missing digest styles');
+  assert.ok(src.includes('function renderDigestMarkdown'), 'digest must render structured markdown safely');
   assert.ok(src.includes("api('/api/digest'"), 'missing /api/digest call');
   assert.ok(src.includes('body: JSON.stringify({ force: Boolean(force) })'), 'missing force body');
   assert.ok(src.includes("document.getElementById('digest-generate').onclick"), 'button not wired');

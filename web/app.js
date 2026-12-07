@@ -861,6 +861,43 @@ function setStatus(text) {
 
 // 渲染日报面板。markdown 一律走 textContent（禁止 HTML 注入），保留换行
 // 交给 CSS white-space: pre-wrap；按钮/状态在加载与失败时都有明确反馈。
+// 把 LLM/规则日报的轻量 Markdown 渲染成 DOM。只创建文本节点和 http/https
+// 链接，不使用 HTML 注入；复制按钮仍复制原始 Markdown。
+function renderDigestMarkdown(container, markdown) {
+  container.replaceChildren();
+  const lines = String(markdown || '').split('\n');
+  for (const raw of lines) {
+    const line = raw.replace(/\s+$/, '');
+    if (!line.trim()) continue;
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading) {
+      const h = document.createElement(heading[1].length <= 2 ? 'h3' : 'h4');
+      appendRichText(h, heading[2]);
+      container.appendChild(h);
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+    if (bullet) {
+      const row = el('div', 'digest-item');
+      row.appendChild(el('span', 'digest-dot', '•'));
+      appendRichText(row, bullet[1]);
+      container.appendChild(row);
+      continue;
+    }
+    const numbered = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
+    if (numbered) {
+      const row = el('div', 'digest-item');
+      row.appendChild(el('span', 'digest-dot', `${numbered[1]}.`));
+      appendRichText(row, numbered[2]);
+      container.appendChild(row);
+      continue;
+    }
+    const p = el('p', 'digest-line');
+    appendRichText(p, line);
+    container.appendChild(p);
+  }
+}
+
 function renderDigest() {
   const content = document.getElementById('digest-content');
   const status = document.getElementById('digest-status');
@@ -869,7 +906,7 @@ function renderDigest() {
   if (!content || !status || !btn) return;
   if (copy) copy.disabled = !(digestResult && digestResult.markdown);
   if (digestResult) {
-    content.textContent = String(digestResult.markdown || '');
+    renderDigestMarkdown(content, digestResult.markdown);
   } else if (!digestLoading) {
     content.textContent = DIGEST_HINT;
   }
