@@ -377,6 +377,7 @@ main { max-width: 1120px; margin: 0 auto; padding: 26px 26px 72px; }
 .config-panel { grid-column: 1 / -1; }
 .config-path { font-size: 12px; word-break: break-all; margin: 4px 0 0; }
 .config-wide { grid-column: 1 / -1; }
+.config-panel .rule-field > .search { width: 100%; box-sizing: border-box; }
 .config-check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .config-check input { width: 16px; height: 16px; }
 .config-key-state { margin-top: 2px; }
