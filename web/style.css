@@ -411,7 +411,8 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
   box-shadow: 0 6px 18px rgba(16, 24, 40, .14);
 }
 .otp-label { font-size: 11px; letter-spacing: .1em; color: #b9c6d5; flex: none; }
-.otp-code { font: 650 22px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .18em; color: #fff; flex: none; }
+.otp-code { font: 650 22px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .18em; color: #fff; flex: none; background: none; border: 0; padding: 0; cursor: pointer; }
+.otp-code:hover { text-decoration: underline; text-underline-offset: 4px; }
 .otp-source { font-size: 12px; color: #b9c6d5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .otp-spacer { flex: 1; }
 .otp-remaining { font-size: 12px; color: #e2c48c; font-variant-numeric: tabular-nums; flex: none; }

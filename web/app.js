@@ -2947,6 +2947,8 @@ function boot() {
   const helpDialog = document.getElementById('help-dialog');
   const otpCopy = document.getElementById('otp-copy');
   if (otpCopy) otpCopy.onclick = copyOTPCode;
+  const otpCode = document.getElementById('otp-code');
+  if (otpCode) otpCode.onclick = copyOTPCode;
   // 认证平台通知不会进入 chats/fetch，因此不能只等同步 SSE；每 10 秒轻量
   // 轮询一次本机通知，保证新验证码能自动出现。
   setInterval(loadCodes, 10000);
@@ -3029,6 +3031,10 @@ function boot() {
       switchTab('attention');
       document.getElementById('attention-search').focus();
       return;
+    }
+    if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && String(e.key).toLowerCase() === 'c' && activeOTP(otpCodes).length) {
+      e.preventDefault();
+      copyOTPCode();
     }
     if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && String(e.key).toLowerCase() === 'r') {
       e.preventDefault();
