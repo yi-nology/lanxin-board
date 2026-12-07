@@ -1001,13 +1001,15 @@ function renderOverviewHero() {
   const attention = Number(state.counts && state.counts.attention) || attentionItems.length || 0;
   const pending = Number(state.counts && state.counts.pending) || pendingItems.length || 0;
   const groups = new Set(attentionItems.map(i => i.chatID || i.chatName).filter(Boolean)).size;
+  const mentions = attentionItems.filter(i => i.kind === 'mention').length;
+  const mentionText = mentions ? `，其中 ${mentions} 条 @我` : '';
   const hour = new Date().getHours();
   const greeting = hour < 11 ? '早上好' : hour < 13 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
   const who = state.auth && state.auth.name ? `，${state.auth.name}` : '';
   let title;
   if (!attention && !pending) title = `${greeting}${who}，暂时没有需要处理的事`;
-  else if (attention && pending) title = `${greeting}${who}，${groups || '若干'} 个群有 ${attention} 条关注，${pending} 条待回复`;
-  else if (attention) title = `${greeting}${who}，${groups || '若干'} 个群有 ${attention} 条关注`;
+  else if (attention && pending) title = `${greeting}${who}，${groups || '若干'} 个群有 ${attention} 条关注${mentionText}，${pending} 条待回复`;
+  else if (attention) title = `${greeting}${who}，${groups || '若干'} 个群有 ${attention} 条关注${mentionText}`;
   else title = `${greeting}${who}，有 ${pending} 条待回复`;
   const sync = state.sync && state.sync.lastTick;
   const sub = sync

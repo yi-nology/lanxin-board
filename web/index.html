@@ -178,16 +178,6 @@
 
   <section id="tab-settings" class="tab hidden">
     <div class="settings-grid">
-      <section class="panel">
-        <h2>本机访问令牌</h2>
-        <p id="token-status" class="setting-line">-</p>
-        <p class="muted">令牌只保存在本机浏览器 localStorage，不会上传。可从 daemon 启动输出里带 <code>#k=</code> 的链接获取，或读取 <code>~/.lanxin-board/board-token</code>。</p>
-        <div class="btn-row">
-          <input id="token-input" class="search token-input" type="password" placeholder="粘贴 board-token" autocomplete="off" aria-label="本机访问令牌">
-          <button id="token-save" class="btn btn-primary">保存并重载</button>
-          <button id="token-clear" class="btn btn-danger">清除令牌</button>
-        </div>
-      </section>
       <section class="panel auth-panel">
         <div class="panel-head">
           <h2>蓝信授权</h2>
@@ -260,6 +250,16 @@
         <h2>通知</h2>
         <label class="check-line"><input id="notify-toggle" type="checkbox"> 新待回复时发送桌面通知</label>
         <p id="notify-status" class="muted">未开启</p>
+      </section>
+      <section class="panel">
+        <h2>本机访问令牌</h2>
+        <p id="token-status" class="setting-line">-</p>
+        <p class="muted">令牌只保存在本机浏览器 localStorage，不会上传。可从 daemon 启动输出里带 <code>#k=</code> 的链接获取，或读取 <code>~/.lanxin-board/board-token</code>。</p>
+        <div class="btn-row">
+          <input id="token-input" class="search token-input" type="password" placeholder="粘贴 board-token" autocomplete="off" aria-label="本机访问令牌">
+          <button id="token-save" class="btn btn-primary">保存并重载</button>
+          <button id="token-clear" class="btn btn-danger">清除令牌</button>
+        </div>
       </section>
       <section class="panel">
         <h2>关于</h2>
