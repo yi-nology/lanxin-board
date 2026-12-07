@@ -31,6 +31,7 @@ max_age: 72h
 # follow_chat_members:
 #   - chat: '^重要客户群$'
 #     members: ['王总', '李经理']
+# follow_apps: ['统一安全认证平台', '流水线机器人']
 
 # 全局静音：命中后不新建 alert/mention/follow/pending（已有条目仍可正常化解）。
 # 例：mute_chats: ['^【观测-告警】']、mute_senders: ['^CI 机器人$']

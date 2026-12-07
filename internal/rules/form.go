@@ -21,6 +21,7 @@ type Form struct {
 	FollowSenders     []string           `json:"follow_senders"`
 	FollowChats       []string           `json:"follow_chats"`
 	FollowChatMembers []FollowMemberRule `json:"follow_chat_members"`
+	FollowApps        []string           `json:"follow_apps"`
 	Pending           PendingRules       `json:"pending"`
 	Activity          ActivityRules      `json:"activity"`
 }
@@ -46,6 +47,7 @@ func FormFromConfig(cfg Config) Form {
 		FollowSenders:     copyList(cfg.FollowSenders),
 		FollowChats:       copyList(cfg.FollowChats),
 		FollowChatMembers: append([]FollowMemberRule{}, cfg.FollowChatMembers...),
+		FollowApps:        copyList(cfg.FollowApps),
 		Pending: PendingRules{
 			SenderDeny: copyList(cfg.Pending.SenderDeny),
 			TextDeny:   copyList(cfg.Pending.TextDeny),
@@ -78,6 +80,7 @@ func (f Form) Apply(cfg *Config) {
 	cfg.FollowSenders = copyList(f.FollowSenders)
 	cfg.FollowChats = copyList(f.FollowChats)
 	cfg.FollowChatMembers = append([]FollowMemberRule(nil), f.FollowChatMembers...)
+	cfg.FollowApps = copyList(f.FollowApps)
 	cfg.Pending.SenderDeny = copyList(f.Pending.SenderDeny)
 	cfg.Pending.TextDeny = copyList(f.Pending.TextDeny)
 	cfg.Activity.ExcludeChats = copyList(f.Activity.ExcludeChats)

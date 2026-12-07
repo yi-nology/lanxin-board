@@ -74,6 +74,14 @@
       </div>
       <div id="digest-content" class="digest-content">点击「生成总结」让 AI 汇总当前待办；未配置 LLM 时自动使用规则摘要。</div>
     </section>
+    <section id="app-messages-panel" class="panel hidden">
+      <div class="panel-head">
+        <h2>关注的应用</h2>
+        <span id="app-messages-count" class="hint"></span>
+      </div>
+      <p class="muted">来自本机通知中心，只显示「关注的应用」；不写库、不送 LLM。</p>
+      <div id="app-messages-list" class="app-message-list"></div>
+    </section>
     <div class="overview-grid">
       <section class="panel">
         <div class="panel-head">
@@ -108,6 +116,7 @@
         <button data-kind="all" class="chip active" aria-pressed="true">全部 <span id="count-all"></span></button>
         <button data-kind="mention" class="chip" aria-pressed="false">@我 <span id="count-mention"></span></button>
         <button data-kind="follow" class="chip" aria-pressed="false">关注 <span id="count-follow"></span></button>
+        <button data-kind="app" class="chip" aria-pressed="false">应用 <span id="count-app"></span></button>
         <button data-kind="alert" class="chip" aria-pressed="false">告警 <span id="count-alert"></span></button>
       </div>
       <input id="attention-search" class="search" type="search" placeholder="搜索会话或内容…" aria-label="搜索关注条目">

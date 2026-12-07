@@ -53,6 +53,7 @@ AI 客户端可通过 MCP `lanxin_rules`（get/set/reset，set/reset 必须 conf
 | `follow_senders` | 关注的人：这些发送人的消息进入「关注」条目（任何会话） |
 | `follow_chats` | 关注的群：这些会话的全部发言进入「关注」条目 |
 | `follow_chat_members` | 群内关注成员：`[{chat, members}]`，只在指定群关注指定发送人 |
+| `follow_apps` | 关注的应用/机器人：匹配会话名/ID 或发送人，生成「应用」条目 |
 | `mute_chats` | 全局静音：这些会话不新建 alert/mention/follow/pending |
 | `mute_senders` | 全局静音：这些发送人不新建关注/待回复 |
 | `mute_patterns` | 全局静音：正文命中不新建关注/待回复 |
@@ -69,7 +70,11 @@ AI 客户端可通过 MCP `lanxin_rules`（get/set/reset，set/reset 必须 conf
 ### 关注对象的语义
 
 `follow_senders`、`follow_chats`、`follow_chat_members` 命中后创建
-`kind=follow` 的「关注」条目，和告警、@我 并列显示在关注页；可单独筛选。
+`kind=follow` 的「关注」条目；`follow_apps` 创建 `kind=app` 的「应用」条目。
+两者都和告警、@我 并列显示在关注页，可分别筛选。macOS 下概览页还会显示
+「关注的应用」通知面板，直接从本机通知中心读取关注应用的通知（只读、不落库），
+用于覆盖统一认证平台这类不进入 `chats/fetch` 的应用/公众号消息。关注应用的消息优先于
+告警/@我 归类，避免同一条消息出现两次。
 已命中告警/@我 的消息不会重复创建关注条目；本人回复后关注条目自动完成。
 全局 `mute_*` 优先于关注。`follow_chats` 关注整个群时消息量可能很大，建议
 在忙群使用 `follow_chat_members` 只关注关键成员。
@@ -80,6 +85,7 @@ follow_chats: ['^重要客户群$']
 follow_chat_members:
   - chat: '^客户项目群$'
     members: ['王总', '李经理']
+follow_apps: ['统一安全认证平台', '流水线机器人']
 ```
 
 ### 静音的语义

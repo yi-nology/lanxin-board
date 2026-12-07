@@ -33,6 +33,14 @@ type Code struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
+// AppNotification 是一条蓝信应用通知（标题 + 正文），用于页面上的
+// 「关注的应用」消息流。只从本机通知库读取，不持久化。
+type AppNotification struct {
+	Title      string    `json:"title"`
+	Body       string    `json:"body"`
+	ReceivedAt time.Time `json:"received_at"`
+}
+
 // Extract 从一条文本中提取验证码和有效期。没有上下文（登录/验证/认证/
 // 校验）时不提取，避免把普通聊天里的“验证码 1234”误报成登录码。
 func Extract(text string, at, now time.Time) (string, time.Time, bool) {

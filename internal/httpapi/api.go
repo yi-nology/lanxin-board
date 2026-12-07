@@ -85,6 +85,7 @@ func (a *API) Register(h *server.Hertz) {
 	api := h.Group("/api", a.authMW())
 	api.GET("/state", a.getState)
 	api.GET("/codes", a.getCodes)
+	api.GET("/app-messages", a.getAppMessages)
 	api.GET("/items", a.getItems)
 	api.GET("/items/:id/context", a.getItemContext)
 	api.GET("/activity", a.getActivity)
@@ -528,6 +529,16 @@ func (a *API) getCodes(ctx context.Context, c *app.RequestContext) {
 		codes = []otp.Code{}
 	}
 	mw.SuccessResp(c, map[string]any{"codes": codes})
+}
+
+// getAppMessages 返回「关注的应用」的最近本机通知；只读，不落库。
+func (a *API) getAppMessages(ctx context.Context, c *app.RequestContext) {
+	messages, err := a.svc.AppMessages(ctx)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	mw.SuccessResp(c, map[string]any{"messages": messages})
 }
 
 // getConfig 返回 config.yaml 的完整可编辑视图；LLM key 只返回环境变量名与

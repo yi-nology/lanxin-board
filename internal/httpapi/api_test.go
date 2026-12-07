@@ -145,6 +145,15 @@ func TestContactSearchUnsupportedSource(t *testing.T) {
 	}
 }
 
+func TestAppMessagesAPIEmptyShape(t *testing.T) {
+	_, h := newTestAPI(t)
+	w := doReq(h, http.MethodGet, "/api/app-messages", nil,
+		ut.Header{Key: "X-Board-Token", Value: testToken})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"messages":[]`) {
+		t.Fatalf("app messages: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestCodesAPIEmptyShape(t *testing.T) {
 	_, h := newTestAPI(t)
 	w := doReq(h, http.MethodGet, "/api/codes", nil,
@@ -1274,7 +1283,7 @@ func TestRulesFormAPI(t *testing.T) {
 		!strings.Contains(w.Body.String(), `"pending"`) || !strings.Contains(w.Body.String(), `"follow_chat_members"`) {
 		t.Fatalf("rules form: code=%d body=%s", w.Code, w.Body.String())
 	}
-	body := `{"mute_chats":["^噪音"],"follow_senders":["张总"],"follow_chats":["^重要群$"],"follow_chat_members":[{"chat":"^客户群$","members":["王总"]}],"pending":{"sender_deny":["^noreply$"],"text_deny":["广告"]},"activity":{"exclude_patterns":["^心跳"]}}`
+	body := `{"mute_chats":["^噪音"],"follow_senders":["张总"],"follow_chats":["^重要群$"],"follow_chat_members":[{"chat":"^客户群$","members":["王总"]}],"follow_apps":["流水线机器人"],"pending":{"sender_deny":["^noreply$"],"text_deny":["广告"]},"activity":{"exclude_patterns":["^心跳"]}}`
 	w = jsonReq(h, http.MethodPut, "/api/rules/form", body, token)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"saved":true`) {
 		t.Fatalf("save form: code=%d body=%s", w.Code, w.Body.String())
@@ -1282,7 +1291,7 @@ func TestRulesFormAPI(t *testing.T) {
 	w = doReq(h, http.MethodGet, "/api/rules", nil, token)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "mute_chats") ||
 		!strings.Contains(w.Body.String(), "心跳") || !strings.Contains(w.Body.String(), "follow_chat_members") ||
-		!strings.Contains(w.Body.String(), "王总") {
+		!strings.Contains(w.Body.String(), "王总") || !strings.Contains(w.Body.String(), "流水线机器人") {
 		t.Fatalf("form yaml readback: code=%d body=%s", w.Code, w.Body.String())
 	}
 	w = jsonReq(h, http.MethodPut, "/api/rules/form", `{"mute_chats":["["]}`, token)

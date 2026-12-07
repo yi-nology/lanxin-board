@@ -74,6 +74,7 @@ test('kindLabel maps known kinds to Chinese labels', () => {
   assert.equal(kindLabel('alert'), '告警');
   assert.equal(kindLabel('mention'), '@我');
   assert.equal(kindLabel('follow'), '关注');
+  assert.equal(kindLabel('app'), '应用');
   assert.equal(kindLabel('pending'), '待回复');
   assert.equal(kindLabel('other'), 'other');
 });
@@ -355,12 +356,16 @@ test('follow objects are configurable from the rules form', () => {
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('data-kind="follow"'), 'missing follow attention filter');
   const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-  for (const field of ['follow_senders', 'follow_chats', 'follow_chat_members']) {
+  for (const field of ['follow_senders', 'follow_chats', 'follow_chat_members', 'follow_apps']) {
     assert.ok(src.includes(`['${field}']`), `missing rule field ${field}`);
   }
   assert.ok(src.includes('renderFollowMemberField'), 'missing group-member editor');
   assert.ok(src.includes("api('/api/items?kind=follow&state=new')"), 'follow items not loaded');
+  assert.ok(src.includes("api('/api/items?kind=app&state=new')"), 'app items not loaded');
+  assert.ok(src.includes("api('/api/app-messages'"), 'missing app messages API');
+  assert.ok(src.includes('app-messages-panel'), 'missing app messages panel');
   assert.ok(src.includes('tag-follow'), 'missing follow tag');
+  assert.ok(src.includes('tag-app'), 'missing app tag');
 });
 
 test('regexpEscape anchors chat IDs safely', () => {
@@ -393,7 +398,7 @@ test('app.js wires grouped attention, batch dismiss, prefs and shortcuts', () =>
   assert.ok(src.includes('grouped: true'), 'grouped default missing');
   assert.ok(src.includes('${alerts} 告警'), 'group header missing alert count');
   assert.ok(src.includes('${mentions} @我'), 'group header missing mention count');
-  assert.ok(src.includes('@我/关注优先'), 'grouped attention must prioritize mentions/follows');
+  assert.ok(src.includes('@我/关注/应用优先'), 'grouped attention must prioritize mentions/follows/apps');
 });
 
 test('app.js wires toasts, notifications, LLM status and MCP resources', () => {

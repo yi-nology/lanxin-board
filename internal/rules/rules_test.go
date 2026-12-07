@@ -1126,9 +1126,10 @@ func TestFormPreservesAdvancedConfig(t *testing.T) {
 		MuteChats:         []string{"^噪音"},
 		FollowChats:       []string{"^重要群$"},
 		FollowChatMembers: []FollowMemberRule{{Chat: "^客户群$", Members: []string{"王总"}}},
+		FollowApps:        []string{"流水线机器人"},
 	}
 	form := FormFromConfig(cfg)
-	if len(form.FollowChats) != 1 || len(form.FollowChatMembers) != 1 {
+	if len(form.FollowChats) != 1 || len(form.FollowChatMembers) != 1 || len(form.FollowApps) != 1 {
 		t.Fatalf("follow form fields missing: %+v", form)
 	}
 	form.FollowChatMembers = []FollowMemberRule{{Chat: "^客户群$", Members: []string{"李总"}}}
@@ -1145,8 +1146,9 @@ func TestFormPreservesAdvancedConfig(t *testing.T) {
 	if len(cfg.Activity.ExcludePatterns) != 1 || cfg.Activity.ExcludePatterns[0] != "^心跳" {
 		t.Fatalf("nested form field: %+v", cfg.Activity)
 	}
-	if len(cfg.FollowChatMembers) != 1 || cfg.FollowChatMembers[0].Members[0] != "李总" {
-		t.Fatalf("follow member form field: %+v", cfg.FollowChatMembers)
+	if len(cfg.FollowChatMembers) != 1 || cfg.FollowChatMembers[0].Members[0] != "李总" ||
+		len(cfg.FollowApps) != 1 || cfg.FollowApps[0] != "流水线机器人" {
+		t.Fatalf("follow form fields: %+v apps=%v", cfg.FollowChatMembers, cfg.FollowApps)
 	}
 	b, err := MarshalConfig(cfg)
 	if err != nil || !strings.Contains(string(b), "max_age: 48h") {
@@ -1229,5 +1231,55 @@ func TestFollowSendersChatsAndMembers(t *testing.T) {
 	}
 	if st.items["follow:follow-member"].State != store.StateDone {
 		t.Fatalf("follow item state=%s, want done", st.items["follow:follow-member"].State)
+	}
+}
+
+func TestFollowAppsCreateAppItems(t *testing.T) {
+	cfg, err := defaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.FollowApps = []string{"流水线机器人"}
+	e, err := New(cfg, "张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newFake()
+	ctx := context.Background()
+	m := msg("g1", true, false, "流水线机器人", "构建完成，耗时 2 分钟")
+	m.ChatName = "构建通知"
+	m.Key = "app-1"
+	if _, err := e.HandleMessage(ctx, st, m); err != nil {
+		t.Fatal(err)
+	}
+	it := st.items["app:app-1"]
+	if it.Kind != "app" || !strings.Contains(it.Title, "流水线机器人") {
+		t.Fatalf("app item=%+v", it)
+	}
+
+	// 关注应用的消息即使命中告警词，也只生成 app 条目，不再生成 alert。
+	m = msg("g1", true, false, "流水线机器人", "❌ 失败 部署")
+	m.ChatName = "构建通知"
+	m.Key = "app-alert"
+	if _, err := e.HandleMessage(ctx, st, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.items["app:app-alert"]; !ok {
+		t.Fatal("app message should create app item")
+	}
+	if len(st.items) != 2 {
+		t.Fatalf("unexpected duplicate items: %+v", st.items)
+	}
+
+	// 本人回复后 app 条目完成。
+	self := msg("g1", true, true, "张易", "收到")
+	self.ChatName = "构建通知"
+	self.Key = "app-self"
+	self.SendTime = m.SendTime.Add(time.Minute)
+	if _, err := e.HandleMessage(ctx, st, self); err != nil {
+		t.Fatal(err)
+	}
+	if st.items["app:app-1"].State != store.StateDone {
+		t.Fatalf("app state=%s", st.items["app:app-1"].State)
 	}
 }

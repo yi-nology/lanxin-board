@@ -59,6 +59,7 @@ type Config struct {
 	FollowSenders     []string           `yaml:"follow_senders" json:"follow_senders"`
 	FollowChats       []string           `yaml:"follow_chats" json:"follow_chats"`
 	FollowChatMembers []FollowMemberRule `yaml:"follow_chat_members" json:"follow_chat_members"`
+	FollowApps        []string           `yaml:"follow_apps" json:"follow_apps"`
 
 	Pending  PendingRules  `yaml:"pending"`
 	Activity ActivityRules `yaml:"activity"`
@@ -121,6 +122,7 @@ type Engine struct {
 	followSenderRe          *regexp.Regexp
 	followChatRe            *regexp.Regexp
 	followMemberRules       []followMemberRule
+	followAppRe             *regexp.Regexp
 	pendingSenderDenyRe     *regexp.Regexp
 	pendingTextDenyRe       *regexp.Regexp
 	activityChatExcludeRe   *regexp.Regexp
@@ -285,6 +287,10 @@ func New(cfg Config, meName string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	followAppRe, err := compileNamed("follow_apps", cfg.FollowApps)
+	if err != nil {
+		return nil, err
+	}
 	followMemberRules := make([]followMemberRule, 0, len(cfg.FollowChatMembers))
 	for i, rule := range cfg.FollowChatMembers {
 		if strings.TrimSpace(rule.Chat) == "" {
@@ -342,6 +348,7 @@ func New(cfg Config, meName string) (*Engine, error) {
 		followSenderRe:          followSenderRe,
 		followChatRe:            followChatRe,
 		followMemberRules:       followMemberRules,
+		followAppRe:             followAppRe,
 		pendingSenderDenyRe:     pendingSenderDenyRe,
 		pendingTextDenyRe:       pendingTextDenyRe,
 		activityChatExcludeRe:   activityChatExcludeRe,
@@ -368,7 +375,7 @@ func New(cfg Config, meName string) (*Engine, error) {
 func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Message) ([]string, error) {
 	var changed []string
 	if m.SenderIsMe {
-		items, err := st.OpenItemsForChatKinds(ctx, m.ChatID, []string{"pending", "mention", "follow"})
+		items, err := st.OpenItemsForChatKinds(ctx, m.ChatID, []string{"pending", "mention", "follow", "app"})
 		if err != nil {
 			return nil, err
 		}
@@ -388,7 +395,7 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 				if ok, _ := st.SetItemState(ctx, it.ID, store.StateResolved, "auto:replied", m.SendTime); ok {
 					changed = append(changed, it.ID)
 				}
-			case it.Kind == "follow":
+			case it.Kind == "follow", it.Kind == "app":
 				if ok, _ := st.SetItemState(ctx, it.ID, store.StateDone, "auto:replied", m.SendTime); ok {
 					changed = append(changed, it.ID)
 				}
@@ -404,7 +411,8 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 	// @我 等其他规则照常执行。
 	resolveOnly := resolveMatch && !alertByText
 
-	alertHit := e.isAlert(m) && !resolveOnly
+	appHit := !resolveOnly && strings.TrimSpace(m.Text) != "" && e.appFollowed(m)
+	alertHit := !appHit && e.isAlert(m) && !resolveOnly
 	if alertHit {
 		id, corr, err := e.alertTarget(ctx, st, m)
 		if err != nil {
@@ -472,7 +480,7 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 		}
 	}
 
-	mentionHit := m.IsGroup && e.mentionAllowed(m) && e.mentionRe.MatchString(m.Text)
+	mentionHit := !appHit && m.IsGroup && e.mentionAllowed(m) && e.mentionRe.MatchString(m.Text)
 	if mentionHit {
 		id := "mention:" + m.Key
 		it := store.Item{
@@ -487,7 +495,31 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 		changed = append(changed, id)
 	}
 
-	if !alertHit && !mentionHit && !resolveOnly && !m.SenderIsMe &&
+	if appHit {
+		id := "app:" + m.Key
+		cur, err := st.GetItem(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if cur == nil {
+			title := headline(m.Text)
+			if m.Sender != "" {
+				title = m.Sender + "：" + title
+			}
+			it := store.Item{
+				ID: id, Kind: "app", ChatID: m.ChatID, ChatName: m.ChatName, IsGroup: m.IsGroup,
+				Title: title, Snippet: snippet(m.Text), Severity: "normal",
+				Count: 1, FirstSeen: m.SendTime, LastSeen: m.SendTime,
+				State: store.StateNew, MsgKeys: []string{m.Key},
+			}
+			if err := st.UpsertItem(ctx, it); err != nil {
+				return nil, err
+			}
+			changed = append(changed, id)
+		}
+	}
+
+	if !appHit && !alertHit && !mentionHit && !resolveOnly && !m.SenderIsMe &&
 		strings.TrimSpace(m.Text) != "" && e.followed(m) {
 		id := "follow:" + m.Key
 		cur, err := st.GetItem(ctx, id)
@@ -629,6 +661,20 @@ func (e *Engine) followed(m store.Message) bool {
 		}
 	}
 	return false
+}
+
+// MatchesFollowApp 判断一段应用通知文本是否命中「关注的应用」。用于
+// 通知中心里的应用消息（不在 messages 表，无法走 HandleMessage）。
+func (e *Engine) MatchesFollowApp(text string) bool {
+	return e != nil && e.followAppRe != nil && e.followAppRe.MatchString(text)
+}
+
+// appFollowed 判断消息是否来自「关注的应用」：匹配会话名/ID 或发送人。
+func (e *Engine) appFollowed(m store.Message) bool {
+	if e.muted(m) || e.followAppRe == nil {
+		return false
+	}
+	return chatMatches(e.followAppRe, m) || matchesAny(e.followAppRe, m.Sender)
 }
 
 func (e *Engine) alertAllowed(m store.Message) bool {

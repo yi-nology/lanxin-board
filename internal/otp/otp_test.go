@@ -70,3 +70,17 @@ func TestFromMessagesAndMerge(t *testing.T) {
 		t.Fatalf("merge should keep newest: %+v", merged)
 	}
 }
+
+func TestNotificationTitleBody(t *testing.T) {
+	title, body := notificationTitleBody([]string{
+		"验证码：028356，您正在登录统一安全认证平台，请在5分钟内进行验证。",
+		"统一安全认证平台",
+		"验证码：028356，您正在登录统一安全认证平台，请在5分钟内进行验证。",
+	})
+	if title != "统一安全认证平台" || body != "验证码：028356，您正在登录统一安全认证平台，请在5分钟内进行验证。" {
+		t.Fatalf("title=%q body=%q", title, body)
+	}
+	if title, body := notificationTitleBody([]string{"只有正文"}); title != "蓝信通知" || body != "只有正文" {
+		t.Fatalf("single: title=%q body=%q", title, body)
+	}
+}

@@ -188,11 +188,15 @@ func (s *Service) State(ctx context.Context) (StateDTO, error) {
 	if err != nil {
 		return StateDTO{}, err
 	}
+	app, err := s.st.CountItems(ctx, "app", store.StateNew)
+	if err != nil {
+		return StateDTO{}, err
+	}
 	return StateDTO{
 		Items:            open,
 		Auth:             s.AuthStatus(),
 		Sync:             s.SyncStatus(),
-		Counts:           Counts{Attention: int(alert + mention + follow), Pending: int(pending)},
+		Counts:           Counts{Attention: int(alert + mention + follow + app), Pending: int(pending)},
 		ActivityFiltered: s.ActivityFiltered(),
 	}, nil
 }
@@ -387,9 +391,9 @@ func (s *Service) ItemAction(ctx context.Context, id, action, origin string) err
 	return nil
 }
 
-// attentionKinds 是批量忽略允许的 kind：只清关注（告警/@我/关注对象）。
+// attentionKinds 是批量忽略允许的 kind：只清关注（告警/@我/关注对象/应用）。
 // pending 不在范围内——待回复必须逐条处理，批量忽略会把需要回复的事项静默吞掉。
-var attentionKinds = []string{"alert", "mention", "follow"}
+var attentionKinds = []string{"alert", "mention", "follow", "app"}
 
 // DismissBatch 批量忽略某会话下的关注条目（alert/mention/follow），返回实际变更
 // 的条目数。重复调用返回 0（SetItemState 只统计真实状态变化，幂等）。
@@ -417,7 +421,7 @@ func (s *Service) DismissBatch(ctx context.Context, chatID string, kinds []strin
 	for _, k := range kinds {
 		k = strings.TrimSpace(k)
 		if _, ok := allowed[k]; !ok {
-			return 0, bizerr.NewBadRequestError("kinds 只支持 alert/mention/follow（收到 " + k + "）")
+			return 0, bizerr.NewBadRequestError("kinds 只支持 alert/mention/follow/app（收到 " + k + "）")
 		}
 		if _, dup := selected[k]; dup {
 			continue
