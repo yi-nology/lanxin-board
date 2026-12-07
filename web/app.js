@@ -767,10 +767,19 @@ async function loadMcp() {
 
 // 复制按钮只在配置可用时启用：加载中/出错时禁用，避免点了没有任何反应。
 function updateMcpCopy() {
-  const btn = document.getElementById('mcp-copy');
-  if (!btn) return;
-  btn.disabled = mcpLoading || !mcpInfo || Boolean(mcpInfo.error);
+  const disabled = mcpLoading || !mcpInfo || Boolean(mcpInfo.error);
+  for (const id of ['mcp-copy', 'mcp-cli-copy']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = disabled;
+  }
 }
+
+const MCP_TOOL_GROUPS = [
+  { title: '看板读取', names: ['lanxin_state', 'lanxin_attention', 'lanxin_pending', 'lanxin_activity', 'lanxin_search', 'lanxin_chats', 'lanxin_chat_history', 'lanxin_item_context', 'lanxin_health'] },
+  { title: '总结与分诊', names: ['lanxin_digest', 'lanxin_llm_digest', 'lanxin_triage', 'lanxin_suggest_reply'] },
+  { title: '标记与操作', names: ['lanxin_refresh', 'lanxin_dismiss', 'lanxin_dismiss_chat', 'lanxin_item_action'] },
+  { title: '发送', names: ['lanxin_reply'] },
+];
 
 function renderMcp() {
   updateMcpCopy();
@@ -815,15 +824,35 @@ function renderMcp() {
   const list = Array.isArray(info.tools) ? info.tools : [];
   document.getElementById('mcp-tool-count').textContent = `${list.length} 个工具`;
   tools.replaceChildren();
-  for (const t of list) {
-    const card = el('div', 'tool-card');
-    const head = el('div', 'tool-head');
-    head.appendChild(el('code', 'tool-name', t.name || ''));
-    head.appendChild(tag(t.read_only ? '只读' : t.destructive ? '危险' : '低危', t.read_only ? 'tag-readonly' : t.destructive ? 'tag-danger' : 'tag-write'));
-    card.appendChild(head);
-    card.appendChild(el('p', 'tool-desc', t.description || ''));
-    tools.appendChild(card);
+  const byName = new Map(list.map(t => [t.name, t]));
+  const used = new Set();
+  const appendToolGroup = (title, items) => {
+    const show = items.filter(Boolean);
+    if (!show.length) return;
+    show.forEach(t => used.add(t.name));
+    const group = el('section', 'tool-group');
+    const head = el('div', 'tool-group-head');
+    head.appendChild(el('strong', 'tool-group-title', title));
+    head.appendChild(el('span', 'muted', `${show.length} 个`));
+    group.appendChild(head);
+    const grid = el('div', 'tool-list');
+    for (const t of show) {
+      const card = el('div', 'tool-card');
+      const cardHead = el('div', 'tool-head');
+      cardHead.appendChild(el('code', 'tool-name', t.name || ''));
+      cardHead.appendChild(tag(t.read_only ? '只读' : t.destructive ? '危险' : '低危', t.read_only ? 'tag-readonly' : t.destructive ? 'tag-danger' : 'tag-write'));
+      card.appendChild(cardHead);
+      card.appendChild(el('p', 'tool-desc', t.description || ''));
+      grid.appendChild(card);
+    }
+    group.appendChild(grid);
+    tools.appendChild(group);
+  };
+  for (const group of MCP_TOOL_GROUPS) {
+    appendToolGroup(group.title, group.names.map(name => byName.get(name)));
   }
+  const rest = list.filter(t => !used.has(t.name));
+  if (rest.length) appendToolGroup('其他', rest);
   const promptList = Array.isArray(info.prompts) ? info.prompts : [];
   document.getElementById('mcp-prompt-count').textContent = `${promptList.length} 个提示词`;
   prompts.replaceChildren();
@@ -888,6 +917,7 @@ function renderOTP() {
   const active = activeOTP(otpCodes);
   if (!active.length) {
     bar.classList.add('hidden');
+    document.documentElement.style.setProperty('--otp-bar-h', '0px');
     stopOTPTimer();
     return;
   }
@@ -902,6 +932,7 @@ function renderOTP() {
   }
   if (remaining) remaining.textContent = `剩余 ${otpRemaining(current.expires_at)}`;
   bar.classList.remove('hidden');
+  document.documentElement.style.setProperty('--otp-bar-h', `${bar.offsetHeight}px`);
   if (!otpTimer) {
     otpTimer = setInterval(() => {
       const live = activeOTP(otpCodes);
@@ -939,8 +970,11 @@ function copyOTPCode() {
 
 function syncTopbarHeight() {
   const bar = document.querySelector('.topbar');
-  if (!bar) return;
-  document.documentElement.style.setProperty('--topbar-h', `${bar.offsetHeight}px`);
+  if (bar) document.documentElement.style.setProperty('--topbar-h', `${bar.offsetHeight}px`);
+  const otp = document.getElementById('otp-bar');
+  if (otp) {
+    document.documentElement.style.setProperty('--otp-bar-h', otp.classList.contains('hidden') ? '0px' : `${otp.offsetHeight}px`);
+  }
 }
 
 async function copyText(text, btn) {
@@ -1388,9 +1422,16 @@ export function groupAttentionByChat(items) {
   return [...map.values()].sort((a, b) => (Date.parse(b.latest) || 0) - (Date.parse(a.latest) || 0));
 }
 
+function groupAvatar(name) {
+  const avatar = el('span', 'group-avatar', contactInitial(name));
+  avatar.style.setProperty('--avatar-hue', String(contactHue(name)));
+  return avatar;
+}
+
 function attentionGroupCard(g) {
   const wrap = el('section', 'group-card');
   const head = el('div', 'group-head');
+  head.appendChild(groupAvatar(g.chatName));
   head.appendChild(el('div', 'group-title', g.chatName));
   head.appendChild(tag(g.isGroup ? '群聊' : '私聊', 'tag-group'));
   const alerts = g.items.filter(i => i.kind === 'alert').length;
@@ -1600,6 +1641,7 @@ function renderPending() {
 function pendingGroupCard(g) {
   const wrap = el('section', 'group-card pending-group');
   const head = el('div', 'group-head');
+  head.appendChild(groupAvatar(g.chatName));
   head.appendChild(el('div', 'group-title', g.chatName));
   head.appendChild(tag(g.isGroup ? '群聊' : '私聊', 'tag-group'));
   head.appendChild(tag(`${g.items.length} 条`, 'tag-count'));
@@ -1908,9 +1950,8 @@ function renderActivity() {
     renderActivitySearch(list, hint, more, q);
     return;
   }
-  hint.textContent = [state.activityFiltered ? '动态已按 rules.yaml 的 activity 规则过滤' : '', activityChatHint()]
-    .filter(Boolean).join(' · ');
   if (activity === null) {
+    hint.textContent = '最近 2 天消息';
     list.replaceChildren(el('div', 'muted', '加载中…'));
     return;
   }
@@ -1919,6 +1960,11 @@ function renderActivity() {
     return;
   }
   const filtered = filterActivityChat(activity);
+  hint.textContent = [
+    state.activityFiltered ? '动态已按 rules.yaml 的 activity 规则过滤' : '',
+    activityChatHint(),
+    `最近 2 天 · ${filtered.length} 条消息`,
+  ].filter(Boolean).join(' · ');
   const shown = filtered.slice(0, view.activityLimit);
   list.replaceChildren();
   if (!shown.length) {
@@ -2009,15 +2055,45 @@ async function runActivitySearch(q) {
   }
 }
 
+function openActivityChat(m) {
+  switchTab('contacts');
+  openContact({
+    chatID: m.chatID,
+    chatName: m.chatName,
+    isGroup: m.isGroup,
+    messageCount: 0,
+    lastMessage: m.sendTime,
+    lastText: m.text || '',
+  });
+}
+
 function messageCard(m) {
-  const card = el('article', 'card');
-  const meta = el('div', 'msg-meta');
-  meta.appendChild(el('span', 'msg-sender', m.sender || '未知发送人'));
-  meta.appendChild(el('span', null, m.chatName || ''));
-  meta.appendChild(el('span', null, timeAgo(m.sendTime)));
-  meta.appendChild(el('span', null, fmtTime(m.sendTime)));
-  card.appendChild(meta);
-  card.appendChild(textBlock(m.text || '[非文本消息]', 'card-snippet', 5));
+  const card = el('article', 'activity-card');
+  const who = m.sender || m.chatName || '?';
+  const avatar = el('span', 'activity-avatar', contactInitial(who));
+  avatar.style.setProperty('--avatar-hue', String(contactHue(who)));
+  card.appendChild(avatar);
+  const body = el('div', 'activity-body');
+  const head = el('div', 'activity-head');
+  head.appendChild(el('span', 'activity-sender', m.sender || '未知发送人'));
+  if (m.chatName) {
+    head.appendChild(el('span', 'activity-chat', m.chatName));
+    if (m.isGroup) head.appendChild(tag('群', 'tag-group'));
+  }
+  const time = el('span', 'activity-time', timeAgo(m.sendTime));
+  time.title = fmtTime(m.sendTime);
+  head.appendChild(time);
+  body.appendChild(head);
+  body.appendChild(textBlock(m.text || '[非文本消息]', 'activity-text', 6));
+  if (m.chatID) {
+    const actions = el('div', 'activity-actions');
+    const open = el('button', 'activity-open', '在通讯录打开 →');
+    open.type = 'button';
+    open.onclick = () => openActivityChat(m);
+    actions.appendChild(open);
+    body.appendChild(actions);
+  }
+  card.appendChild(body);
   return card;
 }
 
@@ -3339,6 +3415,9 @@ function boot() {
   };
   document.getElementById('mcp-copy').onclick = () => {
     if (mcpInfo && !mcpInfo.error) copyText(mcpConfigSnippet(mcpInfo), document.getElementById('mcp-copy'));
+  };
+  document.getElementById('mcp-cli-copy').onclick = () => {
+    if (mcpInfo && !mcpInfo.error) copyText(mcpClaudeCommand(mcpInfo), document.getElementById('mcp-cli-copy'));
   };
   document.getElementById('reauth').onclick = startAuthFlow;
   document.getElementById('auth-cancel').onclick = cancelAuthFlow;

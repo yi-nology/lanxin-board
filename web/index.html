@@ -97,6 +97,12 @@
   </section>
 
   <section id="tab-attention" class="tab hidden">
+    <div class="page-head">
+      <div>
+        <h1>需要关注</h1>
+        <p id="attention-hint" class="page-sub"></p>
+      </div>
+    </div>
     <div class="toolbar">
       <div class="chips" role="group" aria-label="筛选关注类型">
         <button data-kind="all" class="chip active" aria-pressed="true">全部 <span id="count-all"></span></button>
@@ -113,12 +119,17 @@
       <button id="attention-group-toggle" class="chip" aria-pressed="false">按群分组</button>
       <button id="attention-expand-all" class="chip">全部展开</button>
     </div>
-    <div id="attention-hint" class="hint"></div>
     <div id="attention-list" class="card-list"></div>
     <button id="attention-more" class="btn btn-ghost more hidden">显示更多</button>
   </section>
 
   <section id="tab-pending" class="tab hidden">
+    <div class="page-head">
+      <div>
+        <h1>需要回复</h1>
+        <p id="pending-hint" class="page-sub"></p>
+      </div>
+    </div>
     <div class="toolbar">
       <div class="chips" id="pending-filters" role="group" aria-label="筛选分诊结果">
         <button data-verdict="all" class="chip active" aria-pressed="true">全部 <span id="count-pending-all"></span></button>
@@ -128,7 +139,6 @@
         <button data-verdict="none" class="chip" aria-pressed="false">未分诊 <span id="count-pending-none"></span></button>
       </div>
       <button id="pending-group-toggle" class="chip active" aria-pressed="true">按群分组</button>
-      <span id="pending-hint" class="hint"></span>
       <span id="pending-llm-hint" class="hint" aria-live="polite"></span>
       <button id="triage-run" class="btn btn-primary">AI 分诊</button>
     </div>
@@ -189,21 +199,32 @@
   </section>
 
   <section id="tab-activity" class="tab hidden">
+    <div class="page-head">
+      <div>
+        <h1>动态</h1>
+        <p id="activity-hint" class="page-sub" aria-live="polite"></p>
+      </div>
+    </div>
     <div class="toolbar">
       <input id="activity-search" class="search" type="search" placeholder="搜索最近 30 天的消息内容…" aria-label="搜索消息">
       <select id="activity-chat" class="select" aria-label="按会话筛选动态">
         <option value="">全部会话</option>
       </select>
     </div>
-    <div id="activity-hint" class="hint" aria-live="polite"></div>
-    <div id="activity-list" class="card-list"></div>
+    <div id="activity-list" class="activity-stream"></div>
     <button id="activity-more" class="btn btn-ghost more hidden">显示更多</button>
   </section>
 
   <section id="tab-mcp" class="tab hidden">
+    <div class="page-head">
+      <div>
+        <h1>MCP 接入</h1>
+        <p class="page-sub">让 Claude Code / ZCode 等 AI 客户端连接本机看板</p>
+      </div>
+    </div>
     <section class="panel">
       <div class="panel-head">
-        <h2>MCP 接入</h2>
+        <h2>服务状态</h2>
         <span class="tag tag-readonly">stdio 子进程</span>
       </div>
       <p class="muted">MCP 服务端由 AI 客户端（Claude Code / ZCode 等）按需拉起，不是网页服务；使用前请确保 daemon 正在运行。本页只展示配置，不会启动 MCP。</p>
@@ -216,7 +237,10 @@
         <button id="mcp-copy" class="btn" disabled>复制 JSON</button>
       </div>
       <pre id="mcp-config" class="code">加载中…</pre>
-      <p class="muted">Claude Code 命令行：</p>
+      <div class="code-head">
+        <p class="muted">Claude Code 命令行：</p>
+        <button id="mcp-cli-copy" class="btn" disabled>复制命令</button>
+      </div>
       <pre id="mcp-cli" class="code">-</pre>
     </section>
 
@@ -240,6 +264,12 @@
   </section>
 
   <section id="tab-settings" class="tab hidden">
+    <div class="page-head">
+      <div>
+        <h1>设置</h1>
+        <p class="page-sub">蓝信授权、同步、系统配置与关注规则</p>
+      </div>
+    </div>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="设置导航">
         <a href="#panel-auth">蓝信授权</a>

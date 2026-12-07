@@ -57,7 +57,7 @@ test('MCP tab reloads info and gates the copy button', () => {
   assert.ok(src.includes("if (view.tab === 'mcp') loadMcp();"), 'missing reload on global refresh');
   assert.ok(src.includes('loadMcp();'), 'missing reload on tab switch');
   assert.ok(src.includes('mcpLoading'), 'missing loading state');
-  assert.ok(src.includes('btn.disabled = mcpLoading'), 'copy button not gated by loading');
+  assert.ok(src.includes('const disabled = mcpLoading'), 'copy button not gated by loading');
 });
 
 // 提示词元数据来自 /api/mcp/info.prompts；渲染必须用 textContent（禁止 innerHTML），
