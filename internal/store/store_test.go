@@ -575,6 +575,9 @@ func TestRecentChatsAndChatMessages(t *testing.T) {
 	if !chats[0].LastMessage.Equal(now.Add(-1 * time.Hour)) {
 		t.Fatalf("last=%v, want %v", chats[0].LastMessage, now.Add(-time.Hour))
 	}
+	if chats[0].LastText != "生产环境告警：磁盘不足" {
+		t.Fatalf("last_text=%q", chats[0].LastText)
+	}
 	if chats[1].ChatID != "c2" || chats[1].MessageCount != 2 {
 		t.Fatalf("second chat=%+v", chats[1])
 	}

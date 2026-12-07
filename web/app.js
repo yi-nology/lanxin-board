@@ -306,7 +306,9 @@ function normMessage(raw) {
     chatName: String(pick(m, ['chat_name', 'chatName', 'ChatName']) || ''),
     isGroup: Boolean(pick(m, ['is_group', 'isGroup', 'IsGroup'])),
     sender: String(pick(m, ['sender', 'Sender']) || ''),
+    senderIsMe: Boolean(pick(m, ['sender_is_me', 'senderIsMe', 'SenderIsMe'])),
     sendTime: pick(m, ['send_time', 'sendTime', 'SendTime']) || '',
+    type: String(pick(m, ['type', 'Type']) || ''),
     text: String(pick(m, ['text', 'Text']) || ''),
   };
 }
@@ -520,7 +522,7 @@ let prevPending = null;
 let notifyInitialized = false;
 const NOTIFY_KEY = 'lb.notify';
 const DIGEST_HINT = '点击「生成总结」让 AI 汇总当前待办；未配置 LLM 时自动使用规则摘要。';
-const TABS = ['overview', 'attention', 'pending', 'activity', 'mcp', 'settings'];
+const TABS = ['overview', 'attention', 'pending', 'contacts', 'activity', 'mcp', 'settings'];
 const PREF = {
   kind: 'lb.attention.kind',
   sort: 'lb.attention.sort',
@@ -531,6 +533,15 @@ const PREF = {
   activityChat: 'lb.activity.chat',
 };
 const groupState = new Map();
+let contactChats = [];
+let contactKind = 'all';
+let contactQuery = '';
+let activeContact = null;
+let contactMessages = [];
+let contactHistorySeq = 0;
+let contactsSeq = 0;
+const contactDrafts = new Map();
+
 let attentionGroups = [];
 // 跨刷新/筛选保留快捷回复草稿；键含 lastSeen，会话来了新消息后旧草稿不
 // 会自动套到新内容上。
@@ -601,6 +612,7 @@ async function refresh() {
     pendingItems = toItems(pending);
     renderAll();
     loadCodes();
+    if (view.tab === 'contacts') loadContacts();
     maybeNotifyPending();
     if (view.tab === 'pending' || view.tab === 'settings') loadLLMStatus();
     if (view.tab === 'activity') loadActivity();
@@ -2761,6 +2773,260 @@ function connectSSE() {
   };
 }
 
+function normChat(raw) {
+  const c = raw || {};
+  return {
+    chatID: String(pick(c, ['chat_id', 'chatID', 'ChatID']) || ''),
+    chatName: String(pick(c, ['chat_name', 'chatName', 'ChatName']) || ''),
+    isGroup: Boolean(pick(c, ['is_group', 'isGroup', 'IsGroup'])),
+    messageCount: Number(pick(c, ['message_count', 'messageCount', 'MessageCount']) || 0) || 0,
+    lastMessage: pick(c, ['last_message', 'lastMessage', 'LastMessage']) || '',
+    lastText: String(pick(c, ['last_text', 'lastText', 'LastText']) || ''),
+  };
+}
+
+export function filterContacts(chats, kind = 'all', q = '') {
+  const query = String(q || '').trim().toLowerCase();
+  return (Array.isArray(chats) ? chats : []).filter(c => {
+    if (!c || !c.chatID) return false;
+    if (kind === 'group' && !c.isGroup) return false;
+    if (kind === 'private' && c.isGroup) return false;
+    if (!query) return true;
+    return `${c.chatName || ''} ${c.lastText || ''}`.toLowerCase().includes(query);
+  });
+}
+
+function contactInitial(name) {
+  const chars = Array.from(String(name || '').trim()).filter(ch => /[\p{L}\p{N}]/u.test(ch));
+  return chars[0] || '?';
+}
+
+function contactHue(name) {
+  let h = 0;
+  for (const ch of String(name || '')) h = (h * 31 + (ch.codePointAt(0) || 0)) % 360;
+  return h;
+}
+
+function contactClock(iso) {
+  const t = Date.parse(iso);
+  if (!t) return '';
+  const d = new Date(t);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function contactRow(c) {
+  const row = el('div', 'contact-row' + (c.isGroup ? ' group' : '') +
+    (activeContact && activeContact.chatID === c.chatID ? ' active' : ''));
+  row.tabIndex = 0;
+  row.setAttribute('role', 'button');
+  row.setAttribute('aria-label', `${c.chatName || c.chatID}${c.isGroup ? '（群聊）' : '（私聊）'}`);
+  const avatar = el('span', 'contact-avatar', contactInitial(c.chatName || (c.isGroup ? '群' : '?')));
+  avatar.style.setProperty('--avatar-hue', String(contactHue(c.chatName || c.chatID)));
+  row.appendChild(avatar);
+  const main = el('div', 'contact-main');
+  const line = el('div', 'contact-line');
+  line.appendChild(el('span', 'contact-name', c.chatName || c.chatID));
+  line.appendChild(el('span', 'contact-time', c.lastMessage ? timeAgo(c.lastMessage) : ''));
+  main.appendChild(line);
+  main.appendChild(el('div', 'contact-preview', c.lastText || (c.messageCount ? '（暂无文本预览）' : '')));
+  row.appendChild(main);
+  row.onclick = () => openContact(c);
+  row.onkeydown = e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openContact(c);
+    }
+  };
+  return row;
+}
+
+function renderContacts() {
+  const list = document.getElementById('contacts-list');
+  if (!list) return;
+  const total = document.getElementById('contacts-total');
+  if (total) total.textContent = contactChats.length ? String(contactChats.length) : '';
+  document.querySelectorAll('#contacts-filters .chip').forEach(chip => {
+    const on = chip.dataset.contactKind === contactKind;
+    chip.classList.toggle('active', on);
+    chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  const filtered = filterContacts(contactChats, contactKind, contactQuery)
+    .sort((a, b) => (Date.parse(b.lastMessage) || 0) - (Date.parse(a.lastMessage) || 0));
+  list.replaceChildren();
+  if (!contactChats.length) {
+    list.appendChild(emptyBox('还没有最近会话', '最近 30 天没有同步到联系人或群消息。'));
+    return;
+  }
+  if (!filtered.length) {
+    list.appendChild(emptyBox('没有匹配的会话', '换一个关键词或筛选条件试试。'));
+    return;
+  }
+  filtered.forEach(c => list.appendChild(contactRow(c)));
+}
+
+async function loadContacts() {
+  const seq = ++contactsSeq;
+  const list = document.getElementById('contacts-list');
+  if (list && !contactChats.length) list.replaceChildren(el('div', 'muted contacts-loading', '加载中…'));
+  try {
+    const data = await api('/api/chats?days=30&limit=100', { timeoutMs: 30000 });
+    if (seq !== contactsSeq) return;
+    contactChats = (Array.isArray(data) ? data : []).map(normChat)
+      .sort((a, b) => (Date.parse(b.lastMessage) || 0) - (Date.parse(a.lastMessage) || 0));
+    if (activeContact) {
+      const updated = contactChats.find(c => c.chatID === activeContact.chatID);
+      if (updated) activeContact = updated;
+    }
+    renderContacts();
+    if (activeContact) renderConversation();
+  } catch (e) {
+    if (seq !== contactsSeq) return;
+    if (list && !contactChats.length) {
+      list.replaceChildren(emptyBox('通讯录加载失败', e.message));
+    }
+  }
+}
+
+function openContact(chat) {
+  activeContact = chat;
+  contactMessages = [];
+  const layout = document.getElementById('contacts-layout');
+  if (layout) layout.classList.add('show-detail');
+  renderContacts();
+  renderConversation();
+  loadContactHistory(chat);
+}
+
+function renderConversation() {
+  const empty = document.getElementById('contacts-empty');
+  const conv = document.getElementById('contacts-conversation');
+  if (!empty || !conv) return;
+  if (!activeContact) {
+    empty.classList.remove('hidden');
+    conv.classList.add('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
+  conv.classList.remove('hidden');
+  document.getElementById('contact-name').textContent = activeContact.chatName || activeContact.chatID;
+  document.getElementById('contact-meta').textContent =
+    `${activeContact.isGroup ? '群聊' : '私聊'} · 最近 30 天 · 共 ${activeContact.messageCount || 0} 条`;
+  document.getElementById('contact-count').textContent = `${activeContact.messageCount || 0} 条`;
+  const input = document.getElementById('contact-reply');
+  const draft = contactDrafts.get(activeContact.chatID) || '';
+  if (input && input.value !== draft && document.activeElement !== input) input.value = draft;
+  updateContactComposer();
+}
+
+function updateContactComposer() {
+  const input = document.getElementById('contact-reply');
+  const send = document.getElementById('contact-send');
+  const counter = document.getElementById('contact-draft-count');
+  if (!input || !send) return;
+  if (counter) counter.textContent = `${input.value.length} 字`;
+  send.disabled = !input.value.trim();
+  if (!activeContact) return;
+  if (input.value) contactDrafts.set(activeContact.chatID, input.value);
+  else contactDrafts.delete(activeContact.chatID);
+}
+
+function contactMessageView(m) {
+  const wrap = el('div', 'contact-msg' + (m.senderIsMe ? ' self' : ''));
+  const who = m.senderIsMe ? '我' : (m.sender || (m.isGroup ? '群成员' : '对方'));
+  wrap.appendChild(el('div', 'contact-msg-meta', `${who} · ${contactClock(m.sendTime)}`));
+  const bubble = el('div', 'contact-bubble');
+  appendRichText(bubble, m.text || '[非文本消息]');
+  wrap.appendChild(bubble);
+  return wrap;
+}
+
+function renderContactMessages() {
+  const box = document.getElementById('contact-messages');
+  if (!box) return;
+  box.replaceChildren();
+  if (!contactMessages.length) {
+    box.appendChild(emptyBox('暂无消息', '最近 30 天没有可显示的文本消息。'));
+    return;
+  }
+  const groups = groupByDay(contactMessages);
+  for (const g of groups) {
+    box.appendChild(el('div', 'day-head', g.label));
+    g.items.slice().reverse().forEach(m => box.appendChild(contactMessageView(m)));
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+async function loadContactHistory(chat) {
+  if (!chat || !chat.chatID) return;
+  const seq = ++contactHistorySeq;
+  const box = document.getElementById('contact-messages');
+  if (box) box.replaceChildren(el('div', 'muted contacts-loading', '加载消息…'));
+  try {
+    const data = await api(`/api/chats/${encodeURIComponent(chat.chatID)}/messages?days=30&limit=200`, { timeoutMs: 30000 });
+    if (seq !== contactHistorySeq || !activeContact || activeContact.chatID !== chat.chatID) return;
+    const fetched = (Array.isArray(data) ? data : []).map(normMessage);
+    // 保留本次会话刚发出、服务器尚未同步回来的本地消息，避免发送后瞬间消失。
+    const locals = contactMessages.filter(m => m.local);
+    for (const local of locals) {
+      if (!fetched.some(f => f.senderIsMe && f.text === local.text)) fetched.push(local);
+    }
+    contactMessages = fetched;
+    renderContactMessages();
+  } catch (e) {
+    if (seq !== contactHistorySeq || !activeContact || activeContact.chatID !== chat.chatID) return;
+    if (box) box.replaceChildren(emptyBox('消息加载失败', e.message));
+  }
+}
+
+async function sendContactReply() {
+  const chat = activeContact;
+  const input = document.getElementById('contact-reply');
+  const btn = document.getElementById('contact-send');
+  if (!chat || !input || !btn) return;
+  const text = input.value.trim();
+  if (!text) return;
+  if (chat.isGroup && !confirm(`发送到群「${chat.chatName}」？\n\n${text}`)) return;
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '发送中…';
+  try {
+    const data = await api('/api/reply', {
+      method: 'POST',
+      timeoutMs: 30000,
+      body: JSON.stringify({
+        chatID: chat.chatID,
+        chatName: chat.chatName,
+        isGroup: chat.isGroup,
+        text,
+        confirm: true,
+      }),
+    });
+    const local = {
+      chatID: chat.chatID, chatName: chat.chatName, isGroup: chat.isGroup,
+      sender: '我', senderIsMe: true, sendTime: new Date().toISOString(),
+      type: 'text', text, local: true,
+    };
+    contactMessages.push(local);
+    contactDrafts.delete(chat.chatID);
+    input.value = '';
+    chat.lastText = text;
+    chat.lastMessage = local.sendTime;
+    updateContactComposer();
+    renderContactMessages();
+    renderContacts();
+    toast('已发送', 'ok');
+    if (data && data.msgID) {
+      addRevokeNotice({ msgID: data.msgID, chatID: chat.chatID, chatName: chat.chatName, isGroup: chat.isGroup });
+    }
+    setTimeout(() => loadContactHistory(chat), 2500);
+  } catch (e) {
+    toast('发送失败：' + e.message, 'error');
+  } finally {
+    btn.textContent = old || '发送';
+    updateContactComposer();
+  }
+}
+
 let settingsNavReady = false;
 let settingsNavState = null;
 
@@ -2840,7 +3106,10 @@ function switchTab(name, updateURL = true) {
   if (name === 'overview') renderOverview();
   else if (name === 'attention') renderAttention();
   else if (name === 'pending') renderPending();
-  else if (name === 'activity') {
+  else if (name === 'contacts') {
+    renderContacts();
+    loadContacts();
+  } else if (name === 'activity') {
     renderActivity();
     loadActivity();
   } else if (name === 'mcp') {
@@ -2945,6 +3214,28 @@ function boot() {
     renderActivity();
   };
   const helpDialog = document.getElementById('help-dialog');
+  document.getElementById('contacts-search').addEventListener('input', e => {
+    contactQuery = e.target.value;
+    renderContacts();
+  });
+  document.querySelectorAll('#contacts-filters .chip').forEach(chip => {
+    chip.onclick = () => {
+      contactKind = chip.dataset.contactKind || 'all';
+      renderContacts();
+    };
+  });
+  document.getElementById('contacts-back').onclick = () => {
+    const layout = document.getElementById('contacts-layout');
+    if (layout) layout.classList.remove('show-detail');
+  };
+  document.getElementById('contact-reply').addEventListener('input', updateContactComposer);
+  document.getElementById('contact-reply').addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      sendContactReply();
+    }
+  });
+  document.getElementById('contact-send').onclick = sendContactReply;
   const otpCopy = document.getElementById('otp-copy');
   if (otpCopy) otpCopy.onclick = copyOTPCode;
   const otpCode = document.getElementById('otp-code');

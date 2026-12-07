@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape, validateConfigValues, activeOTP, otpRemaining } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape, validateConfigValues, activeOTP, otpRemaining, filterContacts } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -311,6 +311,33 @@ test('OTP bar is wired to /api/codes with countdown and copy', () => {
   assert.ok(src.includes('copyOTPCode'), 'missing copy handler');
   assert.ok(src.includes('loadCodes()'), 'codes must refresh with dashboard state');
   assert.ok(!src.includes('innerHTML'), 'OTP rendering must not use innerHTML');
+});
+
+test('filterContacts filters by kind and keyword', () => {
+  const chats = [
+    { chatID: 'c1', chatName: '产品群', isGroup: true, lastText: '今晚发布' },
+    { chatID: 'u1', chatName: '梁常委', isGroup: false, lastText: '材料收到了吗' },
+    { chatID: 'c2', chatName: '运维群', isGroup: true, lastText: '磁盘告警' },
+  ];
+  assert.equal(filterContacts(chats, 'all', '').length, 3);
+  assert.deepEqual(filterContacts(chats, 'group', '').map(c => c.chatID), ['c1', 'c2']);
+  assert.deepEqual(filterContacts(chats, 'private', '').map(c => c.chatID), ['u1']);
+  assert.deepEqual(filterContacts(chats, 'all', '发布').map(c => c.chatID), ['c1']);
+  assert.deepEqual(filterContacts(chats, 'all', '材料').map(c => c.chatID), ['u1']);
+  assert.deepEqual(filterContacts(chats, 'all', '不存在'), []);
+});
+
+test('contacts tab is wired to chat history and reply API', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('data-tab="contacts"'), 'missing contacts tab');
+  assert.ok(html.includes('id="contacts-list"'), 'missing contacts list');
+  assert.ok(html.includes('id="contact-reply"'), 'missing contact composer');
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes("api('/api/chats?days=30&limit=100'"), 'missing chat list call');
+  assert.ok(src.includes('/messages?days=30&limit=200'), 'missing chat history call');
+  assert.ok(src.includes("api('/api/reply'"), 'missing contact reply call');
+  assert.ok(src.includes('contacts-back'), 'missing mobile back button');
+  assert.ok(!src.includes('innerHTML'), 'contacts rendering must not use innerHTML');
 });
 
 test('regexpEscape anchors chat IDs safely', () => {

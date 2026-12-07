@@ -38,6 +38,7 @@ type ChatSummary struct {
 	IsGroup      bool      `json:"is_group"`
 	MessageCount int64     `json:"message_count"`
 	LastMessage  time.Time `json:"last_message"`
+	LastText     string    `json:"last_text"`
 }
 
 type Item struct {

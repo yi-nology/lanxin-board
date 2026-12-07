@@ -296,10 +296,14 @@ func (s *Store) RecentChats(ctx context.Context, since time.Time, limit int) ([]
 		IsGroup      bool
 		MessageCount int64
 		LastMessage  string
+		LastText     string
 	}
 	err := s.db.WithContext(ctx).
 		Model(&Message{}).
-		Select("chat_id, chat_name, is_group, COUNT(*) AS message_count, MAX(send_time) AS last_message").
+		Select(`chat_id, chat_name, is_group, COUNT(*) AS message_count, MAX(send_time) AS last_message,
+			(SELECT substr(m2.text, 1, 200) FROM messages AS m2
+			 WHERE m2.chat_id = messages.chat_id AND m2.send_time >= ?
+			 ORDER BY m2.send_time DESC LIMIT 1) AS last_text`, since).
 		Where("send_time >= ? AND chat_id <> ''", since).
 		Group("chat_id").
 		Order("last_message DESC").
@@ -316,6 +320,7 @@ func (s *Store) RecentChats(ctx context.Context, since time.Time, limit int) ([]
 			IsGroup:      r.IsGroup,
 			MessageCount: r.MessageCount,
 			LastMessage:  parseDBTime(r.LastMessage),
+			LastText:     r.LastText,
 		})
 	}
 	return out, nil

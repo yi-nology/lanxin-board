@@ -18,6 +18,7 @@
     <button data-tab="overview" class="active" aria-current="page">概览</button>
     <button data-tab="attention">需要关注 <span id="badge-attention" class="badge">0</span></button>
     <button data-tab="pending">需要回复 <span id="badge-pending" class="badge">0</span></button>
+    <button data-tab="contacts">通讯录</button>
     <button data-tab="activity">动态</button>
     <button data-tab="mcp">MCP</button>
     <button data-tab="settings">设置</button>
@@ -132,6 +133,59 @@
       <button id="triage-run" class="btn btn-primary">AI 分诊</button>
     </div>
     <div id="pending-list" class="card-list"></div>
+  </section>
+
+  <section id="tab-contacts" class="tab hidden">
+    <div class="contacts-layout" id="contacts-layout">
+      <aside class="contacts-panel">
+        <div class="contacts-head">
+          <div>
+            <h2>通讯录</h2>
+            <p class="muted">最近 30 天会话 · 可直接回复</p>
+          </div>
+          <span id="contacts-total" class="tag tag-count"></span>
+        </div>
+        <div class="contacts-tools">
+          <input id="contacts-search" class="search contacts-search" type="search" placeholder="搜索联系人或群…" autocomplete="off">
+          <div class="chips" id="contacts-filters">
+            <button class="chip active" data-contact-kind="all" aria-pressed="true">全部</button>
+            <button class="chip" data-contact-kind="private" aria-pressed="false">私聊</button>
+            <button class="chip" data-contact-kind="group" aria-pressed="false">群聊</button>
+          </div>
+        </div>
+        <div id="contacts-list" class="contacts-list">
+          <div class="muted contacts-loading">加载中…</div>
+        </div>
+      </aside>
+      <section class="contacts-detail" id="contacts-detail">
+        <div class="contacts-empty" id="contacts-empty">
+          <h2>选择一个会话</h2>
+          <p>从左侧通讯录选择联系人或群，查看最近消息并直接回复。</p>
+        </div>
+        <div id="contacts-conversation" class="conversation hidden">
+          <div class="conversation-head">
+            <button id="contacts-back" class="btn contacts-back" type="button">← 返回</button>
+            <div class="conversation-title">
+              <h2 id="contact-name">-</h2>
+              <p id="contact-meta" class="muted"></p>
+            </div>
+            <span class="spacer"></span>
+            <span id="contact-count" class="tag tag-count"></span>
+          </div>
+          <div id="contact-messages" class="contact-messages">
+            <div class="muted contacts-loading">加载消息…</div>
+          </div>
+          <div class="contact-composer">
+            <textarea id="contact-reply" class="pending-reply" placeholder="输入消息…" aria-label="回复内容"></textarea>
+            <div class="contact-composer-actions">
+              <span id="contact-draft-count" class="char-count">0 字</span>
+              <span class="spacer"></span>
+              <button id="contact-send" class="btn btn-primary" type="button" disabled>发送</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   </section>
 
   <section id="tab-activity" class="tab hidden">
@@ -320,6 +374,7 @@
     <section><h3>概览</h3><p>顶部数字是需要关注和待回复的总量；「今日总结」可生成一句话结论，支持复制。</p></section>
     <section><h3>需要关注</h3><p>默认按群分组。群头显示告警、@我 和最新时间；大群默认收起，点「展开」看明细。「静音」会永久不再提醒该会话，可在设置里取消；「忽略本会话」只处理当前条目。</p></section>
     <section><h3>需要回复</h3><p>按会话分组。输入回复后点发送；群聊会二次确认，发送后 2 分钟内可撤回。</p></section>
+    <section><h3>通讯录</h3><p>左侧列出最近 30 天有消息的联系人和群；点开后在右侧看历史并直接回复。手机端用「返回」回到列表。</p></section>
     <section><h3>动态</h3><p>按天查看最近消息；可以用会话下拉只看某个群，也可以搜索最近 30 天。</p></section>
     <section><h3>授权</h3><p>设置页「蓝信授权」支持浏览器授权和手动授权码。refresh token 约 30 天到期，需重新授权一次。</p></section>
     <section><h3>验证码</h3><p>统一认证平台等应用的新验证码会出现在顶栏下方，按 <code>c</code> 或点击验证码/「复制验证码」即可复制；过期自动消失。</p></section>

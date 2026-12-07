@@ -127,6 +127,18 @@ LANXIN_BOARD_CONFIG=/path/to/config.yaml ./lanxin-board daemon
 `GET /api/auth/login/status`、`POST /api/auth/login/cancel`、`POST /api/auth/login/code`；
 CLI 的手动兑换是 `lanxin-board auth code <CODE>`。
 
+## 通讯录 / 会话
+
+「通讯录」页按蓝信的使用习惯提供双栏会话界面：左侧是最近 30 天的联系人和群，
+支持按名称/摘要搜索、私聊/群聊筛选；右侧打开该会话最近 30 天的消息，按天分组，
+可直接在底部输入并发送。群聊发送前仍需二次确认；发送走与待回复相同的
+`POST /api/reply`（审计、可撤回、不会自动发送）。
+
+会话列表通过 `GET /api/chats?days=30&limit=100` 获取，包含最后一条文本预览；
+历史通过 `GET /api/chats/{chatID}/messages?days=30&limit=200` 获取。这里只列出
+最近 30 天有消息的会话，不是企业全量组织架构通讯录（全量联系人需要额外的通讯录
+读取权限，当前未启用）。
+
 ## 配置
 
 默认读取 `~/.lanxin-board/config.yaml`；文件不存在时全部使用默认值（`server.listen=127.0.0.1:8787`、`sync.interval=120s`、`sync.bootstrap_days=7`、`store.retention_days=30`、`pending.max_age=72h`）。用 `LANXIN_BOARD_CONFIG` 指定其他配置文件；`server.listen` 与 `sync.interval` 还可用 `LANXIN_BOARD_LISTEN`、`LANXIN_BOARD_SYNC_INTERVAL` 覆盖。配置为严格模式：未知键会拒绝启动。
