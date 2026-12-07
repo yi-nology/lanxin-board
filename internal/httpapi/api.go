@@ -533,12 +533,12 @@ func (a *API) getCodes(ctx context.Context, c *app.RequestContext) {
 
 // getAppMessages 返回「关注的应用」的最近本机通知；只读，不落库。
 func (a *API) getAppMessages(ctx context.Context, c *app.RequestContext) {
-	messages, err := a.svc.AppMessages(ctx)
+	result, err := a.svc.AppMessages(ctx)
 	if err != nil {
 		mw.Fail(ctx, c, err)
 		return
 	}
-	mw.SuccessResp(c, map[string]any{"messages": messages})
+	mw.SuccessResp(c, result)
 }
 
 // getConfig 返回 config.yaml 的完整可编辑视图；LLM key 只返回环境变量名与

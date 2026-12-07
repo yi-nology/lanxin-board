@@ -149,7 +149,8 @@ func TestAppMessagesAPIEmptyShape(t *testing.T) {
 	_, h := newTestAPI(t)
 	w := doReq(h, http.MethodGet, "/api/app-messages", nil,
 		ut.Header{Key: "X-Board-Token", Value: testToken})
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"messages":[]`) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"messages":[]`) ||
+		!strings.Contains(w.Body.String(), `"apps":[]`) {
 		t.Fatalf("app messages: code=%d body=%s", w.Code, w.Body.String())
 	}
 }

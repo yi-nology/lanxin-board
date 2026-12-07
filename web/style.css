@@ -248,6 +248,7 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
 .digest-item a, .digest-line a { color: var(--accent); }
 
 .app-message-list { display: flex; flex-direction: column; }
+.app-message-empty { color: var(--muted); font-size: 12px; padding: 8px 0 2px; }
 .app-message { padding: 12px 0; border-bottom: 1px solid #f0f2f5; }
 .app-message:last-child { border-bottom: 0; padding-bottom: 0; }
 .app-message-head { display: flex; align-items: baseline; gap: 10px; }

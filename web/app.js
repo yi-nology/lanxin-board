@@ -902,6 +902,7 @@ function renderMcp() {
 let otpCodes = [];
 let otpTimer = 0;
 let appMessages = [];
+let appApps = [];
 
 // 只展示未过期、格式合法的验证码；按接收时间倒序，最新的在最前。
 export function activeOTP(codes, now = Date.now()) {
@@ -997,8 +998,10 @@ async function loadAppMessages() {
   try {
     const data = await api('/api/app-messages', { timeoutMs: 15000 });
     appMessages = Array.isArray(data && data.messages) ? data.messages : [];
+    appApps = Array.isArray(data && data.apps) ? data.apps : [];
   } catch {
     appMessages = [];
+    appApps = [];
   }
   renderAppMessages();
 }
@@ -1008,13 +1011,21 @@ function renderAppMessages() {
   const list = document.getElementById('app-messages-list');
   const count = document.getElementById('app-messages-count');
   if (!panel || !list) return;
-  if (!appMessages.length) {
+  if (!appApps.length) {
     panel.classList.add('hidden');
     return;
   }
   panel.classList.remove('hidden');
-  if (count) count.textContent = `${appMessages.length} 条`;
+  if (count) {
+    count.textContent = appMessages.length
+      ? `${appMessages.length} 条 · 已关注 ${appApps.length} 个应用`
+      : `已关注 ${appApps.length} 个应用 · 近 24 小时暂无通知`;
+  }
   list.replaceChildren();
+  if (!appMessages.length) {
+    list.appendChild(el('div', 'app-message-empty', '暂无应用通知；验证码仍显示在顶部验证码条。'));
+    return;
+  }
   for (const m of appMessages) {
     const row = el('div', 'app-message');
     const head = el('div', 'app-message-head');
