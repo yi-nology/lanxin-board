@@ -3547,7 +3547,10 @@ function boot() {
   if (otpCode) otpCode.onclick = copyOTPCode;
   // 认证平台通知不会进入 chats/fetch，因此不能只等同步 SSE；每 10 秒轻量
   // 轮询一次本机通知，保证新验证码能自动出现。
-  setInterval(loadCodes, 10000);
+  setInterval(() => {
+    loadCodes();
+    if (view.tab === 'overview') loadAppMessages();
+  }, 10000);
   document.getElementById('help-open').onclick = () => {
     if (helpDialog && typeof helpDialog.showModal === 'function') helpDialog.showModal();
     else if (helpDialog) helpDialog.setAttribute('open', '');

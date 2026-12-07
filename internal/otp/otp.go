@@ -41,6 +41,12 @@ type AppNotification struct {
 	ReceivedAt time.Time `json:"received_at"`
 }
 
+// LooksLikeVerification 判断文本是否像一条登录验证码消息（不判断是否过期）。
+// 用于应用消息面板：验证码统一由顶栏验证码条展示，避免历史验证码被误用。
+func LooksLikeVerification(text string) bool {
+	return codeRE.MatchString(text) && contextRE.MatchString(text)
+}
+
 // Extract 从一条文本中提取验证码和有效期。没有上下文（登录/验证/认证/
 // 校验）时不提取，避免把普通聊天里的“验证码 1234”误报成登录码。
 func Extract(text string, at, now time.Time) (string, time.Time, bool) {

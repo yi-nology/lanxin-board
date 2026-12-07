@@ -23,6 +23,9 @@ func (s *Service) AppMessages(ctx context.Context) ([]otp.AppNotification, error
 	}
 	out := make([]otp.AppNotification, 0, 8)
 	for _, n := range notifications {
+		if otp.LooksLikeVerification(n.Body) {
+			continue
+		}
 		if !eng.MatchesFollowApp(n.Title) && !eng.MatchesFollowApp(n.Body) {
 			continue
 		}

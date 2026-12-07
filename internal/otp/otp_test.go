@@ -19,6 +19,15 @@ func TestExtractVerificationCode(t *testing.T) {
 	}
 }
 
+func TestLooksLikeVerification(t *testing.T) {
+	if !LooksLikeVerification("验证码：028356，您正在登录统一安全认证平台") {
+		t.Fatal("verification text should match")
+	}
+	if LooksLikeVerification("应用通知：服务已恢复") {
+		t.Fatal("ordinary app text must not match")
+	}
+}
+
 func TestExtractVariantsAndRejections(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 42, 0, 0, time.Local)
 	cases := []struct {
