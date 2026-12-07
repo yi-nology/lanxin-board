@@ -1123,9 +1123,15 @@ func TestFormPreservesAdvancedConfig(t *testing.T) {
 		AlertPatterns: []string{"告警"}, ResolvePatterns: []string{"恢复"},
 		ClosePatterns: []string{"^收到$"}, MaxAge: "48h",
 		CorrelationPatterns: []string{"release/(\\d+)"}, CorrelationPrefix: "release:",
-		MuteChats: []string{"^噪音"},
+		MuteChats:         []string{"^噪音"},
+		FollowChats:       []string{"^重要群$"},
+		FollowChatMembers: []FollowMemberRule{{Chat: "^客户群$", Members: []string{"王总"}}},
 	}
 	form := FormFromConfig(cfg)
+	if len(form.FollowChats) != 1 || len(form.FollowChatMembers) != 1 {
+		t.Fatalf("follow form fields missing: %+v", form)
+	}
+	form.FollowChatMembers = []FollowMemberRule{{Chat: "^客户群$", Members: []string{"李总"}}}
 	form.AlertPatterns = []string{"失败"}
 	form.Activity.ExcludePatterns = []string{"^心跳"}
 	form.Apply(&cfg)
@@ -1139,8 +1145,89 @@ func TestFormPreservesAdvancedConfig(t *testing.T) {
 	if len(cfg.Activity.ExcludePatterns) != 1 || cfg.Activity.ExcludePatterns[0] != "^心跳" {
 		t.Fatalf("nested form field: %+v", cfg.Activity)
 	}
+	if len(cfg.FollowChatMembers) != 1 || cfg.FollowChatMembers[0].Members[0] != "李总" {
+		t.Fatalf("follow member form field: %+v", cfg.FollowChatMembers)
+	}
 	b, err := MarshalConfig(cfg)
 	if err != nil || !strings.Contains(string(b), "max_age: 48h") {
 		t.Fatalf("marshal=%s err=%v", b, err)
+	}
+}
+
+func TestFollowSendersChatsAndMembers(t *testing.T) {
+	cfg, err := defaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.FollowSenders = []string{"李总"}
+	cfg.FollowChats = []string{"重要群"}
+	cfg.FollowChatMembers = []FollowMemberRule{{Chat: "客户群", Members: []string{"王总"}}}
+	e, err := New(cfg, "张易")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newFake()
+	ctx := context.Background()
+
+	m := msg("g1", true, false, "李总", "普通聊天内容")
+	m.ChatName = "普通群"
+	m.Key = "follow-sender"
+	if _, err := e.HandleMessage(ctx, st, m); err != nil {
+		t.Fatal(err)
+	}
+	it := st.items["follow:follow-sender"]
+	if it.Kind != "follow" || it.State != store.StateNew || !strings.Contains(it.Title, "李总") {
+		t.Fatalf("sender follow item=%+v", it)
+	}
+
+	m = msg("g2", true, false, "路人", "群里的普通发言")
+	m.ChatName = "重要群"
+	m.Key = "follow-chat"
+	if _, err := e.HandleMessage(ctx, st, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.items["follow:follow-chat"]; !ok {
+		t.Fatal("follow_chats should create follow item")
+	}
+
+	m = msg("g3", true, false, "王总", "客户群里的发言")
+	m.ChatName = "客户群"
+	m.Key = "follow-member"
+	if _, err := e.HandleMessage(ctx, st, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.items["follow:follow-member"]; !ok {
+		t.Fatal("follow_chat_members should create follow item")
+	}
+	m.Key = "follow-member-other"
+	m.Sender = "路人甲"
+	if _, err := e.HandleMessage(ctx, st, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.items["follow:follow-member-other"]; ok {
+		t.Fatal("non-followed member should not create follow item")
+	}
+
+	// 已由告警规则命中的消息不重复创建 follow。
+	m = msg("g1", true, false, "李总", "❌ 失败 部署")
+	m.ChatName = "普通群"
+	m.Key = "follow-alert"
+	if _, err := e.HandleMessage(ctx, st, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.items["follow:follow-alert"]; ok {
+		t.Fatal("alert message should not also create follow item")
+	}
+
+	// 本人回复后 follow 条目完成。
+	self := msg("g3", true, true, "张易", "收到")
+	self.ChatName = "客户群"
+	self.Key = "follow-self"
+	self.SendTime = m.SendTime.Add(time.Minute)
+	if _, err := e.HandleMessage(ctx, st, self); err != nil {
+		t.Fatal(err)
+	}
+	if st.items["follow:follow-member"].State != store.StateDone {
+		t.Fatalf("follow item state=%s, want done", st.items["follow:follow-member"].State)
 	}
 }

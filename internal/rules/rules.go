@@ -45,15 +45,30 @@ type Config struct {
 
 	// 通用过滤/范围配置。列表项都是 Go 正则；chat 匹配 chatID 或会话名，
 	// sender 匹配发送人，text 匹配正文。空列表表示不启用该过滤。
-	MuteChats        []string      `yaml:"mute_chats"`
-	MuteSenders      []string      `yaml:"mute_senders"`
-	MutePatterns     []string      `yaml:"mute_patterns"`
-	AlertChatAllow   []string      `yaml:"alert_chat_allow"`
-	AlertChatDeny    []string      `yaml:"alert_chat_deny"`
-	MentionChatAllow []string      `yaml:"mention_chat_allow"`
-	MentionChatDeny  []string      `yaml:"mention_chat_deny"`
-	Pending          PendingRules  `yaml:"pending"`
-	Activity         ActivityRules `yaml:"activity"`
+	MuteChats        []string `yaml:"mute_chats"`
+	MuteSenders      []string `yaml:"mute_senders"`
+	MutePatterns     []string `yaml:"mute_patterns"`
+	AlertChatAllow   []string `yaml:"alert_chat_allow"`
+	AlertChatDeny    []string `yaml:"alert_chat_deny"`
+	MentionChatAllow []string `yaml:"mention_chat_allow"`
+	MentionChatDeny  []string `yaml:"mention_chat_deny"`
+
+	// 关注对象：命中的消息进入「关注」条目（kind=follow），与告警/@我 并列。
+	// follow_senders 匹配任何会话；follow_chats 匹配会话内所有发言；
+	// follow_chat_members 只在指定群内匹配指定发送人。
+	FollowSenders     []string           `yaml:"follow_senders" json:"follow_senders"`
+	FollowChats       []string           `yaml:"follow_chats" json:"follow_chats"`
+	FollowChatMembers []FollowMemberRule `yaml:"follow_chat_members" json:"follow_chat_members"`
+
+	Pending  PendingRules  `yaml:"pending"`
+	Activity ActivityRules `yaml:"activity"`
+}
+
+// FollowMemberRule 描述「在某个群里只关注这些人的发言」。Chat 与 Members
+// 都是 Go 正则，Chat 匹配 chatID 或会话名，Members 匹配发送人显示名。
+type FollowMemberRule struct {
+	Chat    string   `yaml:"chat" json:"chat"`
+	Members []string `yaml:"members" json:"members"`
 }
 
 // PendingRules 控制哪些私聊消息可以生成待回复条目。
@@ -103,11 +118,19 @@ type Engine struct {
 	alertChatDenyRe         *regexp.Regexp
 	mentionChatAllowRe      *regexp.Regexp
 	mentionChatDenyRe       *regexp.Regexp
+	followSenderRe          *regexp.Regexp
+	followChatRe            *regexp.Regexp
+	followMemberRules       []followMemberRule
 	pendingSenderDenyRe     *regexp.Regexp
 	pendingTextDenyRe       *regexp.Regexp
 	activityChatExcludeRe   *regexp.Regexp
 	activitySenderExcludeRe *regexp.Regexp
 	activityTextExcludeRe   *regexp.Regexp
+}
+
+type followMemberRule struct {
+	chat    *regexp.Regexp
+	members *regexp.Regexp
 }
 
 // Config 返回构建引擎时的有效配置（切片为只读副本使用）。
@@ -254,6 +277,32 @@ func New(cfg Config, meName string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	followSenderRe, err := compileNamed("follow_senders", cfg.FollowSenders)
+	if err != nil {
+		return nil, err
+	}
+	followChatRe, err := compileNamed("follow_chats", cfg.FollowChats)
+	if err != nil {
+		return nil, err
+	}
+	followMemberRules := make([]followMemberRule, 0, len(cfg.FollowChatMembers))
+	for i, rule := range cfg.FollowChatMembers {
+		if strings.TrimSpace(rule.Chat) == "" {
+			return nil, fmt.Errorf("follow_chat_members[%d].chat 不能为空", i)
+		}
+		chatRe, err := regexp.Compile(rule.Chat)
+		if err != nil {
+			return nil, fmt.Errorf("follow_chat_members[%d].chat: %w", i, err)
+		}
+		memberRe, err := compile(rule.Members)
+		if err != nil {
+			return nil, fmt.Errorf("follow_chat_members[%d].members: %w", i, err)
+		}
+		if memberRe == nil {
+			continue
+		}
+		followMemberRules = append(followMemberRules, followMemberRule{chat: chatRe, members: memberRe})
+	}
 	pendingSenderDenyRe, err := compileNamed("pending.sender_deny", cfg.Pending.SenderDeny)
 	if err != nil {
 		return nil, err
@@ -290,6 +339,9 @@ func New(cfg Config, meName string) (*Engine, error) {
 		alertChatDenyRe:         alertChatDenyRe,
 		mentionChatAllowRe:      mentionChatAllowRe,
 		mentionChatDenyRe:       mentionChatDenyRe,
+		followSenderRe:          followSenderRe,
+		followChatRe:            followChatRe,
+		followMemberRules:       followMemberRules,
 		pendingSenderDenyRe:     pendingSenderDenyRe,
 		pendingTextDenyRe:       pendingTextDenyRe,
 		activityChatExcludeRe:   activityChatExcludeRe,
@@ -316,7 +368,7 @@ func New(cfg Config, meName string) (*Engine, error) {
 func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Message) ([]string, error) {
 	var changed []string
 	if m.SenderIsMe {
-		items, err := st.OpenItemsForChatKinds(ctx, m.ChatID, []string{"pending", "mention"})
+		items, err := st.OpenItemsForChatKinds(ctx, m.ChatID, []string{"pending", "mention", "follow"})
 		if err != nil {
 			return nil, err
 		}
@@ -336,6 +388,10 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 				if ok, _ := st.SetItemState(ctx, it.ID, store.StateResolved, "auto:replied", m.SendTime); ok {
 					changed = append(changed, it.ID)
 				}
+			case it.Kind == "follow":
+				if ok, _ := st.SetItemState(ctx, it.ID, store.StateDone, "auto:replied", m.SendTime); ok {
+					changed = append(changed, it.ID)
+				}
 			}
 		}
 		return changed, nil
@@ -348,7 +404,8 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 	// @我 等其他规则照常执行。
 	resolveOnly := resolveMatch && !alertByText
 
-	if e.isAlert(m) && !resolveOnly {
+	alertHit := e.isAlert(m) && !resolveOnly
+	if alertHit {
 		id, corr, err := e.alertTarget(ctx, st, m)
 		if err != nil {
 			return nil, err
@@ -415,7 +472,8 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 		}
 	}
 
-	if m.IsGroup && e.mentionAllowed(m) && e.mentionRe.MatchString(m.Text) {
+	mentionHit := m.IsGroup && e.mentionAllowed(m) && e.mentionRe.MatchString(m.Text)
+	if mentionHit {
 		id := "mention:" + m.Key
 		it := store.Item{
 			ID: id, Kind: "mention", ChatID: m.ChatID, ChatName: m.ChatName, IsGroup: true,
@@ -427,6 +485,31 @@ func (e *Engine) HandleMessage(ctx context.Context, st ItemStore, m store.Messag
 			return nil, err
 		}
 		changed = append(changed, id)
+	}
+
+	if !alertHit && !mentionHit && !resolveOnly && !m.SenderIsMe &&
+		strings.TrimSpace(m.Text) != "" && e.followed(m) {
+		id := "follow:" + m.Key
+		cur, err := st.GetItem(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if cur == nil {
+			title := headline(m.Text)
+			if m.Sender != "" {
+				title = m.Sender + "：" + title
+			}
+			it := store.Item{
+				ID: id, Kind: "follow", ChatID: m.ChatID, ChatName: m.ChatName, IsGroup: m.IsGroup,
+				Title: title, Snippet: snippet(m.Text), Severity: "normal",
+				Count: 1, FirstSeen: m.SendTime, LastSeen: m.SendTime,
+				State: store.StateNew, MsgKeys: []string{m.Key},
+			}
+			if err := st.UpsertItem(ctx, it); err != nil {
+				return nil, err
+			}
+			changed = append(changed, id)
+		}
 	}
 	return changed, nil
 }
@@ -523,6 +606,29 @@ func (e *Engine) muted(m store.Message) bool {
 	return chatMatches(e.muteChatRe, m) ||
 		matchesAny(e.muteSenderRe, m.Sender) ||
 		matchesAny(e.muteTextRe, m.Text)
+}
+
+// followed 判断一条消息是否命中关注对象。全局静音优先于关注。
+func (e *Engine) followed(m store.Message) bool {
+	if e.muted(m) {
+		return false
+	}
+	if e.followSenderRe != nil && matchesAny(e.followSenderRe, m.Sender) {
+		return true
+	}
+	if e.followChatRe != nil && chatMatches(e.followChatRe, m) {
+		return true
+	}
+	if m.IsGroup {
+		for _, rule := range e.followMemberRules {
+			if rule.chat.MatchString(m.ChatID) || rule.chat.MatchString(m.ChatName) {
+				if rule.members.MatchString(m.Sender) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (e *Engine) alertAllowed(m store.Message) bool {

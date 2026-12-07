@@ -107,6 +107,7 @@
       <div class="chips" role="group" aria-label="筛选关注类型">
         <button data-kind="all" class="chip active" aria-pressed="true">全部 <span id="count-all"></span></button>
         <button data-kind="mention" class="chip" aria-pressed="false">@我 <span id="count-mention"></span></button>
+        <button data-kind="follow" class="chip" aria-pressed="false">关注 <span id="count-follow"></span></button>
         <button data-kind="alert" class="chip" aria-pressed="false">告警 <span id="count-alert"></span></button>
       </div>
       <input id="attention-search" class="search" type="search" placeholder="搜索会话或内容…" aria-label="搜索关注条目">
@@ -321,6 +322,8 @@
         <h2>总结与 LLM</h2>
         <p id="llm-status" class="setting-line">-</p>
         <p class="muted">配置 <code>LANXIN_BOARD_LLM_KEY</code> 后重启 daemon；未配置时使用规则摘要。</p>
+        <div id="llm-meter" class="usage-meter hidden" aria-hidden="true"><span id="llm-meter-fill" class="usage-meter-fill"></span></div>
+        <button id="llm-config-link" class="link-btn llm-config-link" type="button">调整 LLM 配置 →</button>
       </section>
       <section id="panel-config" class="panel config-panel">
         <div class="panel-head">

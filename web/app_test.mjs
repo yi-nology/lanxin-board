@@ -73,6 +73,7 @@ test('MCP tab renders prompt metadata with textContent only', () => {
 test('kindLabel maps known kinds to Chinese labels', () => {
   assert.equal(kindLabel('alert'), '告警');
   assert.equal(kindLabel('mention'), '@我');
+  assert.equal(kindLabel('follow'), '关注');
   assert.equal(kindLabel('pending'), '待回复');
   assert.equal(kindLabel('other'), 'other');
 });
@@ -90,6 +91,14 @@ test('filterAttention filters by kind and keyword', () => {
   assert.equal(filterAttention(items, 'all', '项目').length, 2);
   assert.equal(filterAttention(items, 'all', '磁盘').length, 1);
   assert.equal(filterAttention(items, 'alert', '审批').length, 0);
+});
+
+test('filterAttention supports follow items', () => {
+  const list = [...items, { kind: 'follow', chatName: '客户群', title: '王总：合同确认', snippet: '合同', lastSeen: '2026-12-06T05:00:00+08:00', severity: 'normal' }];
+  assert.equal(filterAttention(list, 'follow', '').length, 1);
+  assert.equal(filterAttention(list, 'all', '').length, 4);
+  assert.equal(filterAttention(list, 'all', '合同').length, 1);
+  assert.equal(sortAttention(list, 'priority')[0].kind, 'mention');
 });
 
 test('sortAttention respects priority/newest/oldest/chat', () => {
@@ -342,6 +351,18 @@ test('contacts tab is wired to chat history and reply API', () => {
   assert.ok(!src.includes('innerHTML'), 'contacts rendering must not use innerHTML');
 });
 
+test('follow objects are configurable from the rules form', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('data-kind="follow"'), 'missing follow attention filter');
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const field of ['follow_senders', 'follow_chats', 'follow_chat_members']) {
+    assert.ok(src.includes(`['${field}']`), `missing rule field ${field}`);
+  }
+  assert.ok(src.includes('renderFollowMemberField'), 'missing group-member editor');
+  assert.ok(src.includes("api('/api/items?kind=follow&state=new')"), 'follow items not loaded');
+  assert.ok(src.includes('tag-follow'), 'missing follow tag');
+});
+
 test('regexpEscape anchors chat IDs safely', () => {
   assert.equal(regexpEscape('g-1'), 'g-1');
   assert.equal(regexpEscape('a.b+c'), 'a\\.b\\+c');
@@ -372,7 +393,7 @@ test('app.js wires grouped attention, batch dismiss, prefs and shortcuts', () =>
   assert.ok(src.includes('grouped: true'), 'grouped default missing');
   assert.ok(src.includes('${alerts} 告警'), 'group header missing alert count');
   assert.ok(src.includes('${mentions} @我'), 'group header missing mention count');
-  assert.ok(src.includes('@我 优先'), 'grouped attention must prioritize mentions');
+  assert.ok(src.includes('@我/关注优先'), 'grouped attention must prioritize mentions/follows');
 });
 
 test('app.js wires toasts, notifications, LLM status and MCP resources', () => {

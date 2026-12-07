@@ -23,7 +23,7 @@ lanxin-board rules validate   # 按 daemon 同样的严格模式校验
 
 看板「设置 → 关注规则」也可以直接编辑并保存（`GET/PUT /api/rules`）；保存时会
 先按同样严格模式校验，通过后原子写入，并热替换规则引擎（下一轮同步生效）。
-设置页默认是**分组可视化表单**：静音、告警/@我、待回复、动态分别成组；会话字段可以直接从最近会话选择（自动写成精确 chatID 正则），也可以手动输入关键词/正则。保存时保留化解/归并/结束语等高级字段。
+设置页默认是**分组可视化表单**：静音、关注对象、告警/@我、待回复、动态分别成组；会话字段可以直接从最近会话选择（自动写成精确 chatID 正则），也可以手动输入关键词/正则。保存时保留化解/归并/结束语等高级字段。
 上方的「运维/个人/发布」预设卡片可以直接应用（会覆盖当前规则，需确认）。
 「高级 YAML / 预设」里可以编辑完整规则，或一键填入运维/个人/发布示例，仍需点击保存。
 AI 客户端可通过 MCP `lanxin_rules`（get/set/reset，set/reset 必须 confirm=true）
@@ -50,7 +50,10 @@ AI 客户端可通过 MCP `lanxin_rules`（get/set/reset，set/reset 必须 conf
 | `mention_pattern` | 覆盖默认的「@本人显示名 + 边界」@我 判定 |
 | `close_patterns` | 私聊最后一条命中时不生成待回复（结束语/纯链接） |
 | `max_age` | 规则层的待回复时效；daemon 下被 `config.yaml` 的 `pending.max_age` 覆盖 |
-| `mute_chats` | 全局静音：这些会话不新建 alert/mention/pending |
+| `follow_senders` | 关注的人：这些发送人的消息进入「关注」条目（任何会话） |
+| `follow_chats` | 关注的群：这些会话的全部发言进入「关注」条目 |
+| `follow_chat_members` | 群内关注成员：`[{chat, members}]`，只在指定群关注指定发送人 |
+| `mute_chats` | 全局静音：这些会话不新建 alert/mention/follow/pending |
 | `mute_senders` | 全局静音：这些发送人不新建关注/待回复 |
 | `mute_patterns` | 全局静音：正文命中不新建关注/待回复 |
 | `alert_chat_allow` | 非空时，只有匹配的会话才产生告警 |
@@ -62,6 +65,22 @@ AI 客户端可通过 MCP `lanxin_rules`（get/set/reset，set/reset 必须 conf
 | `activity.exclude_chats` | 动态视图隐藏这些会话的消息 |
 | `activity.exclude_senders` | 动态视图隐藏这些发送人的消息 |
 | `activity.exclude_patterns` | 动态视图隐藏正文命中的消息 |
+
+### 关注对象的语义
+
+`follow_senders`、`follow_chats`、`follow_chat_members` 命中后创建
+`kind=follow` 的「关注」条目，和告警、@我 并列显示在关注页；可单独筛选。
+已命中告警/@我 的消息不会重复创建关注条目；本人回复后关注条目自动完成。
+全局 `mute_*` 优先于关注。`follow_chats` 关注整个群时消息量可能很大，建议
+在忙群使用 `follow_chat_members` 只关注关键成员。
+
+```yaml
+follow_senders: ['张总', '客户经理']
+follow_chats: ['^重要客户群$']
+follow_chat_members:
+  - chat: '^客户项目群$'
+    members: ['王总', '李经理']
+```
 
 ### 静音的语义
 

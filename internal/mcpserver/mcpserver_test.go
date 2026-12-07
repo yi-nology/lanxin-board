@@ -1257,7 +1257,7 @@ func TestDismissChatTool(t *testing.T) {
 		t.Fatalf("empty chatID err=%v", err)
 	}
 	if _, _, err := b.dismissChat(ctx, nil, dismissChatIn{ChatID: "c1", Kinds: []string{"pending"}}); err == nil ||
-		!strings.Contains(err.Error(), "kinds 只支持 alert/mention") {
+		!strings.Contains(err.Error(), "kinds 只支持 alert/mention/follow") {
 		t.Fatalf("invalid kind err=%v", err)
 	}
 	if n := fd.requestCount(); n != 0 {

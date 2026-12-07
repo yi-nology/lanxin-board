@@ -337,6 +337,7 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
 }
 .tag-alert { background: var(--danger-soft); color: #b91c1c; }
 .tag-mention { background: var(--accent-soft); color: var(--accent); }
+.tag-follow { background: #f6f2e8; color: #7a5a1f; }
 .tag-pending { background: var(--accent-soft); color: var(--accent); }
 .tag-group { background: #f1f5f9; color: #475569; }
 .tag-count { background: #f1f5f9; color: #475569; font-variant-numeric: tabular-nums; }
@@ -622,6 +623,9 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
   .settings-grid > .panel:not(.config-panel):not(.rules-panel) { min-height: 290px; }
 }
 .setting-line { margin: 10px 0 6px; }
+.usage-meter { height: 6px; border-radius: 999px; background: #eef0f3; overflow: hidden; margin: 12px 0 10px; }
+.usage-meter-fill { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .3s ease; }
+.llm-config-link { display: inline-block; }
 .auth-panel .btn-row { gap: 8px; }
 .auth-panel .btn-row .btn { padding: 7px 11px; font-size: 12.5px; }
 .auth-flow { margin-top: 12px; border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; background: var(--surface-2); }
@@ -698,6 +702,12 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
 .rule-chip { display: inline-flex; align-items: center; gap: 4px; background: #e2e8f0; color: #334155; border-radius: 999px; padding: 1px 4px 1px 8px; font-size: 11px; max-width: 100%; }
 .rule-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rule-chip button { border: 0; background: none; color: #64748b; cursor: pointer; padding: 0 3px; font-size: 13px; line-height: 1; }
+.follow-rule-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 9px; }
+.follow-rule { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; background: #fff; font-size: 12px; }
+.follow-rule-main { flex: 1; min-width: 0; word-break: break-word; }
+.rule-chip-remove { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
+.follow-rule-add { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(170px, 1.3fr) auto; gap: 8px; }
+.follow-rule-add .search { width: 100%; min-width: 0; }
 .rule-field-add { display: flex; gap: 8px; }
 .rule-field-add input { flex: 1 1 120px; min-width: 0; }
 .rule-field-add .btn { padding: 7px 11px; font-size: 12px; }
@@ -755,6 +765,10 @@ p code { background: #eef2f7; border-radius: 4px; padding: 0 4px; font-size: 12p
 .help-grid p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 
 .empty { text-align: center; color: var(--muted); padding: 32px 16px; }
+.empty-mark { position: relative; display: block; width: 42px; height: 42px; margin: 0 auto 12px; border: 1px solid var(--border); border-radius: 10px; background: linear-gradient(180deg, #fff, #f7f8fa); }
+.empty-mark::before, .empty-mark::after { content: ""; position: absolute; left: 11px; height: 2px; border-radius: 1px; background: #cbd2da; }
+.empty-mark::before { top: 15px; width: 18px; }
+.empty-mark::after { top: 22px; width: 12px; }
 .empty strong { display: block; color: var(--text); font-size: 14px; margin-bottom: 4px; }
 
 /* ---------- responsive ---------- */
@@ -784,6 +798,7 @@ p code { background: #eef2f7; border-radius: 4px; padding: 0 4px; font-size: 12p
   .activity-time { width: 100%; margin-left: 0; }
 }
 @media (max-width: 520px) {
+  .follow-rule-add { grid-template-columns: minmax(0, 1fr); }
   .overview-hero { padding: 16px; }
   .hero-copy h2 { font-size: 18px; }
   .hero-actions { width: 100%; }

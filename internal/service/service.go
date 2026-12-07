@@ -184,11 +184,15 @@ func (s *Service) State(ctx context.Context) (StateDTO, error) {
 	if err != nil {
 		return StateDTO{}, err
 	}
+	follow, err := s.st.CountItems(ctx, "follow", store.StateNew)
+	if err != nil {
+		return StateDTO{}, err
+	}
 	return StateDTO{
 		Items:            open,
 		Auth:             s.AuthStatus(),
 		Sync:             s.SyncStatus(),
-		Counts:           Counts{Attention: int(alert + mention), Pending: int(pending)},
+		Counts:           Counts{Attention: int(alert + mention + follow), Pending: int(pending)},
 		ActivityFiltered: s.ActivityFiltered(),
 	}, nil
 }
@@ -383,11 +387,11 @@ func (s *Service) ItemAction(ctx context.Context, id, action, origin string) err
 	return nil
 }
 
-// attentionKinds 是批量忽略允许的 kind：只清关注（告警/@我）。pending 不在
-// 范围内——待回复必须逐条处理，批量忽略会把需要回复的事项静默吞掉。
-var attentionKinds = []string{"alert", "mention"}
+// attentionKinds 是批量忽略允许的 kind：只清关注（告警/@我/关注对象）。
+// pending 不在范围内——待回复必须逐条处理，批量忽略会把需要回复的事项静默吞掉。
+var attentionKinds = []string{"alert", "mention", "follow"}
 
-// DismissBatch 批量忽略某会话下的关注条目（alert/mention），返回实际变更
+// DismissBatch 批量忽略某会话下的关注条目（alert/mention/follow），返回实际变更
 // 的条目数。重复调用返回 0（SetItemState 只统计真实状态变化，幂等）。
 // 审计只记会话 ID 与条数，不落任何消息正文/会话名。
 func (s *Service) DismissBatch(ctx context.Context, chatID string, kinds []string, origin string) (int, error) {
@@ -413,7 +417,7 @@ func (s *Service) DismissBatch(ctx context.Context, chatID string, kinds []strin
 	for _, k := range kinds {
 		k = strings.TrimSpace(k)
 		if _, ok := allowed[k]; !ok {
-			return 0, bizerr.NewBadRequestError("kinds 只支持 alert/mention（收到 " + k + "）")
+			return 0, bizerr.NewBadRequestError("kinds 只支持 alert/mention/follow（收到 " + k + "）")
 		}
 		if _, dup := selected[k]; dup {
 			continue

@@ -49,7 +49,7 @@ daemon 直接读消息，也不应直接读取 token / 数据库文件。
 | `lanxin_rules` | `action=get\|set\|reset`、`content?`、`confirm?` | 规则 YAML/路径/预设/`saved` | 低危写（set/reset 必须 confirm=true，热生效） |
 | `lanxin_refresh` | 无 | `messages/chatsActive/errors/itemChanges` | 低危写（只同步，不外发） |
 | `lanxin_dismiss` | `itemID` 必填 | `{ok:true}` | 低危写（只改本地状态） |
-| `lanxin_dismiss_chat` | `chatID` 必填、`kinds?`（缺省 alert+mention） | `dismissed` | 低危写（只改本地状态） |
+| `lanxin_dismiss_chat` | `chatID` 必填、`kinds?`（缺省 alert+mention+follow） | `dismissed` | 低危写（只改本地状态） |
 | `lanxin_item_action` | `itemID` 必填、`action=done\|reopen` | `{ok:true}` | 低危写（只改本地状态） |
 | `lanxin_reply` | `chatID`、`chatName?`、`isGroup?`、`text` | `msgID` | **危险**，默认不注册 |
 
@@ -141,7 +141,7 @@ daemon 直接读消息，也不应直接读取 token / 数据库文件。
 ### 5. 调整关注规则
 
 1. 先 `lanxin_rules(action=get)` 读取当前 `rules.yaml` 与内嵌预设；不要凭空猜字段。
-2. 只改用户明确要求的字段（静音、会话范围、待回复/动态过滤），把完整 YAML 或字段差异
+2. 只改用户明确要求的字段（静音、关注的人/群/群内成员、会话范围、待回复/动态过滤），把完整 YAML 或字段差异
    给用户确认；不要重置无关规则。
 3. 用户明确确认后才调用 `lanxin_rules(action=set, content=<完整 YAML>, confirm=true)`；
    恢复默认用 `action=reset, confirm=true`。保存会热替换，下一轮同步生效。

@@ -48,6 +48,7 @@ export function syncErrorText(lastErr) {
 export function kindLabel(kind) {
   if (kind === 'alert') return '告警';
   if (kind === 'mention') return '@我';
+  if (kind === 'follow') return '关注';
   if (kind === 'pending') return '待回复';
   return kind || '';
 }
@@ -83,7 +84,7 @@ export function sortAttention(items, mode) {
   if (mode === 'oldest') return list.sort((a, b) => ts(a) - ts(b));
   if (mode === 'chat') return list.sort((a, b) => String(a.chatName || '').localeCompare(String(b.chatName || ''), 'zh') || ts(b) - ts(a));
   if (mode === 'priority') {
-    const rank = it => (it.kind === 'mention' ? 2 : 0) + (it.severity === 'high' ? 1 : 0);
+    const rank = it => (it.kind === 'mention' ? 3 : it.kind === 'follow' ? 2 : 0) + (it.severity === 'high' ? 1 : 0);
     return list.sort((a, b) => rank(b) - rank(a) || ts(b) - ts(a));
   }
   return list.sort((a, b) => ts(b) - ts(a));
@@ -424,6 +425,15 @@ const RULE_FORM_GROUPS = [
     ],
   },
   {
+    title: '关注对象',
+    hint: '命中后进入关注列表，与告警/@我 并列',
+    fields: [
+      { path: ['follow_senders'], label: '关注的人', hint: '这些发送人的消息进入关注列表（任何会话）', placeholder: '输入发送人名称，如：张总' },
+      { path: ['follow_chats'], label: '关注的群', hint: '这些群的全部发言进入关注列表；量大时建议用下方的群内成员', chat: true },
+      { path: ['follow_chat_members'], label: '群内关注成员', hint: '只在指定群里关注指定人的发言', type: 'member-rules', wide: true },
+    ],
+  },
+  {
     title: '告警',
     hint: '哪些消息进入「需要关注」',
     fields: [
@@ -605,15 +615,16 @@ async function refresh() {
     refreshRetryTimer = 0;
   }
   try {
-    const [st, alerts, mentions, pending] = await Promise.all([
+    const [st, alerts, mentions, follows, pending] = await Promise.all([
       api('/api/state'),
       api('/api/items?kind=alert&state=new'),
       api('/api/items?kind=mention&state=new'),
+      api('/api/items?kind=follow&state=new'),
       api('/api/items?kind=pending&state=new'),
     ]);
     state = normState(st);
     const toItems = data => (Array.isArray(data) ? data.map(normItem) : []);
-    attentionItems = [...toItems(mentions), ...toItems(alerts)];
+    attentionItems = [...toItems(mentions), ...toItems(follows), ...toItems(alerts)];
     pendingItems = toItems(pending);
     renderAll();
     loadCodes();
@@ -1269,9 +1280,10 @@ function renderOverview() {
   const auth = state.auth || {};
   const alerts = attentionItems.filter(i => i.kind === 'alert').length;
   const mentions = attentionItems.filter(i => i.kind === 'mention').length;
+  const follows = attentionItems.filter(i => i.kind === 'follow').length;
   const left = daysLeft(auth.refreshExpiry);
   stats.replaceChildren(
-    statCard('需要关注', counts.attention ?? attentionItems.length, `${alerts} 告警 · ${mentions} @我（已加载）`, 'attention'),
+    statCard('需要关注', counts.attention ?? attentionItems.length, `${alerts} 告警 · ${mentions} @我 · ${follows} 关注（已加载）`, 'attention'),
     statCard('需要回复', counts.pending ?? pendingItems.length, '私聊待回复', 'pending'),
     statCard('上次同步', sync.lastTick ? timeAgo(sync.lastTick) : '—', sync.lastErr ? '同步异常' : '自动同步正常', 'sync'),
     statCard('授权剩余', left === null ? '—' : `${Math.max(0, left)} 天`, auth.needsAuth ? '需要重新授权' : 'refresh token', 'auth'),
@@ -1314,7 +1326,7 @@ function statCard(label, value, sub, cls) {
 function miniCard(item, kind) {
   const card = el('div', 'card');
   const head = el('div', 'card-head');
-  head.appendChild(tag(kindLabel(item.kind), item.kind === 'mention' ? 'tag-mention' : 'tag-alert'));
+  head.appendChild(tag(kindLabel(item.kind), item.kind === 'mention' ? 'tag-mention' : item.kind === 'follow' ? 'tag-follow' : 'tag-alert'));
   head.appendChild(el('div', 'card-title', item.title || item.chatName));
   card.appendChild(head);
   card.appendChild(el('div', 'card-meta', `${item.chatName || ''} · ${timeAgo(item.lastSeen)}`));
@@ -1334,6 +1346,7 @@ function kv(k, v) {
 
 function emptyBox(title, sub) {
   const box = el('div', 'empty');
+  box.appendChild(el('span', 'empty-mark'));
   box.appendChild(el('strong', null, title));
   box.appendChild(el('span', null, sub));
   return box;
@@ -1345,6 +1358,7 @@ function renderAttention() {
 
   document.getElementById('count-all').textContent = attentionItems.length || '';
   document.getElementById('count-mention').textContent = attentionItems.filter(i => i.kind === 'mention').length || '';
+  document.getElementById('count-follow').textContent = attentionItems.filter(i => i.kind === 'follow').length || '';
   document.getElementById('count-alert').textContent = attentionItems.filter(i => i.kind === 'alert').length || '';
   document.querySelectorAll('#tab-attention .chips .chip').forEach(chip => {
     if (!chip.dataset.kind) return;
@@ -1371,6 +1385,9 @@ function renderAttention() {
       const am = a.items.filter(i => i.kind === 'mention').length;
       const bm = b.items.filter(i => i.kind === 'mention').length;
       if (am !== bm) return bm - am;
+      const af = a.items.filter(i => i.kind === 'follow').length;
+      const bf = b.items.filter(i => i.kind === 'follow').length;
+      if (af !== bf) return bf - af;
       return (Date.parse(b.latest) || 0) - (Date.parse(a.latest) || 0);
     });
     attentionGroups = groups;
@@ -1381,10 +1398,10 @@ function renderAttention() {
       expandAll.classList.toggle('active', allExpanded);
       expandAll.setAttribute('aria-pressed', allExpanded ? 'true' : 'false');
     }
-    hint.textContent = `共 ${sorted.length} 条 · ${groups.length} 个会话（按群分组，@我 优先）`;
+    hint.textContent = `共 ${sorted.length} 条 · ${groups.length} 个会话（按群分组，@我/关注优先）`;
     more.classList.add('hidden');
     if (!groups.length) {
-      list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警或 @我。'));
+      list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警、关注或 @我。'));
       return;
     }
     groups.forEach(g => list.appendChild(attentionGroupCard(g)));
@@ -1399,7 +1416,7 @@ function renderAttention() {
   else if (total > attentionItems.length) hint.textContent = `共 ${total} 条，已加载最近 ${attentionItems.length} 条 · 显示 ${shown.length} 条`;
   else hint.textContent = `共 ${sorted.length} 条 · 显示 ${shown.length} 条`;
   if (!shown.length) {
-    list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警或 @我。'));
+    list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警、关注或 @我。'));
   } else {
     shown.forEach(it => list.appendChild(attentionCard(it)));
   }
@@ -1436,6 +1453,8 @@ function attentionGroupCard(g) {
   head.appendChild(tag(g.isGroup ? '群聊' : '私聊', 'tag-group'));
   const alerts = g.items.filter(i => i.kind === 'alert').length;
   const mentions = g.items.filter(i => i.kind === 'mention').length;
+  const follows = g.items.filter(i => i.kind === 'follow').length;
+  if (follows) head.appendChild(tag(`${follows} 关注`, 'tag-follow'));
   if (alerts) head.appendChild(tag(`${alerts} 告警`, 'tag-alert'));
   if (mentions) head.appendChild(tag(`${mentions} @我`, 'tag-mention'));
   head.appendChild(tag(`${g.items.length} 条`, 'tag-count'));
@@ -1537,7 +1556,7 @@ function dismissGroup(g) {
 function attentionCard(item) {
   const card = el('article', 'card' + (item.severity === 'high' ? ' sev-high' : ''));
   const head = el('div', 'card-head');
-  head.appendChild(tag(kindLabel(item.kind), item.kind === 'mention' ? 'tag-mention' : 'tag-alert'));
+  head.appendChild(tag(kindLabel(item.kind), item.kind === 'mention' ? 'tag-mention' : item.kind === 'follow' ? 'tag-follow' : 'tag-alert'));
   head.appendChild(el('div', 'card-title', item.title || item.chatName));
   card.appendChild(head);
   const meta = el('div', 'card-meta');
@@ -2312,6 +2331,16 @@ function renderSettings() {
     else if (!llmStatus.enabled) llmLine.textContent = '未配置（设置 LANXIN_BOARD_LLM_KEY 后重启 daemon）';
     else llmLine.textContent = `已启用 · ${llmStatus.model || '-'} · 今日 ${llmStatus.used_today || 0}/${llmStatus.daily_call_budget || 0} 次`;
   }
+  const meter = document.getElementById('llm-meter');
+  const fill = document.getElementById('llm-meter-fill');
+  if (meter && fill) {
+    const enabled = Boolean(llmStatus && llmStatus.enabled);
+    const budget = Number(llmStatus && llmStatus.daily_call_budget) || 0;
+    const used = Number(llmStatus && llmStatus.used_today) || 0;
+    const pct = budget > 0 ? Math.min(100, Math.round(used * 100 / budget)) : 0;
+    meter.classList.toggle('hidden', !enabled);
+    fill.style.width = `${pct}%`;
+  }
   const notifyToggle = document.getElementById('notify-toggle');
   if (notifyToggle) notifyToggle.checked = notificationsEnabled();
   const notifyStatus = document.getElementById('notify-status');
@@ -2428,6 +2457,77 @@ async function loadRuleChats() {
   }
 }
 
+function renderFollowMemberField(card) {
+  const rules = Array.isArray(ruleFormValues && ruleFormValues.follow_chat_members)
+    ? ruleFormValues.follow_chat_members : [];
+  const box = el('div', 'follow-rule-list');
+  rules.forEach((rule, idx) => {
+    const row = el('div', 'follow-rule');
+    const main = el('div', 'follow-rule-main');
+    const chat = String(rule.chat || '');
+    const members = Array.isArray(rule.members) ? rule.members.map(String) : [];
+    main.textContent = `${ruleFormLabels.get(chat) || chat} → ${members.join('、') || '（未设置成员）'}`;
+    row.appendChild(main);
+    const del = el('button', 'rule-chip-remove', '×');
+    del.type = 'button';
+    del.title = '移除这条群内关注';
+    del.onclick = () => {
+      const next = rules.slice();
+      next.splice(idx, 1);
+      ruleFormValues.follow_chat_members = next;
+      renderRuleForm();
+    };
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+  card.appendChild(box);
+  const addRow = el('div', 'follow-rule-add');
+  const chatInput = el('input', 'search');
+  chatInput.placeholder = '群名或群 ID';
+  chatInput.setAttribute('list', 'rule-chat-options');
+  chatInput.setAttribute('aria-label', '群内关注：群');
+  const memberInput = el('input', 'search');
+  memberInput.placeholder = '成员，用逗号分隔';
+  memberInput.setAttribute('aria-label', '群内关注：成员');
+  const add = el('button', 'btn', '添加');
+  add.type = 'button';
+  const addValue = () => {
+    let chat = chatInput.value.trim();
+    const members = memberInput.value.split(/[,，、\n]/).map(v => v.trim()).filter(Boolean);
+    if (!chat || !members.length) return;
+    const hit = ruleChats.find(c => c.isGroup && (c.chatName === chat || c.chatID === chat));
+    if (hit) {
+      chat = `^${escapeRegex(hit.chatID)}$`;
+      ruleFormLabels.set(chat, hit.chatName || hit.chatID);
+    }
+    if (!ruleFormValues) ruleFormValues = {};
+    const next = Array.isArray(ruleFormValues.follow_chat_members)
+      ? ruleFormValues.follow_chat_members.slice() : [];
+    const same = next.find(r => r && r.chat === chat);
+    if (same) {
+      const merged = [...new Set([...(same.members || []), ...members])];
+      same.members = merged;
+    } else {
+      next.push({ chat, members: [...new Set(members)] });
+    }
+    ruleFormValues.follow_chat_members = next;
+    renderRuleForm();
+  };
+  add.onclick = addValue;
+  for (const input of [chatInput, memberInput]) {
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addValue();
+      }
+    });
+  }
+  addRow.appendChild(chatInput);
+  addRow.appendChild(memberInput);
+  addRow.appendChild(add);
+  card.appendChild(addRow);
+}
+
 function renderRuleForm() {
   const box = document.getElementById('rules-form');
   if (!box) return;
@@ -2454,10 +2554,15 @@ function renderRuleForm() {
     section.appendChild(head);
     const grid = el('div', 'rule-group-fields');
     for (const field of group.fields) {
-      const values = ruleFormGet(field.path);
-      const card = el('div', 'rule-field');
+      const card = el('div', 'rule-field' + (field.wide ? ' config-wide' : ''));
       card.appendChild(el('div', 'rule-field-label', field.label));
       card.appendChild(el('div', 'rule-field-hint', field.hint));
+      if (field.type === 'member-rules') {
+        renderFollowMemberField(card);
+        grid.appendChild(card);
+        continue;
+      }
+      const values = ruleFormGet(field.path);
       const chips = el('div', 'rule-chips');
       if (values.length) values.forEach((value, idx) => {
         const chip = el('span', 'rule-chip');
@@ -2478,9 +2583,9 @@ function renderRuleForm() {
       if (values.length) card.appendChild(chips);
       const addRow = el('div', 'rule-field-add');
       const input = el('input', 'search');
-      input.placeholder = field.chat
+      input.placeholder = field.placeholder || (field.chat
         ? '选择最近会话，或输入会话名/正则'
-        : (field.label.includes('发送人') ? '输入发送人名称，如：CI 机器人' : '输入关键词，如：广告、心跳');
+        : (field.label.includes('发送人') ? '输入发送人名称，如：CI 机器人' : '输入关键词，如：广告、心跳'));
       if (field.chat) input.setAttribute('list', 'rule-chat-options');
       input.setAttribute('aria-label', `${field.label}规则`);
       const add = el('button', 'btn', '添加');
@@ -3359,6 +3464,11 @@ function boot() {
     renderActivity();
   };
   const helpDialog = document.getElementById('help-dialog');
+  const llmConfigLink = document.getElementById('llm-config-link');
+  if (llmConfigLink) llmConfigLink.onclick = () => {
+    const target = document.getElementById('panel-config');
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
   document.getElementById('contacts-search').addEventListener('input', e => {
     contactQuery = e.target.value;
     scheduleContactSearch();

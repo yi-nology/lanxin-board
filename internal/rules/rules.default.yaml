@@ -23,7 +23,16 @@ mention_pattern: ''
 close_patterns: ['^(好的?|好哒|收到|嗯+|行|OK|ok|谢谢|感谢|多谢)[\s。！!~，,]*$', '^(\[[^\]]+\])+$']
 max_age: 72h
 
-# 全局静音：命中后不新建 alert/mention/pending（已有条目仍可正常化解）。
+# 关注对象：命中的消息进入「关注」条目（kind=follow）。
+# follow_senders 匹配任何会话；follow_chats 匹配群内所有发言；
+# follow_chat_members 只在指定群内关注指定成员。
+# follow_senders: ['张总', '客户经理']
+# follow_chats: ['^重要客户群$']
+# follow_chat_members:
+#   - chat: '^重要客户群$'
+#     members: ['王总', '李经理']
+
+# 全局静音：命中后不新建 alert/mention/follow/pending（已有条目仍可正常化解）。
 # 例：mute_chats: ['^【观测-告警】']、mute_senders: ['^CI 机器人$']
 mute_chats: []
 mute_senders: []
