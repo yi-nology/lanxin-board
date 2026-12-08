@@ -24,6 +24,7 @@
     <button data-tab="settings">设置</button>
   </nav>
   <div class="topbar-right">
+    <button id="command-open" class="btn btn-ghost command-open" title="快速搜索（⌘/Ctrl+K）">搜索</button>
     <span id="sync-dot" class="dot" title="同步状态" aria-hidden="true"></span>
     <span id="status" class="status" aria-live="polite"></span>
     <button id="help-open" class="btn btn-ghost" title="使用帮助">帮助</button>
@@ -407,19 +408,24 @@
         <h2>关于</h2>
         <p id="version-info" class="setting-line">-</p>
         <p class="muted">本地运行，仅监听 127.0.0.1；所有消息渲染走纯文本，链接仅允许 http/https。</p>
-        <p class="muted">快捷键：⌘/Ctrl+K 搜索关注 · r 刷新数据 · 回复框内 ⌘/Ctrl+Enter 发送。</p>
+        <p class="muted">快捷键：⌘/Ctrl+K 快速搜索 · r 刷新数据 · c 复制验证码 · 回复框内 ⌘/Ctrl+Enter 发送。</p>
       </section>
       </div>
     </div>
   </section>
 </main>
+<dialog id="command-dialog" class="command-dialog">
+  <input id="command-input" class="command-input" type="search" autocomplete="off" placeholder="搜索联系人、关注条目或执行操作…" aria-label="快速搜索">
+  <div id="command-results" class="command-results"></div>
+  <p class="command-hint">↑↓ 选择 · Enter 打开 · Esc 关闭</p>
+</dialog>
 <dialog id="help-dialog" class="help-dialog">
   <div class="panel-head">
     <h2>使用帮助</h2>
     <button id="help-close" class="btn" type="button">关闭</button>
   </div>
   <div class="help-grid">
-    <section><h3>概览</h3><p>顶部数字是需要关注和待回复的总量，点击统计卡可直接进入对应页面；「今日总结」可生成一句话结论，支持复制。</p></section>
+    <section><h3>概览</h3><p>顶部数字是需要关注和待回复的总量，点击统计卡可直接进入对应页面；⌘/Ctrl+K 可以搜联系人、关注条目或执行操作。</p></section>
     <section><h3>需要关注</h3><p>默认按群分组。「重点」只显示 @我/关注/应用/私聊，适合从海量群告警里先看真正需要人的；「全部」再看所有告警。群头显示告警、@我 和最新时间；大群默认收起。「静音」会永久不再提醒该会话，可在设置里取消；「忽略本会话」只处理当前条目。</p></section>
     <section><h3>需要回复</h3><p>按会话分组。输入回复后点发送；群聊会二次确认，发送后 2 分钟内可撤回。</p></section>
     <section><h3>通讯录</h3><p>左侧列出最近 30 天有消息的联系人和群；输入 2 个字以上可搜索全公司通讯录。点开后在右侧看历史并直接回复，手机端用「返回」回到列表。</p></section>

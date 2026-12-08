@@ -773,6 +773,49 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
 .tag-danger { background: var(--danger-soft); color: #b91c1c; }
 p code { background: #eef2f7; border-radius: 4px; padding: 0 4px; font-size: 12px; }
 
+.command-dialog {
+  width: min(620px, calc(100vw - 28px));
+  max-height: min(78vh, 640px);
+  margin: 11vh auto;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 80px rgba(15, 23, 42, .22);
+}
+.command-dialog::backdrop { background: rgba(15, 23, 42, .34); backdrop-filter: blur(2px); }
+.command-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 11px 13px;
+  font-size: 15px;
+  outline: none;
+  background: #fff;
+}
+.command-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(31, 78, 121, .12); }
+.command-results { max-height: 52vh; overflow-y: auto; margin-top: 10px; }
+.command-section { padding: 8px 6px 3px; color: var(--muted); font-size: 11px; letter-spacing: .08em; }
+.command-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  padding: 9px 10px;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+.command-item:hover, .command-item.active { background: var(--accent-soft); }
+.command-label { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-item-hint { margin-left: auto; color: var(--muted); font-size: 11px; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-empty { padding: 24px 12px; text-align: center; color: var(--muted); font-size: 13px; }
+.command-hint { margin: 8px 4px 0; text-align: right; color: var(--muted); font-size: 11px; }
+.command-open { font-size: 12px; }
 .help-dialog { width: min(780px, calc(100vw - 32px)); max-height: min(80vh, 720px); border: 0; border-radius: 8px; padding: 20px 22px; box-shadow: 0 24px 80px rgba(15, 23, 42, .28); color: var(--text); }
 .help-dialog::backdrop { background: rgba(15, 23, 42, .38); backdrop-filter: blur(2px); }
 .help-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
@@ -806,6 +849,7 @@ p code { background: #eef2f7; border-radius: 4px; padding: 0 4px; font-size: 12p
   #tabs button.active::after { left: 10px; right: 10px; }
   .brand h1 { display: block; font-size: 14px; }
   .status, .topbar-right .dot { display: none; }
+  .command-open { padding: 7px 9px; }
   main { padding: 18px 16px 60px; }
   .page-head h1 { font-size: 20px; }
   .activity-card { padding: 11px 12px; gap: 9px; }

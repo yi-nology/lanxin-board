@@ -600,6 +600,18 @@ test('settings page has anchored sidebar navigation', () => {
   assert.ok(src.includes('stat-icon'), 'missing decorative stat icons');
 });
 
+test('command palette searches pages, contacts and attention', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="command-dialog"'), 'missing command dialog');
+  assert.ok(html.includes('id="command-open"'), 'missing command button');
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const token of ['openCommand', 'buildCommandItems', 'runCommand', 'command-input', '/api/contacts/search?q=']) {
+    assert.ok(src.includes(token), `missing command palette token ${token}`);
+  }
+  assert.ok(src.includes("String(e.key).toLowerCase() === 'k'"), '⌘K not wired');
+  assert.ok(!src.includes('innerHTML'), 'command palette must not use innerHTML');
+});
+
 test('app.js notices daemon version changes and guides a refresh', () => {
   const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
   assert.ok(src.includes('pageVersion'), 'missing page version tracking');

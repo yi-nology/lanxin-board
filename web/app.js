@@ -3474,6 +3474,186 @@ function updateSettingsNavActive() {
   state.links.forEach(a => a.classList.toggle('active', a.getAttribute('href') === `#${current}`));
 }
 
+const COMMAND_ACTIONS = [
+  { label: '打开概览', hint: '今日摘要与统计', run: () => switchTab('overview') },
+  { label: '打开需要关注', hint: '告警、@我、关注、应用', run: () => switchTab('attention') },
+  { label: '打开需要回复', hint: '私聊待回复', run: () => switchTab('pending') },
+  { label: '打开通讯录', hint: '联系人与在线拉取消息', run: () => switchTab('contacts') },
+  { label: '打开动态', hint: '最近消息与搜索', run: () => switchTab('activity') },
+  { label: '打开 MCP', hint: 'AI 客户端配置与工具', run: () => switchTab('mcp') },
+  { label: '打开设置', hint: '授权、配置与规则', run: () => switchTab('settings') },
+  { label: '生成今日总结', hint: '按当前关注生成摘要', run: () => {
+    switchTab('overview');
+    generateDigest(Boolean(digestResult));
+  } },
+  { label: '立即同步蓝信', hint: '触发一次增量同步', run: () => {
+    api('/api/scan', { method: 'POST', body: '{}', timeoutMs: 75000 })
+      .then(() => { toast('同步完成', 'ok'); refresh(); })
+      .catch(e => toast(e.message, 'error'));
+  } },
+  { label: '刷新页面', hint: '加载最新前端资源', run: () => location.reload() },
+];
+
+let commandItems = [];
+let commandIndex = 0;
+let commandRemote = [];
+let commandSearchTimer = 0;
+let commandSearchSeq = 0;
+let commandOpen = false;
+
+function commandQuery() {
+  const input = document.getElementById('command-input');
+  return input ? input.value.trim() : '';
+}
+
+function commandMatches(text, q) {
+  return !q || String(text || '').toLowerCase().includes(q.toLowerCase());
+}
+
+function openCommand() {
+  const dialog = document.getElementById('command-dialog');
+  const input = document.getElementById('command-input');
+  if (!dialog || !input) return;
+  commandOpen = true;
+  commandIndex = 0;
+  commandRemote = [];
+  input.value = '';
+  if (!contactChats.length) loadContacts();
+  renderCommand();
+  if (!dialog.open) {
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+  }
+  input.focus();
+}
+
+function closeCommand() {
+  const dialog = document.getElementById('command-dialog');
+  commandOpen = false;
+  clearTimeout(commandSearchTimer);
+  commandSearchSeq++;
+  if (!dialog) return;
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+}
+
+function buildCommandItems() {
+  const q = commandQuery();
+  const items = [];
+  for (const action of COMMAND_ACTIONS) {
+    if (commandMatches(action.label, q) || commandMatches(action.hint, q)) {
+      items.push({ type: 'action', section: '操作', label: action.label, hint: action.hint, run: action.run });
+    }
+  }
+  const chats = (contactChats || []).filter(c => commandMatches(c.chatName, q) || commandMatches(c.lastText, q)).slice(0, 5);
+  for (const chat of chats) {
+    items.push({
+      type: 'chat', section: '联系人 / 群', label: chat.chatName || chat.chatID,
+      hint: chat.isGroup ? '群聊' : '私聊', chat,
+    });
+  }
+  for (const remote of commandRemote) {
+    if (chats.some(c => c.chatID === remote.chatID)) continue;
+    items.push({
+      type: 'chat', section: '全公司联系人', label: remote.chatName,
+      hint: (remote.sectors || []).join(' / ') || '全公司', chat: remote,
+    });
+  }
+  const seen = new Set(chats.map(c => c.chatID));
+  for (const remote of commandRemote) seen.add(remote.chatID);
+  const attention = (attentionItems || [])
+    .filter(it => commandMatches(it.title, q) || commandMatches(it.chatName, q) || commandMatches(it.snippet, q))
+    .slice(0, 5);
+  for (const it of attention) {
+    items.push({
+      type: 'attention', section: '关注条目', label: it.title || it.chatName,
+      hint: `${kindLabel(it.kind)} · ${it.chatName || ''}`, item: it,
+    });
+  }
+  return items;
+}
+
+function renderCommand() {
+  const box = document.getElementById('command-results');
+  if (!box) return;
+  commandItems = buildCommandItems();
+  if (commandIndex >= commandItems.length) commandIndex = Math.max(0, commandItems.length - 1);
+  box.replaceChildren();
+  if (!commandItems.length) {
+    box.appendChild(el('div', 'command-empty', commandQuery() ? '没有匹配结果' : '输入关键词搜索联系人或关注条目'));
+    return;
+  }
+  let section = '';
+  commandItems.forEach((item, idx) => {
+    if (item.section !== section) {
+      section = item.section;
+      box.appendChild(el('div', 'command-section', section));
+    }
+    const row = el('button', 'command-item' + (idx === commandIndex ? ' active' : ''));
+    row.type = 'button';
+    row.dataset.index = String(idx);
+    row.appendChild(el('span', 'command-label', item.label));
+    if (item.hint) row.appendChild(el('span', 'command-item-hint', item.hint));
+    row.onclick = () => runCommand(item);
+    box.appendChild(row);
+  });
+  const active = box.querySelector('.command-item.active');
+  if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+}
+
+function runCommand(item) {
+  if (!item) return;
+  closeCommand();
+  if (item.type === 'action') {
+    item.run();
+    return;
+  }
+  if (item.type === 'chat') {
+    switchTab('contacts');
+    openContact(item.chat);
+    return;
+  }
+  if (item.type === 'attention') {
+    view.kind = 'all';
+    view.q = item.item.chatName || item.item.title || '';
+    switchTab('attention');
+    const search = document.getElementById('attention-search');
+    if (search) search.value = view.q;
+    renderAttention();
+  }
+}
+
+function scheduleCommandSearch() {
+  clearTimeout(commandSearchTimer);
+  const q = commandQuery();
+  commandSearchSeq++;
+  if (q.length < 2) {
+    commandRemote = [];
+    renderCommand();
+    return;
+  }
+  commandSearchTimer = setTimeout(async () => {
+    const seq = ++commandSearchSeq;
+    try {
+      const data = await api(`/api/contacts/search?q=${encodeURIComponent(q)}`, { timeoutMs: 30000 });
+      if (seq !== commandSearchSeq || !commandOpen) return;
+      commandRemote = (Array.isArray(data && data.contacts) ? data.contacts : []).map(c => ({
+        chatID: String(c.staff_id || c.staffID || ''),
+        chatName: String(c.name || ''),
+        isGroup: false,
+        messageCount: 0,
+        lastMessage: '',
+        lastText: '',
+        remote: true,
+        sectors: Array.isArray(c.sectors) ? c.sectors.map(String) : [],
+      })).filter(c => c.chatID && c.chatName);
+    } catch {
+      if (seq === commandSearchSeq) commandRemote = [];
+    }
+    if (seq === commandSearchSeq) renderCommand();
+  }, 300);
+}
+
 function initSettingsNav() {
   if (settingsNavReady) return;
   settingsNavReady = true;
@@ -3690,6 +3870,41 @@ function boot() {
       if (e.target === helpDialog) helpDialog.close();
     });
   }
+  const commandOpenBtn = document.getElementById('command-open');
+  if (commandOpenBtn) commandOpenBtn.onclick = openCommand;
+  const commandDialog = document.getElementById('command-dialog');
+  const commandInput = document.getElementById('command-input');
+  if (commandDialog) {
+    commandDialog.addEventListener('click', e => {
+      if (e.target === commandDialog) closeCommand();
+    });
+    commandDialog.addEventListener('close', () => {
+      commandOpen = false;
+      clearTimeout(commandSearchTimer);
+      commandSearchSeq++;
+    });
+  }
+  if (commandInput) {
+    commandInput.addEventListener('input', () => {
+      commandIndex = 0;
+      renderCommand();
+      scheduleCommandSearch();
+    });
+    commandInput.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        commandIndex = Math.min(commandItems.length - 1, commandIndex + 1);
+        renderCommand();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        commandIndex = Math.max(0, commandIndex - 1);
+        renderCommand();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        runCommand(commandItems[commandIndex]);
+      }
+    });
+  }
   const updateReload = document.getElementById('update-reload');
   if (updateReload) updateReload.onclick = () => location.reload();
   document.getElementById('refresh-now').onclick = async () => {
@@ -3761,8 +3976,7 @@ function boot() {
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (active && active.isContentEditable);
     if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === 'k') {
       e.preventDefault();
-      switchTab('attention');
-      document.getElementById('attention-search').focus();
+      openCommand();
       return;
     }
     if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && String(e.key).toLowerCase() === 'c' && activeOTP(otpCodes).length) {
