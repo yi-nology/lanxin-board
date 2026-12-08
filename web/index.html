@@ -118,6 +118,7 @@
     <div class="toolbar">
       <div class="chips" role="group" aria-label="筛选关注类型">
         <button data-kind="all" class="chip active" aria-pressed="true">全部 <span id="count-all"></span></button>
+        <button data-kind="important" class="chip" aria-pressed="false">重点 <span id="count-important"></span></button>
         <button data-kind="mention" class="chip" aria-pressed="false">@我 <span id="count-mention"></span></button>
         <button data-kind="follow" class="chip" aria-pressed="false">关注 <span id="count-follow"></span></button>
         <button data-kind="app" class="chip" aria-pressed="false">应用 <span id="count-app"></span></button>
@@ -389,7 +390,7 @@
       </section>
       <section id="panel-notify" class="panel">
         <h2>通知</h2>
-        <label class="check-line"><input id="notify-toggle" type="checkbox"> 新待回复时发送桌面通知</label>
+        <label class="check-line"><input id="notify-toggle" type="checkbox"> 新待回复 / 新验证码时发送桌面通知</label>
         <p id="notify-status" class="muted">未开启</p>
       </section>
       <section id="panel-token" class="panel">
@@ -419,7 +420,7 @@
   </div>
   <div class="help-grid">
     <section><h3>概览</h3><p>顶部数字是需要关注和待回复的总量，点击统计卡可直接进入对应页面；「今日总结」可生成一句话结论，支持复制。</p></section>
-    <section><h3>需要关注</h3><p>默认按群分组。群头显示告警、@我 和最新时间；大群默认收起，点「展开」看明细。「静音」会永久不再提醒该会话，可在设置里取消；「忽略本会话」只处理当前条目。</p></section>
+    <section><h3>需要关注</h3><p>默认按群分组。「重点」只显示 @我/关注/应用/私聊，适合从海量群告警里先看真正需要人的；「全部」再看所有告警。群头显示告警、@我 和最新时间；大群默认收起。「静音」会永久不再提醒该会话，可在设置里取消；「忽略本会话」只处理当前条目。</p></section>
     <section><h3>需要回复</h3><p>按会话分组。输入回复后点发送；群聊会二次确认，发送后 2 分钟内可撤回。</p></section>
     <section><h3>通讯录</h3><p>左侧列出最近 30 天有消息的联系人和群；输入 2 个字以上可搜索全公司通讯录。点开后在右侧看历史并直接回复，手机端用「返回」回到列表。</p></section>
     <section><h3>动态</h3><p>按天查看最近消息；可以用会话下拉只看某个群，也可以搜索最近 30 天。</p></section>

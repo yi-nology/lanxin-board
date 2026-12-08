@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape, validateConfigValues, activeOTP, otpRemaining, filterContacts } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape, validateConfigValues, activeOTP, otpRemaining, filterContacts, isImportantAttention } from './app.js';
 
 test('splitLinks marks http links only', () => {
   const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
@@ -100,6 +100,22 @@ test('filterAttention supports follow items', () => {
   assert.equal(filterAttention(list, 'all', '').length, 4);
   assert.equal(filterAttention(list, 'all', '合同').length, 1);
   assert.equal(sortAttention(list, 'priority')[0].kind, 'mention');
+});
+
+test('important focus keeps human/followed/app/private items', () => {
+  const list = [
+    { kind: 'alert', isGroup: true, chatName: '大告警群' },
+    { kind: 'alert', isGroup: false, chatName: '同事' },
+    { kind: 'mention', isGroup: true, chatName: '项目群' },
+    { kind: 'follow', isGroup: true, chatName: '客户群' },
+    { kind: 'app', isGroup: true, chatName: '构建机器人' },
+  ];
+  assert.deepEqual(list.map(isImportantAttention), [false, true, true, true, true]);
+  assert.equal(filterAttention(list, 'important', '').length, 4);
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('data-kind="important"'), 'missing important filter chip');
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes("'important', 'alert', 'mention', 'follow', 'app'"), 'attention filters must persist');
 });
 
 test('sortAttention respects priority/newest/oldest/chat', () => {

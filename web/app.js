@@ -68,11 +68,19 @@ export function filterPendingByVerdict(items, verdict) {
   return list.filter(i => i.llmVerdict === verdict);
 }
 
-// 关注列表筛选：kind 为 all/alert/mention；q 匹配会话名、标题、摘要。
+// 重点：@我、关注对象、应用、私聊消息；用于从海量群告警中先看真正需要人的。
+export function isImportantAttention(it) {
+  if (!it) return false;
+  return it.kind === 'mention' || it.kind === 'follow' || it.kind === 'app' || !it.isGroup;
+}
+
+// 关注列表筛选：kind 为 all/important/alert/mention/follow/app；q 匹配会话名、标题、摘要。
 export function filterAttention(items, kind, q) {
   const keyword = String(q || '').trim().toLowerCase();
   return (Array.isArray(items) ? items : []).filter(it => {
-    if (kind && kind !== 'all' && it.kind !== kind) return false;
+    if (kind === 'important') {
+      if (!isImportantAttention(it)) return false;
+    } else if (kind && kind !== 'all' && it.kind !== kind) return false;
     if (!keyword) return true;
     return [it.chatName, it.title, it.snippet].some(v => String(v || '').toLowerCase().includes(keyword));
   });
@@ -583,7 +591,7 @@ const view = {
 function loadPrefs() {
   try {
     const kind = localStorage.getItem(PREF.kind);
-    if (kind === 'all' || kind === 'alert' || kind === 'mention') view.kind = kind;
+    if (['all', 'important', 'alert', 'mention', 'follow', 'app'].includes(kind)) view.kind = kind;
     const sort = localStorage.getItem(PREF.sort);
     if (sort === 'newest' || sort === 'oldest' || sort === 'chat' || sort === 'priority') view.sort = sort;
     view.grouped = localStorage.getItem(PREF.grouped) !== '0';
@@ -726,7 +734,7 @@ function setNotificationsEnabled(on) {
   const toggle = document.getElementById('notify-toggle');
   const status = document.getElementById('notify-status');
   if (toggle) toggle.checked = on;
-  if (status) status.textContent = on ? '已开启：仅在有新待回复时提示' : '未开启';
+  if (status) status.textContent = on ? '已开启：新待回复或新验证码时提示' : '未开启';
 }
 
 async function toggleNotifications() {
@@ -749,7 +757,7 @@ async function toggleNotifications() {
     return;
   }
   setNotificationsEnabled(true);
-  toast('已开启新待回复桌面通知', 'ok');
+  toast('已开启新待回复 / 验证码桌面通知', 'ok');
 }
 
 function maybeNotifyPending() {
@@ -915,6 +923,8 @@ function renderMcp() {
 
 let otpCodes = [];
 let otpTimer = 0;
+let otpNoticeReady = false;
+let lastOTPNotice = '';
 let appMessages = [];
 let appApps = [];
 
@@ -942,6 +952,24 @@ function stopOTPTimer() {
   }
 }
 
+function maybeNotifyOTP(current) {
+  if (!notificationsEnabled()) return;
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    const n = new Notification('蓝信看板：新的登录验证码', {
+      body: `${current.chat_name || '关注的应用'} 有新验证码，点击打开看板复制（不在通知里显示数字）`,
+      tag: 'lanxin-board-otp',
+    });
+    n.onclick = () => {
+      window.focus();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      n.close();
+    };
+  } catch {
+    // 浏览器不允许通知时不阻塞验证码条。
+  }
+}
+
 function renderOTP() {
   const bar = document.getElementById('otp-bar');
   if (!bar) return;
@@ -953,6 +981,13 @@ function renderOTP() {
     return;
   }
   const current = active[0];
+  if (!otpNoticeReady) {
+    otpNoticeReady = true;
+    lastOTPNotice = current.code;
+  } else if (current.code !== lastOTPNotice) {
+    lastOTPNotice = current.code;
+    maybeNotifyOTP(current);
+  }
   const code = document.getElementById('otp-code');
   const source = document.getElementById('otp-source');
   const remaining = document.getElementById('otp-remaining');
@@ -1446,6 +1481,7 @@ function renderAttention() {
   const sorted = sortAttention(attention, view.sort);
 
   document.getElementById('count-all').textContent = attentionItems.length || '';
+  document.getElementById('count-important').textContent = attentionItems.filter(isImportantAttention).length || '';
   document.getElementById('count-mention').textContent = attentionItems.filter(i => i.kind === 'mention').length || '';
   document.getElementById('count-follow').textContent = attentionItems.filter(i => i.kind === 'follow').length || '';
   document.getElementById('count-app').textContent = attentionItems.filter(i => i.kind === 'app').length || '';
@@ -1491,7 +1527,9 @@ function renderAttention() {
       expandAll.classList.toggle('active', allExpanded);
       expandAll.setAttribute('aria-pressed', allExpanded ? 'true' : 'false');
     }
-    hint.textContent = `共 ${sorted.length} 条 · ${groups.length} 个会话（按群分组，@我/关注/应用优先）`;
+    hint.textContent = view.kind === 'important'
+      ? `重点 ${sorted.length} 条 · ${groups.length} 个会话（@我/关注/应用/私聊）`
+      : `共 ${sorted.length} 条 · ${groups.length} 个会话（按群分组，@我/关注/应用优先）`;
     more.classList.add('hidden');
     if (!groups.length) {
       list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警、关注、应用或 @我。'));
