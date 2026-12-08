@@ -773,6 +773,25 @@ main { max-width: 1160px; margin: 0 auto; padding: 28px 28px 80px; }
 .tag-danger { background: var(--danger-soft); color: #b91c1c; }
 p code { background: #eef2f7; border-radius: 4px; padding: 0 4px; font-size: 12px; }
 
+.context-dialog {
+  width: min(720px, calc(100vw - 28px));
+  max-height: min(84vh, 760px);
+  margin: 8vh auto;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 80px rgba(15, 23, 42, .22);
+}
+.context-dialog::backdrop { background: rgba(15, 23, 42, .34); backdrop-filter: blur(2px); }
+.context-dialog .panel-head { margin-bottom: 6px; }
+.context-messages { display: flex; flex-direction: column; gap: 10px; max-height: 62vh; overflow-y: auto; padding: 10px 2px; }
+.context-msg { display: flex; flex-direction: column; align-items: flex-start; }
+.context-msg.self { align-items: flex-end; }
+.context-msg-meta { color: var(--muted); font-size: 11px; margin-bottom: 3px; }
+.context-msg-body { max-width: 82%; border: 1px solid var(--border); background: #fff; border-radius: 8px; padding: 7px 10px; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.55; }
+.context-msg.self .context-msg-body { background: var(--accent-soft); border-color: #c9d7e4; }
 .command-dialog {
   width: min(620px, calc(100vw - 28px));
   max-height: min(78vh, 640px);

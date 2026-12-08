@@ -600,6 +600,17 @@ test('settings page has anchored sidebar navigation', () => {
   assert.ok(src.includes('stat-icon'), 'missing decorative stat icons');
 });
 
+test('item context dialog is wired to the context API', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="context-dialog"'), 'missing context dialog');
+  assert.ok(html.includes('id="context-messages"'), 'missing context message area');
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('openItemContext'), 'missing context opener');
+  assert.ok(src.includes('/context?limit=30'), 'context API not used');
+  assert.ok(src.includes("actionBtn('上下文'"), 'context action missing');
+  assert.ok(!src.includes('innerHTML'), 'context must render with DOM APIs');
+});
+
 test('command palette searches pages, contacts and attention', () => {
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('id="command-dialog"'), 'missing command dialog');

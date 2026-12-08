@@ -1686,6 +1686,41 @@ function dismissGroup(g) {
   }).catch(e => toast(e.message, 'error'));
 }
 
+async function openItemContext(item) {
+  const dialog = document.getElementById('context-dialog');
+  const title = document.getElementById('context-title');
+  const meta = document.getElementById('context-meta');
+  const box = document.getElementById('context-messages');
+  if (!dialog || !title || !meta || !box) return;
+  title.textContent = `${item.chatName || item.chatID} · 对话上下文`;
+  meta.textContent = `${item.title || ''} · ${timeAgo(item.lastSeen)}`;
+  box.replaceChildren(el('div', 'muted', '加载中…'));
+  if (!dialog.open) {
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+  }
+  try {
+    const data = await api(`/api/items/${encodeURIComponent(item.id)}/context?limit=30`, { timeoutMs: 30000 });
+    const messages = (Array.isArray(data && data.messages) ? data.messages : []).map(normMessage);
+    box.replaceChildren();
+    if (!messages.length) {
+      box.appendChild(emptyBox('暂无更早的消息', '该条目之前没有可显示的上下文。'));
+      return;
+    }
+    for (const m of messages) {
+      const wrap = el('div', 'context-msg' + (m.senderIsMe ? ' self' : ''));
+      wrap.appendChild(el('div', 'context-msg-meta', `${m.senderIsMe ? '我' : (m.sender || '对方')} · ${fmtTime(m.sendTime)}`));
+      const body = el('div', 'context-msg-body');
+      appendRichText(body, m.text || '[非文本消息]');
+      wrap.appendChild(body);
+      box.appendChild(wrap);
+    }
+    box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    box.replaceChildren(emptyBox('上下文加载失败', e.message));
+  }
+}
+
 function attentionCard(item) {
   const card = el('article', 'card' + (item.severity === 'high' ? ' sev-high' : ''));
   const head = el('div', 'card-head');
@@ -1704,6 +1739,9 @@ function attentionCard(item) {
     if (body) card.appendChild(textBlock(body));
   }
   const actions = el('div', 'actions');
+  const context = actionBtn('上下文', () => openItemContext(item));
+  context.title = '查看这条消息之前的对话';
+  actions.appendChild(context);
   actions.appendChild(actionBtn('忽略', () => act(item, 'dismiss')));
   actions.appendChild(actionBtn('已处理', () => act(item, 'done')));
   card.appendChild(actions);
@@ -1878,6 +1916,9 @@ function pendingCard(item, grouped = false) {
   const spacer = el('span', 'spacer');
   actions.appendChild(counter);
   actions.appendChild(spacer);
+  const context = actionBtn('上下文', () => openItemContext(item));
+  context.title = '查看这条消息之前的对话';
+  actions.appendChild(context);
   actions.appendChild(suggest);
   actions.appendChild(send);
   actions.appendChild(dismiss);
@@ -3868,6 +3909,13 @@ function boot() {
   if (helpDialog) {
     helpDialog.addEventListener('click', e => {
       if (e.target === helpDialog) helpDialog.close();
+    });
+  }
+  const contextDialog = document.getElementById('context-dialog');
+  if (contextDialog) {
+    document.getElementById('context-close').onclick = () => contextDialog.close();
+    contextDialog.addEventListener('click', e => {
+      if (e.target === contextDialog) contextDialog.close();
     });
   }
   const commandOpenBtn = document.getElementById('command-open');
