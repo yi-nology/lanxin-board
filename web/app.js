@@ -1333,6 +1333,11 @@ function renderOverviewHero() {
   const sub = sync
     ? `最近同步 ${timeAgo(sync)} · 明细已按群分组，消息只在本机处理`
     : '正在建立首次同步，请稍候…';
+  const dateText = new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric', month: 'long', day: 'numeric', weekday: 'long',
+  }).format(new Date());
+  const kicker = document.getElementById('hero-kicker');
+  if (kicker) kicker.textContent = `${dateText} · 本地运行 · 消息不离开这台电脑`;
   document.getElementById('hero-title').textContent = title;
   document.getElementById('hero-sub').textContent = sub;
 }
@@ -1349,7 +1354,13 @@ function renderOverview() {
   const apps = attentionItems.filter(i => i.kind === 'app').length;
   const left = daysLeft(auth.refreshExpiry);
   stats.replaceChildren(
-    statCard('需要关注', counts.attention ?? attentionItems.length, `${alerts} 告警 · ${mentions} @我 · ${follows} 关注 · ${apps} 应用（已加载）`, 'attention'),
+    statCard('需要关注', counts.attention ?? attentionItems.length,
+      [
+        `${alerts} 告警`, `${mentions} @我`,
+        follows ? `${follows} 关注` : '', apps ? `${apps} 应用` : '',
+        (counts.attention || 0) > attentionItems.length ? `明细 ${attentionItems.length}/${counts.attention}` : '',
+      ].filter(Boolean).join(' · '),
+      'attention'),
     statCard('需要回复', counts.pending ?? pendingItems.length, '私聊待回复', 'pending'),
     statCard('上次同步', sync.lastTick ? timeAgo(sync.lastTick) : '—', sync.lastErr ? '同步异常' : '自动同步正常', 'sync'),
     statCard('授权剩余', left === null ? '—' : `${Math.max(0, left)} 天`, auth.needsAuth ? '需要重新授权' : 'refresh token', 'auth'),
@@ -1386,6 +1397,18 @@ function statCard(label, value, sub, cls) {
   box.appendChild(el('div', 'label', label));
   box.appendChild(el('div', 'value', String(value)));
   box.appendChild(el('div', 'sub', sub));
+  const target = cls === 'attention' ? 'attention' : cls === 'pending' ? 'pending' : 'settings';
+  box.classList.add('stat-link');
+  box.tabIndex = 0;
+  box.setAttribute('role', 'button');
+  box.title = `打开${target === 'attention' ? '需要关注' : target === 'pending' ? '需要回复' : '设置'}`;
+  box.onclick = () => switchTab(target);
+  box.onkeydown = e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      switchTab(target);
+    }
+  };
   return box;
 }
 
