@@ -559,6 +559,7 @@ let contactSearchSeq = 0;
 let contactSearchTimer = 0;
 let contactSearchLoading = false;
 let contactSearchError = '';
+let contactLiveLoading = false;
 const contactDrafts = new Map();
 
 let attentionGroups = [];
@@ -3208,6 +3209,7 @@ async function loadContacts() {
 function openContact(chat) {
   activeContact = chat;
   contactMessages = [];
+  contactLiveLoading = false;
   const layout = document.getElementById('contacts-layout');
   if (layout) layout.classList.add('show-detail');
   renderContacts();
@@ -3277,6 +3279,42 @@ function renderContactMessages() {
   box.scrollTop = box.scrollHeight;
 }
 
+async function loadLiveContactHistory(chat, btn) {
+  if (!chat || !chat.chatID || contactLiveLoading) return;
+  if (!activeContact || activeContact.chatID !== chat.chatID) return;
+  contactLiveLoading = true;
+  const button = btn || document.getElementById('contact-live');
+  const old = button ? button.textContent : '';
+  if (button) {
+    button.disabled = true;
+    button.textContent = '拉取中…';
+  }
+  try {
+    const path = `/api/chats/${encodeURIComponent(chat.chatID)}/live?days=7&limit=100&group=${chat.isGroup ? 1 : 0}&name=${encodeURIComponent(chat.chatName || '')}`;
+    const data = await api(path, { timeoutMs: 60000 });
+    if (!activeContact || activeContact.chatID !== chat.chatID) return;
+    const live = (Array.isArray(data) ? data : []).map(normMessage);
+    const merged = new Map();
+    for (const m of [...contactMessages, ...live]) {
+      const key = `${m.chatID}|${m.sendTime}|${m.sender}|${m.text}`;
+      merged.set(key, m);
+    }
+    contactMessages = [...merged.values()];
+    activeContact.messageCount = Math.max(activeContact.messageCount || 0, contactMessages.length);
+    renderContactMessages();
+    renderConversation();
+    toast(`已拉取 ${live.length} 条蓝信消息`, 'ok');
+  } catch (e) {
+    toast('拉取失败：' + e.message, 'error');
+  } finally {
+    contactLiveLoading = false;
+    if (button) {
+      button.disabled = false;
+      button.textContent = old || '拉取蓝信消息';
+    }
+  }
+}
+
 async function loadContactHistory(chat) {
   if (!chat || !chat.chatID) return;
   const seq = ++contactHistorySeq;
@@ -3293,6 +3331,9 @@ async function loadContactHistory(chat) {
     }
     contactMessages = fetched;
     renderContactMessages();
+    if (!contactMessages.length && chat.remote) {
+      loadLiveContactHistory(chat);
+    }
   } catch (e) {
     if (seq !== contactHistorySeq || !activeContact || activeContact.chatID !== chat.chatID) return;
     if (box) box.replaceChildren(emptyBox('消息加载失败', e.message));
@@ -3565,6 +3606,9 @@ function boot() {
     }
   });
   document.getElementById('contact-send').onclick = sendContactReply;
+  document.getElementById('contact-live').onclick = () => {
+    if (activeContact) loadLiveContactHistory(activeContact);
+  };
   const otpCopy = document.getElementById('otp-copy');
   if (otpCopy) otpCopy.onclick = copyOTPCode;
   const otpCode = document.getElementById('otp-code');

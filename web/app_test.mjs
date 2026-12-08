@@ -347,6 +347,9 @@ test('contacts tab is wired to chat history and reply API', () => {
   assert.ok(src.includes('/messages?days=30&limit=200'), 'missing chat history call');
   assert.ok(src.includes("api('/api/reply'"), 'missing contact reply call');
   assert.ok(src.includes('contacts-back'), 'missing mobile back button');
+  assert.ok(src.includes('/live?days=7'), 'missing live chat history call');
+  assert.ok(src.includes('loadLiveContactHistory'), 'live history handler missing');
+  assert.ok(html.includes('id="contact-live"'), 'missing live history button');
   assert.ok(src.includes("api(`/api/contacts/search?q=${encodeURIComponent(q)}`"), 'missing full-company contact search');
   assert.ok(src.includes('scheduleContactSearch'), 'missing debounced contact search');
   assert.ok(!src.includes('innerHTML'), 'contacts rendering must not use innerHTML');

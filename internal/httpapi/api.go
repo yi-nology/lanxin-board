@@ -25,6 +25,7 @@ import (
 	"lanxin-board/internal/otp"
 	"lanxin-board/internal/rules"
 	"lanxin-board/internal/service"
+	"lanxin-board/internal/store"
 	"lanxin-board/web"
 )
 
@@ -91,6 +92,7 @@ func (a *API) Register(h *server.Hertz) {
 	api.GET("/activity", a.getActivity)
 	api.GET("/chats", a.getChats)
 	api.GET("/chats/:chatID/messages", a.getChatMessages)
+	api.GET("/chats/:chatID/live", a.getLiveChatMessages)
 	api.GET("/contacts/search", a.getContactSearch)
 	api.GET("/search", a.getSearch)
 	api.GET("/health", a.getHealth)
@@ -393,6 +395,29 @@ func (a *API) getChatMessages(ctx context.Context, c *app.RequestContext) {
 	if err != nil {
 		mw.Fail(ctx, c, err)
 		return
+	}
+	mw.SuccessResp(c, msgs)
+}
+
+// getLiveChatMessages 直接从蓝信拉取某会话最近消息（不落库），用于通讯录
+// 里尚未同步的联系人/群。query: days(1..30), limit(1..200), group=1, name。
+func (a *API) getLiveChatMessages(ctx context.Context, c *app.RequestContext) {
+	days, ok := queryInt(c, "days", 0)
+	if !ok {
+		return
+	}
+	limit, ok := queryInt(c, "limit", 0)
+	if !ok {
+		return
+	}
+	group := c.Query("group") == "1" || c.Query("group") == "true"
+	msgs, err := a.svc.LiveChatHistory(ctx, c.Param("chatID"), c.Query("name"), group, days, limit)
+	if err != nil {
+		mw.Fail(ctx, c, err)
+		return
+	}
+	if msgs == nil {
+		msgs = []store.Message{}
 	}
 	mw.SuccessResp(c, msgs)
 }
