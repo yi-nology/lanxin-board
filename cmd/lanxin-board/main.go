@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,7 +36,7 @@ func main() {
 		Default: "daemon",
 		Commands: []cli.Command{
 			{Name: "daemon", Summary: "常驻：同步 + 规则 + 本地看板", Run: runDaemon},
-			{Name: "auth", Summary: "蓝信授权 login/code/status", Run: runAuth},
+			{Name: "auth", Summary: "蓝信授权 init/login/code/status", Run: runAuth},
 			{Name: "doctor", Summary: "检查安装、授权、daemon 与 LLM 环境", Run: runDoctor},
 			{Name: "rules", Summary: "查看/校验/初始化关注规则", Run: runRules},
 			{Name: "audit", Summary: "发送审计链 verify", Run: runAudit},
@@ -279,8 +280,16 @@ func remainingDays(expiry time.Time) int {
 }
 
 func runAuth(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	// init 有自己的用法与 flags，先分流（auth init --help 才能打印 init 用法）。
+	if len(args) > 0 && args[0] == "init" {
+		cfg, ok := loadCfg(stderr)
+		if !ok {
+			return cli.ExitError
+		}
+		return runAuthInit(args[1:], cfg, stdout, stderr, os.Stdin)
+	}
 	if wantsHelp(args) {
-		fmt.Fprintln(stdout, "用法: lanxin-board auth [login | code <CODE> | status]")
+		fmt.Fprintln(stdout, "用法: lanxin-board auth [init | login | code <CODE> | status]")
 		return cli.ExitOK
 	}
 	fs := cli.NewFlagSet("auth", stderr)
@@ -310,6 +319,21 @@ func runAuth(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "凭证备份恢复失败:", rerr)
 	} else if restored {
 		fmt.Fprintln(stderr, "凭证缺失，已从备份恢复")
+	}
+	// 从 lansenger CLI 共享库一次性迁移到 board 自有凭证库（新库已有凭证时
+	// no-op）。失败只告警，不掩盖后续初始化错误。
+	if sub == "status" || sub == "code" {
+		legacyPath, lerr := lanxinsource.LegacyStatePath()
+		if lerr != nil {
+			fmt.Fprintln(stderr, "确定旧版凭证库路径失败:", lerr)
+			return cli.ExitError
+		}
+		migrated, merr := lanxinsource.MigrateLegacyState(statePath, legacyPath, cfg.Lanxin.Profile)
+		if merr != nil {
+			fmt.Fprintln(stderr, "旧凭证库迁移失败:", merr)
+		} else if migrated {
+			fmt.Fprintln(stdout, "已从 ~/.lansenger/sdk_state.json 迁移凭证；后续与 lansenger CLI 各自独立")
+		}
 	}
 	src, err := lanxinsource.New(cfg.Lanxin)
 	if err != nil {
@@ -391,5 +415,73 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if !res.OK {
 		return cli.ExitError
 	}
+	return cli.ExitOK
+}
+
+// runAuthInit 处理 auth init：flags 齐全时非交互写库（AI 安装向导/脚本用），
+// 缺项时从 stdin 逐项提示补齐。写入成功后打印下一步（auth login）并刷新备份。
+func runAuthInit(rest []string, cfg *appconf.Config, stdout, stderr io.Writer, stdin io.Reader) int {
+	if wantsHelp(rest) {
+		fmt.Fprintln(stdout, "用法: lanxin-board auth init [--app-id <ID>] [--app-secret <SECRET>] [--api-gateway-url <URL>] [--passport-url <URL>] [--redirect-uri <URL>]")
+		return cli.ExitOK
+	}
+	fs := cli.NewFlagSet("auth init", stderr)
+	appID := fs.String("app-id", "", "管理员发放的应用 ID")
+	appSecret := fs.String("app-secret", "", "管理员发放的应用 secret")
+	gateway := fs.String("api-gateway-url", "", "蓝信 API 网关地址")
+	passport := fs.String("passport-url", "", "蓝信 passport 地址")
+	redirect := fs.String("redirect-uri", "", "OAuth 回调地址（默认 http://localhost:8765）")
+	restInit, code := cli.ParseFlags(fs, rest)
+	if code != cli.ExitOK {
+		return code
+	}
+	if len(restInit) > 0 {
+		fmt.Fprintln(stderr, "auth init 不接受位置参数")
+		return cli.ExitUsage
+	}
+	in := lanxinsource.InitInput{
+		AppID:         strings.TrimSpace(*appID),
+		AppSecret:     strings.TrimSpace(*appSecret),
+		APIGatewayURL: strings.TrimSpace(*gateway),
+		PassportURL:   strings.TrimSpace(*passport),
+		RedirectURI:   strings.TrimSpace(*redirect),
+	}
+	// 缺项时逐项提示（stdin EOF 即失败并列出缺项，供脚本/向导明确失败）。
+	reader := bufio.NewReader(stdin)
+	var missing []string
+	prompt := func(label, hint string, dst *string) {
+		if *dst != "" {
+			return
+		}
+		fmt.Fprintf(stdout, "请输入 %s（%s）: ", label, hint)
+		line, err := reader.ReadString('\n')
+		if err != nil && line == "" {
+			missing = append(missing, label)
+			return
+		}
+		*dst = strings.TrimSpace(line)
+	}
+	for _, f := range []struct {
+		label, hint string
+		dst         *string
+	}{
+		{"app_id", "管理员发放", &in.AppID},
+		{"app_secret", "管理员发放", &in.AppSecret},
+		{"api_gateway_url", "私有化网关地址，管理员发放", &in.APIGatewayURL},
+		{"passport_url", "passport 地址，管理员发放", &in.PassportURL},
+	} {
+		prompt(f.label, f.hint, f.dst)
+	}
+	if len(missing) > 0 {
+		fmt.Fprintln(stderr, "缺少必填项（重新运行以补齐或改用 flags）:", strings.Join(missing, ", "))
+		return cli.ExitError
+	}
+	sp, err := lanxinsource.InitCredentials(cfg.Lanxin, in)
+	if err != nil {
+		fmt.Fprintln(stderr, "写入 app 凭证失败:", err)
+		return cli.ExitError
+	}
+	fmt.Fprintf(stdout, "app 凭证已写入 %s\n下一步: lanxin-board auth login（浏览器完成授权）\n", sp)
+	backupCredentialsWarn(sp, credentialBackupPath(cfg), stderr)
 	return cli.ExitOK
 }

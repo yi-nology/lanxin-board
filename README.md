@@ -11,8 +11,8 @@
 ### 前置条件
 
 - macOS 或 Linux；本地能访问蓝信网关。AI 总结为可选能力，需要能访问一个 OpenAI 兼容网关（不配置也能完整使用）。
-- 已安装并配置 `lansenger` CLI（`~/.lansenger/sdk_state.json` 有 app 凭证）；
-  `lanxin-board` 复用它登录蓝信，不单独保存 app_secret。
+- 蓝信管理员发放的 app 凭证（`app_id`/`app_secret` 与网关地址）；
+  `lanxin-board auth init` 交互式录入，存入自有凭证库 `~/.lanxin-board/credentials.json`（0600）。机器上若已有 lansenger CLI 凭证，首次运行会自动迁移。
 - 源码安装需要 Go 1.26+；也可以直接用 `make dist` 生成的发布包（内含二进制）。
 - 首次授权需要浏览器完成蓝信 OAuth；refresh token 约 30 天后硬过期。
 
@@ -28,7 +28,7 @@ cd lanxin-board
 1. `go build` 并安装到 `~/.local/bin/lanxin-board`；
 2. 创建 `~/.lanxin-board/`（0700）与默认 `config.yaml`（0600，已存在则保留）；
 3. 生成 MCP 配置片段 `~/.lanxin-board/mcp.json`，并打印 Claude Code 注册命令；
-4. 交互终端下执行 `lanxin-board auth login`（已授权则跳过）；
+4. 交互终端下执行 `lanxin-board auth init`（录入管理员发放的 app 凭证，已有凭证则跳过）与 `lanxin-board auth login`（浏览器授权，已授权则跳过）；
 5. 可选安装用户级后台服务（`--service`）。
 
 常用选项：
@@ -276,7 +276,7 @@ MCP 的 `lanxin-triage` prompt 仍是客户端模型侧的轻量流程，不调�
 - 默认只监听 `127.0.0.1:8787`（`server.listen` 可改，但不要暴露到局域网/公网）。
 - 写操作支持 `X-Board-Origin: ui|mcp` 标注发起方（缺省 `ui`，其他值 400）；审计链按 spec §7.9 记录 `origin`。MCP 固定发送 `mcp`，daemon 在 `lanxin_reply` 时按当前配置二次校验 `allow_send`/白名单。
 - 消息渲染一律走 `textContent`；只有 `http/https` 链接会被 linkify，防存储型 XSS。
-- 蓝信凭证复用 `~/.lansenger/sdk_state.json`（0600，与 `lansenger` CLI 共享）；`auth login` 会写回该文件，请勿与其他登录流程并发执行。
+- 蓝信凭证存放在自有库 `~/.lanxin-board/credentials.json`（0600，不再依赖 lansenger CLI；已有旧共享库时首次运行自动迁移）；`auth init` / `auth login` 会写回该文件，请勿与其他登录流程并发执行。
 - 日志脱敏：网关错误先脱敏（`app_token/user_token/refresh_token/secret/code` 参数），SQL 日志对消息正文列脱敏，不启用 SDK DebugLogger。
 
 ## MCP 接入

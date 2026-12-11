@@ -9,33 +9,38 @@
 | --- | --- |
 | 系统 | macOS 12+ 或 Linux（x86_64 / arm64） |
 | Go（源码安装） | 1.26+，`go version` 可用 |
-| 蓝信 CLI | 已安装并配置 `lansenger`，`~/.lansenger/sdk_state.json` 有 app 凭证（见 [1.5 蓝信凭证](#15-蓝信凭证app-凭证)） |
+| 蓝信凭证 | 管理员发放的 app 凭证（`app_id`/`app_secret` 与网关地址），运行 `auth init` 录入（见 [1.5 蓝信凭证](#15-蓝信凭证app-凭证)） |
 | 蓝信 | 已有可登录账号；首次授权需要浏览器 |
 | 网络 | 能访问蓝信网关；如用 AI 总结，还需访问所配的 OpenAI 兼容网关 |
 | 端口 | 默认 `127.0.0.1:8787` 未被占用 |
 
 ## 1.5 蓝信凭证（app 凭证）
 
-`lanxin-board` 复用蓝信官方命令行客户端 **lansenger** 的凭证库
-`~/.lansenger/sdk_state.json`，自己不保存 app_secret。该文件里有两类数据：
+`lanxin-board` 使用自有凭证库 `~/.lanxin-board/credentials.json`（0600），
+不再依赖 lansenger CLI。该文件里有两类数据：
 
 | 内容 | 说明 |
 | --- | --- |
 | `profiles.<name>.app_id / app_secret / api_gateway_url / passport_url` | **app 凭证**：构造 OAuth 授权链接用，一次配置长期有效 |
-| `profiles.<name>.user_tokens.*` | **用户授权**：`auth login` 扫码后写入，约 30 天需续期 |
+| `profiles.<name>.user_tokens.*` | **用户授权**：`auth login` 后写入，约 30 天需续期 |
 
-获取方式（二选一）：
+获取方式（三选一）：
 
-1. **组织已部署 lansenger CLI**：向蓝信管理员/运维申请本应用的
-   `app_id + app_secret`，按 lansenger 自己的初始化命令写入凭证库；
-2. **已有其他机器配置过**：直接复制整个 `sdk_state.json` 过来（0600 权限）。
+1. **`lanxin-board auth init`（推荐）**：向蓝信管理员/运维申请本应用的
+   `app_id + app_secret` 与 `api_gateway_url` / `passport_url`，按提示录入；
+   脚本/AI 向导可用 flags 非交互写入（`--app-id` 等，见 `auth init --help`）。
+2. **机器上已有 lansenger CLI 凭证**：任意 board 命令首次运行时自动把
+   `~/.lansenger/sdk_state.json` 整份迁移到自有凭证库（含用户 token，授权
+   不丢）；旧文件保留不动，lansenger CLI 不受影响。迁移后两边各自续期，
+   互不影响。
+3. **复制其他机器的 `credentials.json`**（0600）。
 
 > ⚠️ 多机共用同一份 `user_tokens` 时，任一机器刷新 token 可能使另一台的
-> 登录态失效。新机器推荐只复制 app 凭证、再在新机上重新 `auth login`
+> 登录态失效。新机器推荐只录入 app 凭证、再在新机上重新 `auth login`
 > （或使用独立 profile），互不影响。
 
 没有凭证时的报错对照：`未找到蓝信 app 凭证（profile ...）` —— 即本节的
-app 凭证缺失，补齐后执行 `lanxin-board auth login` 即可。
+app 凭证缺失，先执行 `lanxin-board auth init`，再 `lanxin-board auth login`。
 
 ## 2. 安装
 
@@ -87,8 +92,9 @@ cd lanxin-board_<version>_<os>_<arch>
 | `~/.lanxin-board/credential-backup.json` | 蓝信 app 凭证备份（授权后） |
 | `~/.lanxin-board/logs/daemon.log` | 仅服务模式 |
 
-`~/.lansenger/sdk_state.json` 是蓝信 CLI 共享凭证库，安装脚本不会读取或改写它；
-只有 `auth login` 会按 SDK 的正常流程写回。
+`~/.lanxin-board/credentials.json` 是 board 自有凭证库（0600），安装脚本不会
+改写它；只有 `auth init` / `auth login` 会写回。机器上存在旧的
+`~/.lansenger/sdk_state.json` 且新库缺凭证时，首次运行会自动迁移，旧文件保留。
 
 ### 2.4 内网 / 离线安装
 
@@ -131,7 +137,7 @@ lanxin-board auth status
 
 - 看板「设置 → 蓝信授权」也有完整流程：显示授权状态/到期时间，点击「浏览器授权」
   会在 `127.0.0.1:8765` 起本地回调并轮询；浏览器没回调成功时可手动粘贴授权码，
-  也可以取消等待。和 CLI `auth login` / `auth code` 使用同一套凭证库。
+  也可以取消等待。和终端 `auth login` / `auth code` 使用同一套凭证库（`~/.lanxin-board/credentials.json`）。
 
 refresh token 约 30 天硬过期，无法自动续期；到期后重新 `auth login`，或在看板
 「设置 → 重新授权」。
@@ -226,7 +232,7 @@ lanxin-board doctor -json
 | `data_dir` | 数据目录存在且 0700 | 首次安装可 WARN；`install -d -m 700` |
 | `database` | SQLite 存在且 0600 | 首次启动前 WARN；启动 daemon 后复查 |
 | `board_token` | 本地 API token 存在 | WARN 表示 daemon 尚未启动 |
-| `lanxin_credentials` | 蓝信凭证库存在 | 缺 app 凭证见 1.5 节；有凭证则执行 `auth login` |
+| `lanxin_credentials` | 蓝信凭证库存在 | 缺失时执行 `auth init` 录入；录入后缺授权则执行 `auth login` |
 | `auth` | 授权有效/到期 | `needs_auth=true` 或剩余 <24h 时重新授权 |
 | `daemon` | `/api/health` 可访问 | 看 daemon 日志 |
 | `port` | `server.listen` 端口可用 | 被其他服务占用时改 `server.listen` 换端口 |
@@ -294,8 +300,8 @@ journalctl --user -u lanxin-board -n 100 --no-pager
 ./scripts/install.sh --uninstall --purge   # 连 ~/.lanxin-board 一起删
 ```
 
-不会删除 `~/.lansenger/sdk_state.json`（蓝信 CLI 共享凭证）；如需注销蓝信授权，
-请使用 lansenger CLI 的对应命令，避免手工改凭证文件。
+不会删除 `~/.lanxin-board/credentials.json`（board 自有凭证库）；如需注销蓝信
+授权，删除该文件或其中的用户 token 字段即可（app 凭证可保留）。
 ## 附：手工调试 MCP
 
 `lanxin-board mcp` 是 stdio 服务端，靠 AI 客户端保持管道打开。用管道手工测试时

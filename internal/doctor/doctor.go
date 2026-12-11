@@ -76,7 +76,7 @@ func Run(ctx context.Context, d Deps) Report {
 	if err != nil {
 		report.Checks = append(report.Checks, Check{"lanxin_credentials", StatusFail, err.Error()})
 	} else {
-		report.Checks = append(report.Checks, fileCheck("lanxin_credentials", statePath, false))
+		report.Checks = append(report.Checks, credentialCheck(statePath))
 	}
 
 	if d.AuthStatus == nil {
@@ -243,4 +243,24 @@ func remainingDays(t time.Time) int {
 		return 0
 	}
 	return days
+}
+
+// credentialCheck 检查 board 自有凭证库；缺失时指向 auth init（不再依赖
+// lansenger CLI 前置安装）。
+func credentialCheck(path string) Check {
+	st, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return Check{"lanxin_credentials", StatusWarn,
+			path + " 尚不存在；运行 lanxin-board auth init 写入管理员发放的 app 凭证"}
+	}
+	if err != nil {
+		return Check{"lanxin_credentials", StatusFail, err.Error()}
+	}
+	if st.IsDir() {
+		return Check{"lanxin_credentials", StatusFail, path + " 是目录，期望文件"}
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		return Check{"lanxin_credentials", StatusWarn, fmt.Sprintf("%s 权限 %04o，建议 0600", path, st.Mode().Perm())}
+	}
+	return Check{"lanxin_credentials", StatusOK, path + "（0600）"}
 }

@@ -34,6 +34,6 @@ mcp:
   send_allowlist: []            # 允许代发的 chatID 白名单
 
 lanxin:
-  # state_path: ~/.lansenger/sdk_state.json   # 蓝信凭证库（默认同 CLI）
+  # state_path: ~/.lanxin-board/credentials.json   # 蓝信凭证库（默认位置；可指向任意 SDK 兼容文件，如继续共享 lansenger CLI 的 ~/.lansenger/sdk_state.json）
   profile: default
   # callback_addr: 127.0.0.1:8765            # 浏览器授权回调；需与开放平台登记一致

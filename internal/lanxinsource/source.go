@@ -109,10 +109,15 @@ func (s *sdkSource) snapshot() (*lansenger.LansengerClient, string, string) {
 	return s.client, s.staffID, s.meName
 }
 
-// New 从 CLI 共享的凭证库构造（只读，不修改 ~/.lansenger）。
-// 构造错误一律脱敏（SDK 错误可能携带 secret/app_token）。
+// New 从 board 自有凭证库构造（默认 ~/.lanxin-board/credentials.json；
+// lanxin.state_path 显式配置时可指向任意 SDK 兼容文件，含 lansenger CLI
+// 共享库）。构造错误一律脱敏（SDK 错误可能携带 secret/app_token）。
 func New(cfg appconf.Lanxin) (*sdkSource, error) {
-	store, err := lansenger.NewCredentialStore(cfg.StatePath, cfg.Profile)
+	statePath, err := StatePath(cfg.StatePath)
+	if err != nil {
+		return nil, err
+	}
+	store, err := lansenger.NewCredentialStore(statePath, cfg.Profile)
 	if err != nil {
 		return nil, fmt.Errorf("打开凭证库: %s", sanitize(err.Error()))
 	}
@@ -121,7 +126,7 @@ func New(cfg appconf.Lanxin) (*sdkSource, error) {
 		// SDK 的英文原文对使用者不可行动：补上“缺什么、去哪里补、然后跑什么”。
 		if strings.Contains(err.Error(), "no credentials") {
 			return nil, fmt.Errorf(
-				"未找到蓝信 app 凭证（profile %q）：请先安装 lansenger CLI 并把 app 凭证写入 ~/.lansenger/sdk_state.json，再执行 lanxin-board auth login；完整步骤见 docs/install.md 的「蓝信凭证」一节",
+				"未找到蓝信 app 凭证（profile %q）：请先执行 lanxin-board auth init 写入管理员发放的 app 凭证，再执行 lanxin-board auth login；完整步骤见 docs/install.md 的「蓝信凭证」一节",
 				cfg.Profile)
 		}
 		return nil, fmt.Errorf("初始化蓝信客户端: %s", sanitize(err.Error()))

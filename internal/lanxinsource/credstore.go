@@ -24,7 +24,8 @@ const (
 )
 
 // StatePath 计算 SDK 凭证库路径。configured 非空时原样返回（appconf 已展开
-// ~，此处不得重复展开）；为空时与 SDK 默认值一致：~/.lansenger/sdk_state.json。
+// ~，此处不得重复展开）；为空时默认 board 自有凭证库：~/.lanxin-board/credentials.json
+// （不再依赖 lansenger CLI 的 ~/.lansenger/sdk_state.json）。
 func StatePath(configured string) (string, error) {
 	if configured != "" {
 		return configured, nil
@@ -33,7 +34,7 @@ func StatePath(configured string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("无法确定用户主目录: %w", err)
 	}
-	return filepath.Join(home, ".lansenger", "sdk_state.json"), nil
+	return filepath.Join(home, ".lanxin-board", "credentials.json"), nil
 }
 
 // EnsureCredentialBackup 在 app 凭证缺失时从备份恢复，返回是否执行了恢复。
@@ -104,6 +105,55 @@ func EnsureCredentialBackup(statePath, backupPath, profile string) (bool, error)
 	}
 	if err := fsutil.WriteFileAtomic(statePath, data, credentialFileMode); err != nil {
 		return false, fmt.Errorf("合并恢复凭证库 %s 失败: %w", statePath, err)
+	}
+	return true, nil
+}
+
+// LegacyStatePath 返回 lansenger CLI 共享凭证库的默认路径
+// （~/.lansenger/sdk_state.json）。仅用于一次性迁移与文档说明。
+func LegacyStatePath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("无法确定用户主目录: %w", err)
+	}
+	return filepath.Join(home, ".lansenger", "sdk_state.json"), nil
+}
+
+// MigrateLegacyState 把 lansenger CLI 共享凭证库一次性迁移到 board 自有凭证库。
+//
+// 行为（保守优先）：
+//   - statePath == legacyPath（用户显式指回旧库）→ no-op；
+//   - 新库可解析且指定 profile 已有完整 app 凭证 → no-op（board 自有状态权威，
+//     绝不让旧库覆盖 board 自己的授权状态）；
+//   - 旧库缺失、不可解析或指定 profile 没有 app 凭证 → no-op（不凭空建库，
+//     让正常的 New 报真正的问题）；
+//   - 其余情况（新库缺失/损坏且旧库可用）→ 整文件复制（含用户 token，授权
+//     不丢），0600；旧库原样保留，lansenger CLI 不受影响。
+//
+// 返回是否执行了迁移。绝不打印文件内容。
+func MigrateLegacyState(statePath, legacyPath, profile string) (bool, error) {
+	if statePath == "" || legacyPath == "" || statePath == legacyPath {
+		return false, nil
+	}
+	if root, ok := readJSONObject(statePath); ok {
+		if p, ok := profileObject(root, profile); ok && hasAppCredentials(p) {
+			return false, nil
+		}
+	}
+	root, ok := readJSONObject(legacyPath)
+	if !ok {
+		return false, nil
+	}
+	p, ok := profileObject(root, profile)
+	if !ok || !hasAppCredentials(p) {
+		return false, nil
+	}
+	b, err := os.ReadFile(legacyPath)
+	if err != nil {
+		return false, fmt.Errorf("读取旧凭证库 %s 失败: %w", legacyPath, err)
+	}
+	if err := fsutil.WriteFileAtomic(statePath, b, credentialFileMode); err != nil {
+		return false, fmt.Errorf("写入凭证库 %s 失败: %w", statePath, err)
 	}
 	return true, nil
 }

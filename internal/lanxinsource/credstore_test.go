@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"lanxin-board/internal/appconf"
 )
 
 // validBackup 是合成备份：default profile 具备完整 app 凭证与端点配置。
@@ -406,5 +408,145 @@ func TestStatePathHonorsConfiguredPath(t *testing.T) {
 	}
 	if got != "~/custom/state.json" {
 		t.Fatalf("configured path must be returned as-is, got %q", got)
+	}
+}
+
+// TestStatePathDefaultsToBoardCredentials：空配置时默认凭证库在 board 自己
+// 的数据目录（不再是 lansenger CLI 共享的 ~/.lansenger/sdk_state.json）。
+func TestStatePathDefaultsToBoardCredentials(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	got, err := StatePath("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, ".lanxin-board", "credentials.json")
+	if got != want {
+		t.Fatalf("default state path = %q, want %q", got, want)
+	}
+}
+
+// TestNewResolvesDefaultStatePath：cfg.StatePath 为空时，New 必须先解析出
+// board 默认凭证库路径再交给 SDK，否则 SDK 会退回自己的内置默认
+// ~/.lansenger/sdk_state.json，导致「装好了却读不到凭证」。
+func TestNewResolvesDefaultStatePath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	statePath := filepath.Join(home, ".lanxin-board", "credentials.json")
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, []byte(validBackup), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src, err := New(appconf.Lanxin{})
+	if err != nil {
+		t.Fatalf("New with default state path: %v", err)
+	}
+	if got := src.store.Path(); got != statePath {
+		t.Fatalf("store path = %q, want %q", got, statePath)
+	}
+}
+
+// legacyWithCreds 模拟 lansenger CLI 共享凭证库：default profile 有完整
+// app 凭证与用户 token（nested 形式，与真实 sdk_state.json 一致）。
+const legacyWithCreds = `{"profiles":{"default":{"app_id":"app-legacy","app_secret":"sec-legacy",` +
+	`"api_gateway_url":"https://gw-legacy/v1","passport_url":"https://pp-legacy",` +
+	`"redirect_uri":"http://localhost:8765",` +
+	`"user_tokens":{"s-7":{"user_token":"ut-legacy","refresh_token":"rt-legacy"}}}},` +
+	`"active_profile":"default"}`
+
+// TestMigrateLegacyStateCopiesLegacyWhenNewMissing：新库不存在而旧库有完整
+// app 凭证 → 整文件复制（含 token，授权不丢）；旧库原样保留（CLI 共存）；
+// 新库 0600。
+func TestMigrateLegacyStateCopiesLegacyWhenNewMissing(t *testing.T) {
+	dir := t.TempDir()
+	legacyPath := writeSynthetic(t, dir, "sdk_state.json", legacyWithCreds)
+	newPath := filepath.Join(dir, "credentials.json")
+
+	migrated, err := MigrateLegacyState(newPath, legacyPath, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !migrated {
+		t.Fatal("expected migration to happen")
+	}
+	if got := readFile(t, newPath); got != legacyWithCreds {
+		t.Fatalf("migrated content mismatch: %q", got)
+	}
+	assertMode0600(t, newPath)
+	if got := readFile(t, legacyPath); got != legacyWithCreds {
+		t.Fatalf("legacy file must stay untouched: %q", got)
+	}
+}
+
+// TestMigrateLegacyStateSkipsWhenNewHasCreds：新库已有 app 凭证 → 不动，
+// 绝不让旧库覆盖 board 自己的状态。
+func TestMigrateLegacyStateSkipsWhenNewHasCreds(t *testing.T) {
+	dir := t.TempDir()
+	legacyPath := writeSynthetic(t, dir, "sdk_state.json", legacyWithCreds)
+	newPath := writeSynthetic(t, dir, "credentials.json", validBackup)
+
+	migrated, err := MigrateLegacyState(newPath, legacyPath, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrated {
+		t.Fatal("must not migrate when new store already has credentials")
+	}
+	if got := readFile(t, newPath); got != validBackup {
+		t.Fatalf("new store was overwritten: %q", got)
+	}
+}
+
+// TestMigrateLegacyStateSkipsWithoutLegacyCredentials：旧库缺失、无 app
+// 凭证或 profile 对不上 → 不迁移、不凭空创建新库。
+func TestMigrateLegacyStateSkipsWithoutLegacyCredentials(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name    string
+		legacy  string
+		profile string
+	}{
+		{"missing legacy", "", "default"},
+		{"no app creds", `{"profiles":{"default":{}}}`, "default"},
+		{"other profile", legacyWithCreds, "work"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			caseDir := filepath.Join(dir, tc.name)
+			if err := os.MkdirAll(caseDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			newPath := filepath.Join(caseDir, "credentials.json")
+			var legacyPath string
+			if tc.legacy != "" {
+				legacyPath = writeSynthetic(t, caseDir, "sdk_state.json", tc.legacy)
+			}
+			migrated, err := MigrateLegacyState(newPath, legacyPath, tc.profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if migrated {
+				t.Fatalf("%s: must not migrate", tc.name)
+			}
+			if _, err := os.Stat(newPath); !os.IsNotExist(err) {
+				t.Fatalf("%s: must not create new store", tc.name)
+			}
+		})
+	}
+}
+
+// TestMigrateLegacyStateSkipsWhenSamePath：用户显式把 state_path 指回旧库时
+// 不自我复制（同路径迁移等于无操作，写回还可能截断原文件）。
+func TestMigrateLegacyStateSkipsWhenSamePath(t *testing.T) {
+	dir := t.TempDir()
+	same := writeSynthetic(t, dir, "sdk_state.json", legacyWithCreds)
+	migrated, err := MigrateLegacyState(same, same, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrated {
+		t.Fatal("same path must be a no-op")
 	}
 }

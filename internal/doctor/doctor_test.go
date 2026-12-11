@@ -141,3 +141,23 @@ func TestRunWarnsOnAuthReadError(t *testing.T) {
 		t.Fatalf("auth check=%+v", got)
 	}
 }
+
+// TestRunCredentialsMissingSuggestsInit：缺凭证时 doctor 必须指向
+// lanxin-board auth init（不再要求先装 lansenger CLI）。
+func TestRunCredentialsMissingSuggestsInit(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &appconf.Config{
+		Server: appconf.Server{Listen: "127.0.0.1:1"},
+		Store:  appconf.Store{DSN: filepath.Join(dir, "data", "board.db")},
+		Lanxin: appconf.Lanxin{StatePath: filepath.Join(dir, "credentials.json")},
+	}
+	report := Run(context.Background(), Deps{ConfigPath: "test.yaml", Cfg: cfg,
+		Getenv: func(string) string { return "" }})
+	c := findCheck(report, "lanxin_credentials")
+	if c.Status != StatusWarn {
+		t.Fatalf("status=%s detail=%s, want warn", c.Status, c.Detail)
+	}
+	if !strings.Contains(c.Detail, "auth init") {
+		t.Fatalf("detail=%q, want mention of auth init", c.Detail)
+	}
+}

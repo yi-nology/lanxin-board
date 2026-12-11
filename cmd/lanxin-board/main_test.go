@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/oekit/pkg/cli"
+
+	"lanxin-board/internal/appconf"
 )
 
 // TestAuthHelpShortCircuitsToUsage 钉住 review F：cli.ParseFlags 对帮助返回
@@ -169,5 +171,115 @@ func TestRulesInitShowValidate(t *testing.T) {
 	}
 	if code, _, _ := run("init"); code == cli.ExitOK {
 		t.Fatal("second init must not overwrite")
+	}
+}
+
+// TestAuthInitNonInteractive：flags 全给时 auth init 必须非交互写库并打印
+// 下一步指引；不弹交互提示（无 stdin 消费）。
+func TestAuthInitNonInteractive(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "credentials.json")
+	cfgYAML := "store:\n  dsn: \"" + filepath.Join(dir, "data", "board.db") + "\"\n" +
+		"lanxin:\n  state_path: \"" + statePath + "\"\n"
+	cfgFile := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgFile, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LANXIN_BOARD_CONFIG", cfgFile)
+	var out, errb bytes.Buffer
+	code := runAuth(context.Background(), []string{
+		"init",
+		"--app-id", "app-1",
+		"--app-secret", "sec-1",
+		"--api-gateway-url", "https://gw.example/v1",
+		"--passport-url", "https://pp.example",
+	}, &out, &errb)
+	if code != cli.ExitOK {
+		t.Fatalf("exit=%d stderr=%s", code, errb.String())
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("credentials file: %v", err)
+	}
+	if !strings.Contains(string(raw), "app-1") {
+		t.Fatalf("app_id not written:\n%s", raw)
+	}
+	if !strings.Contains(out.String(), "auth login") {
+		t.Fatalf("stdout missing next step: %s", out.String())
+	}
+	if !strings.Contains(out.String(), "auth login") {
+		t.Fatalf("stdout missing next step: %s", out.String())
+	}
+}
+
+// TestAuthInitInteractivePrompts：无 flags 时逐项从 stdin 读取并写库。
+func TestAuthInitInteractivePrompts(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "credentials.json")
+	cfgYAML := "lanxin:\n  state_path: \"" + statePath + "\"\n"
+	cfgFile := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgFile, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LANXIN_BOARD_CONFIG", cfgFile)
+	cfg, err := appconf.Load(cfgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	stdin := strings.NewReader("app-i\nsec-i\nhttps://gw.example/v1\nhttps://pp.example\n")
+	code := runAuthInit([]string{}, cfg, &out, &errb, stdin)
+	if code != cli.ExitOK {
+		t.Fatalf("exit=%d stderr=%s", code, errb.String())
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"app-i", "https://gw.example/v1", "https://pp.example"} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("missing %q in:\n%s", want, raw)
+		}
+	}
+}
+
+// TestAuthInitMissingFieldsFails：必填项缺失且 stdin EOF → 明确失败并列出
+// 缺项，不写文件（脚本/向导可据此终止）。
+func TestAuthInitMissingFieldsFails(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "credentials.json")
+	cfgYAML := "lanxin:\n  state_path: \"" + statePath + "\"\n"
+	cfgFile := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgFile, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LANXIN_BOARD_CONFIG", cfgFile)
+	cfg, err := appconf.Load(cfgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	code := runAuthInit([]string{"--app-id", "a"}, cfg, &out, &errb, strings.NewReader(""))
+	if code != cli.ExitError {
+		t.Fatalf("exit=%d, want error", code)
+	}
+	if !strings.Contains(errb.String(), "缺少必填项") {
+		t.Fatalf("stderr=%q", errb.String())
+	}
+	if _, serr := os.Stat(statePath); !os.IsNotExist(serr) {
+		t.Fatal("must not write credentials on missing fields")
+	}
+}
+
+// TestAuthInitHelpShowsInitUsage：auth init --help 必须打印 init 自己的
+// 用法（含 flags），而不是整个 auth 的用法行。
+func TestAuthInitHelpShowsInitUsage(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := runAuth(context.Background(), []string{"init", "--help"}, &out, &errb)
+	if code != cli.ExitOK {
+		t.Fatalf("exit=%d", code)
+	}
+	if !strings.Contains(out.String(), "--app-id") {
+		t.Fatalf("stdout=%q, want init usage with flags", out.String())
 	}
 }

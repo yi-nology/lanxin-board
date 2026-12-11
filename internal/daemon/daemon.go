@@ -306,6 +306,18 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 	} else if restored {
 		logx.WithService("daemon").Warn("凭证缺失，已从备份恢复")
 	}
+	// 从 lansenger CLI 共享库（~/.lansenger/sdk_state.json）一次性迁移到 board
+	// 自有凭证库；新库已有凭证时是 no-op。失败只告警，不掩盖后续初始化错误。
+	legacyPath, err := lanxinsource.LegacyStatePath()
+	if err != nil {
+		return fmt.Errorf("确定旧版凭证库路径失败: %w", err)
+	}
+	migrated, err := lanxinsource.MigrateLegacyState(statePath, legacyPath, cfg.Lanxin.Profile)
+	if err != nil {
+		logx.WithService("daemon").Warn("旧凭证库迁移失败", logx.ErrKey, err)
+	} else if migrated {
+		logx.WithService("daemon").Warn("已从 ~/.lansenger/sdk_state.json 迁移凭证到 board 自有凭证库")
+	}
 	src, err := lanxinsource.New(cfg.Lanxin)
 	if err != nil {
 		return err
