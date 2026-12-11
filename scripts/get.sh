@@ -39,7 +39,7 @@ print_usage() {
                    不下载发布包（适合已安装用户开启 AI 总结）
 
 选项与环境变量透传给 install.sh（如 --prefix、--data-dir、--service、
-LANXIN_BOARD_VERSION=1.1.0、PREFIX 等）。
+LANXIN_BOARD_VERSION=1.2.0、PREFIX 等）。
 USAGE
 }
 

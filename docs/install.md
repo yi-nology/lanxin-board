@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts
 ```
 
 `get.sh` 做四件事：识别 OS/CPU → 解析版本（默认跟随最新 Release，也可
-`LANXIN_BOARD_VERSION=1.1.0` 固定）→ 下载发布包并**校验 SHA256** → 调用包内
+`LANXIN_BOARD_VERSION=1.2.0` 固定）→ 下载发布包并**校验 SHA256** → 调用包内
 `scripts/install.sh` 完成安装。要点：
 
 - **参数透传**：`| bash -s -- --service`、`--no-auth`、`--prefix DIR` 等
@@ -104,8 +104,8 @@ cd lanxin-board_<version>_<os>_<arch>
    2.2 节安装：
 
    ```bash
-   scp lanxin-board_1.1.0_linux_arm64.tar.gz user@host:~
-   ssh user@host 'tar -xzf lanxin-board_1.1.0_linux_arm64.tar.gz && cd lanxin-board_1.1.0_linux_arm64 && ./scripts/install.sh'
+   scp lanxin-board_1.2.0_linux_arm64.tar.gz user@host:~
+   ssh user@host 'tar -xzf lanxin-board_1.2.0_linux_arm64.tar.gz && cd lanxin-board_1.2.0_linux_arm64 && ./scripts/install.sh'
    ```
 
 2. **内网 Git 镜像**：若组织有 GitHub 镜像（如 gitea/gitlab mirror），用镜像地址
