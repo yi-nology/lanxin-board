@@ -105,7 +105,7 @@ curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts
 
 参数原样透传安装脚本（如 `| bash -s -- --service` 装成后台服务）；先审阅再执行：
 `curl -fsSL <上述地址> -o get.sh && less get.sh && bash get.sh`。内网镜像用
-`LANXIN_BOARD_BASE` 指定，固定版本用 `LANXIN_BOARD_VERSION=1.0.0`。
+`LANXIN_BOARD_BASE` 指定，固定版本用 `LANXIN_BOARD_VERSION=1.1.0`。
 
 手动安装：
 
