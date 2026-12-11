@@ -3,156 +3,574 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>lanxin-board · 蓝信关注看板 — 一键安装 · AI 可接管</title>
 <meta name="description" content="本地单机的蓝信关注看板：告警/@我/待回复规则分流，消息不出本机。curl 一键安装，或复制提示词让 Claude Code / Codex / Cursor 等 AI 客户端替你安装并接入 MCP。">
 <meta property="og:title" content="lanxin-board · 蓝信关注看板">
 <meta property="og:description" content="本地看板 + MCP：告警、@我、待回复分流；curl 一键安装，或让 AI 替你装好并接入。消息不出本机。">
 <meta property="og:type" content="website">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f4e79'/%3E%3Ctext x='16' y='22' font-size='17' font-weight='700' fill='%23fff' text-anchor='middle' font-family='sans-serif'%3E%E8%93%9D%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%234d9fff'/%3E%3Ctext x='16' y='22' font-size='17' font-weight='700' fill='%23041020' text-anchor='middle' font-family='sans-serif'%3E%E8%93%9D%3C/text%3E%3C/svg%3E">
 <style>
 :root{
-  --bg:#f3f4f6; --surface:#fff; --border:#e1e5ea; --text:#1b2430; --muted:#667085;
-  --accent:#1f4e79; --accent-2:#2f6690; --accent-soft:#eef3f8; --gold:#a57c45;
-  --ok:#1f6f43; --navy:#16324f;
+  --bg:#070b14; --bg-alt:#0a1120; --card:#0e1626; --border:#1c283e;
+  --text:#e8eef7; --muted:#9fb0c8;
+  --blue:#4d9fff; --cyan:#3fc0c9; --gold:#e7b96a; --green:#3ecf8e; --red:#f87171;
+  --grad:linear-gradient(90deg,#4d9fff,#3fc0c9);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
 }
 *{box-sizing:border-box}
+html{scroll-behavior:smooth}
 html,body{margin:0}
-body{font:15px/1.7 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;color:var(--text);background:var(--bg);-webkit-font-smoothing:antialiased}
-a{color:var(--accent)}
-.wrap{max-width:1080px;margin:0 auto;padding:0 24px}
-/* nav */
-.topbar{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.94);backdrop-filter:blur(6px);border-bottom:1px solid var(--border)}
-.topbar .wrap{display:flex;align-items:center;gap:22px;min-height:56px}
-.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:16px;color:var(--text);text-decoration:none}
-.mark{width:26px;height:26px;border-radius:6px;background:var(--accent);color:#fff;display:grid;place-items:center;font-size:13px;font-weight:700}
-.nav{display:flex;gap:18px;margin-left:auto;flex-wrap:wrap}
-.nav a{color:var(--muted);text-decoration:none;font-size:14px}
-.nav a:hover{color:var(--accent)}
-.nav a.gh{color:var(--text);font-weight:600}
+body{font:15px/1.75 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;color:var(--text);background:var(--bg);-webkit-font-smoothing:antialiased}
+a{color:var(--blue)}
+::selection{background:rgba(77,159,255,.35)}
+.wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+section{padding:64px 0}
+section.alt{background:var(--bg-alt);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+[id]{scroll-margin-top:76px}
+h2{font-size:28px;margin:0 0 10px;letter-spacing:-.01em}
+h3{letter-spacing:-.01em}
+.lead{color:var(--muted);max-width:780px;margin:0 0 28px}
+.lead.center{margin-left:auto;margin-right:auto;text-align:center}
+code{font-family:var(--mono);font-size:.92em;background:rgba(77,159,255,.08);border:1px solid var(--border);border-radius:5px;padding:1px 6px;color:#bcd6f5}
+pre code,code.no{background:none;border:0;padding:0;color:inherit;font-size:1em}
+/* buttons */
+.btn{display:inline-flex;align-items:center;gap:6px;padding:10px 18px;border-radius:9px;font:600 14px/1.4 inherit;color:var(--text);text-decoration:none;border:1px solid transparent;cursor:pointer;background:transparent;font-family:inherit}
+.btn-grad{background:var(--grad);color:#04101f;border:0}
+.btn-grad:hover{filter:brightness(1.12)}
+.btn-line{border-color:var(--border);background:var(--card)}
+.btn-line:hover{border-color:var(--blue)}
+.btn-ghost{border-color:var(--border);color:var(--muted)}
+.btn-ghost:hover{color:var(--text);border-color:#2a3b58}
+.btn-sm{padding:6px 14px;font-size:13px;border-radius:8px}
+.copy{display:inline-flex;align-items:center;font:600 12px/1.4 inherit;color:var(--blue);background:rgba(77,159,255,.1);border:1px solid var(--border);border-radius:7px;padding:5px 12px;cursor:pointer;font-family:inherit;flex:none}
+.copy:hover{border-color:var(--blue)}
+.copy.done{color:var(--green);border-color:rgba(62,207,142,.45);background:rgba(62,207,142,.08)}
+.copy-abs{position:absolute;top:9px;right:9px}
+/* topbar */
+.topbar{position:sticky;top:0;z-index:50;background:rgba(7,11,20,.82);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--border)}
+.bar{display:flex;align-items:center;gap:20px;min-height:58px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15.5px;color:var(--text);text-decoration:none;white-space:nowrap}
+.mark{width:26px;height:26px;border-radius:8px;background:var(--grad);color:#04101f;display:grid;place-items:center;font-size:13px;font-weight:800;flex:none}
+.nav{display:flex;align-items:center;gap:16px;margin-left:auto;flex-wrap:wrap}
+.nav a:not(.btn){color:var(--muted);text-decoration:none;font-size:13.5px}
+.nav a:not(.btn):hover{color:var(--text)}
+.nav .gh{color:var(--text);font-weight:600}
 /* hero */
-.hero{background:linear-gradient(135deg,var(--navy),#1f4e79 70%);color:#fff;padding:64px 0 56px;border-bottom:3px solid var(--gold)}
-.hero h1{margin:0 0 12px;font-size:40px;line-height:1.25;letter-spacing:-.01em}
-.hero p.sub{margin:0 0 8px;font-size:17px;color:#cdd9e6;max-width:760px}
-.hero p.kicker{margin:0 0 26px;font-size:13px;color:#8fa8c4;letter-spacing:.06em}
-.cta{display:flex;gap:12px;flex-wrap:wrap}
-.btn{display:inline-block;padding:11px 22px;border-radius:7px;text-decoration:none;font-size:15px;font-weight:600;border:1px solid transparent;cursor:pointer}
-.btn-primary{background:#fff;color:#16324f}
-.btn-primary:hover{background:#eef3f8}
-.btn-ghost{border-color:rgba(255,255,255,.4);color:#fff}
-.btn-ghost:hover{border-color:#fff;background:rgba(255,255,255,.08)}
-.btn-dark{background:var(--accent);color:#fff}
-.btn-dark:hover{background:var(--accent-2)}
-.btn-line{border-color:var(--border-strong,#cbd2da);background:#fff;color:var(--text)}
-.btn-line:hover{background:var(--accent-soft)}
-/* sections */
-section{padding:52px 0}
-section h2{margin:0 0 6px;font-size:26px;letter-spacing:-.01em}
-section .lead{margin:0 0 28px;color:var(--muted);max-width:720px}
-.grid{display:grid;gap:16px}
-.grid-3{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
-.grid-4{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:20px 22px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
-.card h3{margin:0 0 8px;font-size:16px;display:flex;align-items:center;gap:8px}
-.card p{margin:0;color:var(--muted);font-size:14px}
-.card .tag{font-size:11px;font-weight:600;border:1px solid var(--border);border-radius:4px;padding:1px 7px;color:var(--accent);background:var(--accent-soft)}
-.tag.gold{color:var(--gold);border-color:#ddcfb6;background:#fffaf0}
+.hero{position:relative;overflow:hidden;padding:72px 0 64px;border-bottom:1px solid var(--border)}
+.hero::before{content:"";position:absolute;inset:0;background:
+  radial-gradient(620px 340px at 16% 6%,rgba(77,159,255,.16),transparent 65%),
+  radial-gradient(540px 320px at 86% 18%,rgba(63,192,201,.13),transparent 65%),
+  radial-gradient(760px 440px at 68% 96%,rgba(77,159,255,.08),transparent 70%)}
+.hero::after{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(157,189,229,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(157,189,229,.05) 1px,transparent 1px);background-size:42px 42px;-webkit-mask-image:radial-gradient(ellipse 92% 82% at 50% 0%,#000 38%,transparent 76%);mask-image:radial-gradient(ellipse 92% 82% at 50% 0%,#000 38%,transparent 76%)}
+.hero .wrap{position:relative;z-index:1}
+.hero-grid{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:48px;align-items:center}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+.chip{font-size:12px;color:var(--muted);border:1px solid var(--border);background:rgba(14,22,38,.72);border-radius:999px;padding:3px 11px}
+.chip-hl{color:#04101f;background:var(--grad);border-color:transparent;font-weight:700}
+.hero h1{margin:0 0 14px;font-size:42px;line-height:1.22;letter-spacing:-.02em;font-weight:800}
+.grad{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero .sub{margin:0 0 22px;color:var(--muted);font-size:16px;max-width:660px}
+/* terminal boxes */
+.term{background:#0a1220;border:1px solid var(--border);border-radius:12px;overflow:hidden;box-shadow:0 12px 44px rgba(2,6,16,.55)}
+.term-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);background:rgba(255,255,255,.02)}
+.dots{display:inline-flex;gap:6px;flex:none}
+.dots i{width:10px;height:10px;border-radius:50%}
+.dots i:nth-child(1){background:#ff5f57}
+.dots i:nth-child(2){background:#febc2e}
+.dots i:nth-child(3){background:#28c840}
+.term-title{font:12.5px/1.4 var(--mono);color:var(--muted)}
+.term-chip{margin-left:auto;font-size:11px;color:var(--cyan);border:1px solid rgba(63,192,201,.35);border-radius:999px;padding:1px 9px;white-space:nowrap}
+.term-body{display:flex;align-items:center;gap:10px;padding:13px 14px}
+.term-body code{flex:1;min-width:0;color:#d7e6fa;font:12.5px/1.6 var(--mono);word-break:break-all}
+.term-note{margin:0;padding:12px 14px;border-top:1px solid var(--border);font-size:12.5px;color:var(--muted)}
+.meta-chips{display:flex;flex-wrap:wrap;gap:6px 16px;margin:12px 2px 4px;font-size:12.5px;color:var(--green)}
+.platform-hint{margin:4px 2px 16px;font-size:13px;color:var(--cyan);min-height:1.3em}
+.cta{display:flex;gap:10px;flex-wrap:wrap}
+/* board mockup */
+.mock{background:var(--card);border:1px solid #24344e;border-radius:14px;overflow:hidden;box-shadow:0 26px 70px rgba(2,8,20,.6),0 0 0 1px rgba(77,159,255,.06)}
+.mock-bar{display:flex;align-items:center;gap:10px;padding:10px 14px;background:rgba(255,255,255,.03);border-bottom:1px solid var(--border)}
+.mock-url{flex:1;min-width:0;font:12px/1.4 var(--mono);color:var(--muted);background:#0a1220;border:1px solid var(--border);border-radius:7px;padding:4px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mock-body{padding:14px 14px 12px}
+.mock-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.mock-title{font-weight:700;font-size:14px}
+.mock-tabs{display:flex;gap:6px}
+.mock-tabs b{font-size:11.5px;font-weight:600;color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:2px 9px;white-space:nowrap}
+.mock-tabs b.on{color:#04101f;background:var(--grad);border-color:transparent}
+.mock-k{margin-left:auto;font:11.5px/1.4 var(--mono);color:var(--muted);border:1px solid var(--border);border-radius:6px;padding:2px 7px;flex:none}
+.mrow{display:flex;align-items:center;gap:10px;padding:9px 10px;border:1px solid var(--border);border-radius:9px;background:#0a1220;margin-bottom:8px}
+.mtag{font-size:11px;font-weight:700;border-radius:5px;padding:1px 7px;flex:none}
+.mtag.red{color:var(--red);background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.3)}
+.mtag.blue{color:var(--blue);background:rgba(77,159,255,.12);border:1px solid rgba(77,159,255,.3)}
+.mtag.gold{color:var(--gold);background:rgba(231,185,106,.12);border:1px solid rgba(231,185,106,.3)}
+.mrow-main{min-width:0;flex:1;display:flex;flex-direction:column}
+.mrow-main b{font-size:12.5px}
+.mrow-main span{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mrow time{font:11px/1.4 var(--mono);color:var(--muted);flex:none;text-align:right}
+.mock-foot{font-size:11.5px;color:var(--muted);border-top:1px dashed var(--border);margin-top:10px;padding-top:9px}
+.mock-cap{text-align:center;font-size:12px;color:var(--muted);opacity:.75;margin:12px 0 0}
+/* trust strip */
+.trust{border-bottom:1px solid var(--border);background:rgba(10,17,32,.5)}
+.trust-row{display:flex;flex-wrap:wrap;gap:12px 36px;justify-content:center;padding:16px 24px}
+.titem{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted)}
+.titem svg{color:var(--cyan);flex:none}
+/* cards */
+.grid3{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:22px;transition:border-color .2s,transform .2s}
+.card:hover{border-color:#2a3b58;transform:translateY(-2px)}
+.fico{width:36px;height:36px;border-radius:9px;display:grid;place-items:center;color:var(--cyan);background:rgba(63,192,201,.08);border:1px solid rgba(63,192,201,.22)}
+.card h3{margin:12px 0 8px;font-size:16px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.card p{margin:0;color:var(--muted);font-size:13.5px}
+.ftag{display:inline-block;font-size:11px;font-weight:600;border:1px solid var(--border);border-radius:5px;padding:1px 8px;color:var(--cyan);background:rgba(63,192,201,.07);text-decoration:none}
+a.ftag:hover{border-color:var(--cyan)}
+.ftag.gold{color:var(--gold);border-color:rgba(231,185,106,.35);background:rgba(231,185,106,.08)}
+a.ftag.gold:hover{border-color:var(--gold)}
 /* steps */
-.steps{counter-reset:step;display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
-.step{background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:8px;padding:16px 18px}
-.step h3{margin:0 0 6px;font-size:15px}
-.step p{margin:0;color:var(--muted);font-size:13.5px}
-pre{margin:10px 0 0;background:#0f1c2e;color:#dbe7f4;border-radius:8px;padding:14px 16px;overflow-x:auto;font:13px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace}
-pre .c{color:#7f9ab5}
+.steps{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.step{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:20px}
+.step-h{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.step-n{width:26px;height:26px;border-radius:8px;background:var(--grad);color:#04101f;font-weight:800;display:grid;place-items:center;font-size:13px;flex:none}
+.step h3{margin:0;font-size:15.5px}
+.step .desc{margin:0 0 12px;color:var(--muted);font-size:13px}
+.prewrap{position:relative}
+pre{margin:0;background:#0a1220;border:1px solid var(--border);border-radius:10px;padding:14px 16px;overflow-x:auto;font:12.5px/1.85 var(--mono);color:#d7e6fa}
+pre .c{color:#6d84a5}
+.tail{margin:14px 0 0;font-size:13px;color:var(--muted)}
+/* AI install */
+.ai-glow{position:relative;background:radial-gradient(820px 420px at 50% 0%,rgba(77,159,255,.10),transparent 70%),var(--card);border:1px solid rgba(77,159,255,.28);border-radius:20px;padding:36px 32px;box-shadow:0 0 90px rgba(77,159,255,.10),inset 0 1px 0 rgba(255,255,255,.03)}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:24px 0 18px}
+.tab{font:600 13px/1.4 inherit;color:var(--muted);background:rgba(10,18,32,.7);border:1px solid var(--border);border-radius:999px;padding:7px 16px;cursor:pointer}
+.tab:hover{color:var(--text);border-color:#2a3b58}
+.tab.on{color:#04101f;background:var(--grad);border-color:transparent}
+.pane{display:none}
+.pane.on{display:block}
+.pane-grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:16px;align-items:start}
+.pbox{background:#0a1220;border:1px solid var(--border);border-radius:14px;overflow:hidden}
+.pbox-h{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);font-size:13px;font-weight:700}
+pre.prompt{white-space:pre-wrap;word-break:break-word;border:0;border-radius:0;max-height:460px;overflow:auto;color:#cfe0f4;line-height:1.9}
+.mcp-body{padding:14px;display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.mcp-body pre{white-space:pre-wrap;word-break:break-word;width:100%}
+.note-sm{margin:0;font-size:12px;color:var(--muted);line-height:1.9}
+.notes3{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));margin-top:18px}
+.ncard{display:flex;gap:10px;align-items:flex-start;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+.ncard .ok{color:var(--green);font-weight:800;flex:none}
+.ncard p{margin:0;font-size:13px;color:var(--muted)}
+/* AI LLM */
+.llm-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px;align-items:start}
+.bullets{list-style:none;margin:0 0 20px;padding:0}
+.bullets li{position:relative;padding-left:22px;margin:9px 0;color:var(--muted);font-size:14px}
+.bullets li::before{content:"";position:absolute;left:2px;top:.6em;width:8px;height:8px;border-radius:2.5px;background:var(--grad)}
+.presets{display:flex;flex-wrap:wrap;gap:8px}
+/* security */
+.sec-card{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:30px 32px}
+.sec-card ul{list-style:none;margin:6px 0 0;padding:0}
+.sec-card li{position:relative;padding:11px 0 11px 30px;border-top:1px dashed var(--border);font-size:14px;color:#c9d7ea}
+.sec-card li:first-child{border-top:0}
+.sec-card li::before{content:"";position:absolute;left:4px;top:1.02em;width:13px;height:7px;border-left:2px solid var(--green);border-bottom:2px solid var(--green);transform:rotate(-45deg)}
 /* download */
 .dl{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
-.dl a{display:flex;justify-content:space-between;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:15px 18px;text-decoration:none;color:var(--text);font-weight:600;font-size:14.5px}
-.dl a:hover{border-color:var(--accent);background:var(--accent-soft)}
-.dl a span{color:var(--muted);font-weight:400;font-size:12.5px}
-/* security strip */
-.strip{background:var(--navy);color:#dbe7f4;border-radius:10px;padding:26px 28px}
-.strip h2{color:#fff;margin-top:0}
-.strip ul{margin:12px 0 0;padding-left:20px}
-.strip li{margin:7px 0;font-size:14.5px}
-.strip code{background:rgba(255,255,255,.12);padding:1px 6px;border-radius:4px;font-size:13px}
+.dl a{display:flex;flex-direction:column;gap:3px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 18px;text-decoration:none;color:var(--text);font-weight:600;font-size:14px}
+.dl a span{color:var(--muted);font-weight:400;font:11.5px/1.5 var(--mono)}
+.dl a:hover{border-color:var(--blue)}
+.dl-meta{margin:16px 0 0;font-size:13px;color:var(--muted)}
+/* faq */
+.faq{max-width:840px}
+details{border:1px solid var(--border);border-radius:12px;background:var(--card);margin-bottom:10px;padding:0 18px}
+summary{cursor:pointer;padding:15px 0;font-weight:600;font-size:14.5px;list-style:none;display:flex;align-items:center;gap:10px}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"+";color:var(--cyan);font-weight:700;font-size:16px;width:16px;flex:none;transition:transform .2s}
+details[open] summary::before{transform:rotate(45deg)}
+details p{margin:0 0 16px 26px;color:var(--muted);font-size:13.5px}
 /* docs */
-.docs{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
-.docs a{background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:14px 16px;text-decoration:none;color:var(--text);font-size:14px;font-weight:600}
-.docs a small{display:block;color:var(--muted);font-weight:400;font-size:12.5px;margin-top:3px}
-.docs a:hover{border-color:var(--accent)}
-footer{border-top:1px solid var(--border);background:#fff;padding:26px 0;color:var(--muted);font-size:13px}
+.docs{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.docs a{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 18px;text-decoration:none;color:var(--text);font-weight:600;font-size:14px}
+.docs a small{display:block;color:var(--muted);font-weight:400;font-size:12.5px;margin-top:4px}
+.docs a:hover{border-color:var(--blue)}
+/* footer */
+footer{border-top:1px solid var(--border);padding:28px 0;color:var(--muted);font-size:13px}
 footer .wrap{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap}
 footer a{color:var(--muted)}
-@media(max-width:640px){
-  .hero{padding:44px 0 40px}
-  .hero h1{font-size:30px}
-  section{padding:38px 0}
+footer a:hover{color:var(--text)}
+/* reveal */
+.rv{opacity:0;transform:translateY(18px);transition:opacity .6s ease,transform .6s ease}
+.rv.in{opacity:1;transform:none}
+@media (prefers-reduced-motion: reduce){
+  html{scroll-behavior:auto}
+  .rv{opacity:1;transform:none;transition:none}
+  .card,.card:hover{transform:none}
+}
+@media(max-width:1020px){
+  .hero-grid{grid-template-columns:1fr;gap:38px}
+  .pane-grid{grid-template-columns:1fr}
+}
+@media(max-width:880px){
+  .llm-grid{grid-template-columns:1fr;gap:28px}
+  .ai-glow{padding:28px 20px}
+}
+@media(max-width:720px){
+  section{padding:48px 0}
+  .hero{padding:52px 0 48px}
+  .hero h1{font-size:31px}
+  .nav a:not(.btn):not(.gh){display:none}
 }
 </style>
 </head>
 <body>
 
 <div class="topbar">
-  <div class="wrap">
-    <a class="brand" href="#"><span class="mark">蓝</span>lanxin-board</a>
+  <div class="wrap bar">
+    <a class="brand" href="#top"><span class="mark">蓝</span>lanxin-board</a>
     <nav class="nav">
       <a href="#features">特性</a>
-      <a href="#quickstart">快速开始</a>
-      <a href="#download">下载</a>
+      <a href="#install">一键安装</a>
+      <a href="#ai-install">AI 安装</a>
+      <a href="#ai-llm">AI 总结</a>
+      <a href="#security">安全</a>
+      <a href="#faq">FAQ</a>
       <a href="#docs">文档</a>
-      <a class="gh" href="https://github.com/yi-nology/lanxin-board" target="_blank" rel="noopener">GitHub ↗</a>
+      <a class="gh" href="https://github.com/yi-nology/lanxin-board" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn btn-grad btn-sm" href="#install">立即安装</a>
     </nav>
   </div>
 </div>
 
-<header class="hero">
-  <div class="wrap">
-    <p class="kicker">本地运行 · 消息不离开这台电脑</p>
-    <h1>蓝信关注看板</h1>
-    <p class="sub">哪些需要我关注、哪些需要我回复、今天发生了什么——把蓝信的告警、@我 与待回复，按你的规则分流到一个本地看板里。</p>
-    <div class="cta">
-      <a class="btn btn-primary" href="https://github.com/yi-nology/lanxin-board/releases/tag/v1.1.0" target="_blank" rel="noopener">下载 v1.1.0</a>
-      <a class="btn btn-ghost" href="https://github.com/yi-nology/lanxin-board" target="_blank" rel="noopener">查看源码</a>
-      <a class="btn btn-ghost" href="https://github.com/yi-nology/lanxin-board/blob/main/docs/install.md" target="_blank" rel="noopener">安装文档</a>
+<header class="hero" id="top">
+  <div class="wrap hero-grid">
+    <div class="hero-left rv">
+      <div class="chips">
+        <span class="chip chip-hl">v1.2.0</span>
+        <span class="chip">macOS / Linux</span>
+        <span class="chip">本地运行 · 消息不出本机</span>
+        <span class="chip">MIT</span>
+      </div>
+      <h1>把蓝信刷屏,<br>变成一张<span class="grad">看得完的看板</span></h1>
+      <p class="sub">告警、@我、待回复按你的规则分流;搜索、上下文、快捷回复一处搞定。消息数据只存在本机。还可以把看板交给 AI:盯梢、总结、起草回复——发送必须经你确认。</p>
+      <div class="term">
+        <div class="term-head">
+          <span class="dots"><i></i><i></i><i></i></span>
+          <span class="term-title">一键安装 — Terminal</span>
+          <span class="term-chip">自动适配 macOS / Linux</span>
+        </div>
+        <div class="term-body">
+          <code>$ curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash</code>
+          <button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash">复制</button>
+        </div>
+      </div>
+      <div class="meta-chips">
+        <span>✓ SHA256 校验</span>
+        <span>✓ Apple Silicon / Intel / x86_64 / ARM64</span>
+        <span>✓ 单二进制 ~20MB</span>
+      </div>
+      <p id="platform-hint" class="platform-hint"></p>
+      <div class="cta">
+        <a class="btn btn-grad" href="#ai-install">🤖 让 AI 帮我装 →</a>
+        <a class="btn btn-line" href="#install">三步开始</a>
+        <a class="btn btn-ghost" href="https://github.com/yi-nology/lanxin-board" target="_blank" rel="noopener">GitHub ↗</a>
+        <a class="btn btn-ghost" href="#download">四平台下载</a>
+      </div>
+    </div>
+    <div class="hero-right rv" aria-hidden="true">
+      <div class="mock">
+        <div class="mock-bar">
+          <span class="dots"><i></i><i></i><i></i></span>
+          <span class="mock-url">127.0.0.1:8787/#k=…</span>
+        </div>
+        <div class="mock-body">
+          <div class="mock-head">
+            <span class="mock-title">关注看板</span>
+            <span class="mock-tabs"><b class="on">重点 2</b><b>待回复 3</b><b>动态</b></span>
+            <span class="mock-k">⌘K</span>
+          </div>
+          <div class="mrow">
+            <span class="mtag red">告警</span>
+            <div class="mrow-main"><b>线上值班群</b><span>生产·订单服务 P99 延迟 2.3s…</span></div>
+            <time>10:42</time>
+          </div>
+          <div class="mrow">
+            <span class="mtag blue">@我</span>
+            <div class="mrow-main"><b>研发-陈晨</b><span>“@你 今天的发布窗口定在 16:00,OK?”</span></div>
+            <time>10:15 · 私聊</time>
+          </div>
+          <div class="mrow">
+            <span class="mtag gold">待回复</span>
+            <div class="mrow-main"><b>客户-李工</b><span>“接口对接文档第 3 节有个疑问…”</span></div>
+            <time>昨天 · 私聊</time>
+          </div>
+          <div class="mock-foot">今日同步 1,204 条 · 本机 SQLite · AI 总结:关</div>
+        </div>
+      </div>
+      <p class="mock-cap">看板示意图 — 真实界面在 127.0.0.1 本机运行</p>
     </div>
   </div>
 </header>
 
-<section id="features">
+<div class="trust">
+  <div class="wrap trust-row">
+    <span class="titem"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-3 7.6-7 9-4-1.4-7-4.4-7-9V6z"/><polyline points="9 12 11 14 15 10"/></svg>本地运行,消息不出本机</span>
+    <span class="titem"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3L8 21M16 3l-2 18M4 8h17M3 15h17"/></svg>SHA256 校验</span>
+    <span class="titem"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><polyline points="3 8 12 13 21 8"/><path d="M12 13v8"/></svg>单二进制 ~20MB</span>
+    <span class="titem"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>MCP 18 只读工具</span>
+    <span class="titem"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>MIT 开源</span>
+  </div>
+</div>
+
+<section id="features" class="rv">
   <div class="wrap">
     <h2>核心能力</h2>
-    <p class="lead">单机单用户设计：蓝信增量同步 → 规则分流 → 网页看板 / MCP 接入。所有消息数据只存在本机 SQLite。</p>
-    <div class="grid grid-3">
+    <p class="lead">单机单用户设计:蓝信增量同步 → 规则分流 → 网页看板 / MCP 接入。所有消息数据只存在本机 SQLite。</p>
+    <div class="grid3">
       <div class="card">
-        <h3>不丢不重的增量同步 <span class="tag">时间游标</span></h3>
-        <p>全局游标 + 重叠窗口拉取消息；单会话失败自动记入缺口下轮补拉，游标绝不越过失败点；重复消息按 Key 去重。</p>
+        <span class="fico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><polyline points="21 3 21 9 15 9"/></svg></span>
+        <h3>不丢不重的增量同步 <span class="ftag">时间游标</span></h3>
+        <p>全局游标 + 重叠窗口拉取;单会话失败自动记入缺口下轮补拉,游标绝不越过失败点;重复消息按 Key 去重。</p>
       </div>
       <div class="card">
-        <h3>规则分流 <span class="tag">rules.yaml 热替换</span></h3>
-        <p>告警、@我、待回复、关注的人/群/应用按规则归类；静音、白名单、结束语过滤可视化配置，保存即生效。</p>
+        <span class="fico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg></span>
+        <h3>规则分流 <span class="ftag">rules.yaml 热替换</span></h3>
+        <p>告警、@我、待回复、关注的人/群/应用按规则归类;静音、白名单、结束语过滤保存即生效,无需重启。</p>
       </div>
       <div class="card">
-        <h3>网页看板 <span class="tag">SSE 实时</span></h3>
-        <p>重点视图优先处理 @我 与私聊；按群分组、免打扰、上下文、快捷回复与 2 分钟内撤回，新消息实时推送。</p>
+        <span class="fico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span>
+        <h3>网页看板 <span class="ftag">SSE 实时</span></h3>
+        <p>重点视图优先处理 @我 与私聊;按群分组、免打扰、上下文、快捷回复,新消息实时推送。</p>
       </div>
       <div class="card">
-        <h3>全局搜索 <span class="tag">⌘/Ctrl+K</span></h3>
-        <p>联系人、近 30 天消息、关注条目一处搜索；搜到消息直接打开会话并定位高亮到那一条。</p>
+        <span class="fico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></span>
+        <h3>全局搜索 <span class="ftag">⌘/Ctrl+K</span></h3>
+        <p>联系人、近 30 天消息、关注条目一处搜索;搜到消息直接打开会话并定位高亮到那一条。</p>
       </div>
       <div class="card">
-        <h3>登录验证码 <span class="tag">只读</span></h3>
-        <p>统一认证平台等验证码单独成条展示，带倒计时与一键复制；不落库、不写日志、不送 AI。</p>
+        <span class="fico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="10" width="18" height="9" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/></svg></span>
+        <h3>登录验证码条目 <span class="ftag">只读</span></h3>
+        <p>统一认证平台等验证码单独成条展示,带倒计时与一键复制;不落库、不写日志、不送 AI。</p>
       </div>
       <div class="card">
-        <h3>MCP 接入 <span class="tag gold">AI 客户端</span></h3>
-        <p>stdio 服务端 18 个只读工具，Claude Code / ZCode 等直接读取看板；AI 代发默认关闭，白名单 + 二次确认。</p>
+        <span class="fico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg></span>
+        <h3>MCP 接入 AI 客户端 <a class="ftag gold" href="#ai-install">AI 客户端</a></h3>
+        <p>stdio 服务端 18 个只读工具,Claude Code / Codex / Cursor / ZCode 等直接读取看板;AI 代发默认关闭。</p>
       </div>
     </div>
   </div>
 </section>
 
-<section id="security" style="padding-top:0">
+<section id="install" class="alt rv">
   <div class="wrap">
-    <div class="strip">
+    <h2>三步开始</h2>
+    <p class="lead">前置:向蓝信管理员申请本应用的 app_id / app_secret 与网关地址(步骤见 <a href="https://github.com/yi-nology/lanxin-board/blob/main/docs/install.md" target="_blank" rel="noopener">docs/install.md</a>);系统要求 macOS 或 Linux。</p>
+    <div class="steps">
+      <div class="step">
+        <div class="step-h"><span class="step-n">1</span><h3>一键安装</h3></div>
+        <p class="desc">自动选平台、下载最新版并校验 SHA256。</p>
+        <div class="prewrap">
+          <button class="copy copy-abs" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash">复制</button>
+          <pre>curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash
+<span class="c"># 或手动:tar -xzf lanxin-board_*.tar.gz &amp;&amp; ./scripts/install.sh</span></pre>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-h"><span class="step-n">2</span><h3>录入凭证 + 授权</h3></div>
+        <p class="desc">录入管理员发放的凭证,浏览器完成一次蓝信授权。</p>
+        <pre>lanxin-board auth init   <span class="c"># 录入管理员发放的凭证;已有 lansenger CLI 凭证会自动迁移</span>
+lanxin-board auth login
+lanxin-board doctor      <span class="c"># doctor 全 OK 即就绪</span></pre>
+      </div>
+      <div class="step">
+        <div class="step-h"><span class="step-n">3</span><h3>启动</h3></div>
+        <p class="desc">启动后终端打印带令牌的看板地址,首次自动回看 7 天建立基线。</p>
+        <pre>lanxin-board daemon
+<span class="c"># 看板地址: http://127.0.0.1:8787/#k=...</span></pre>
+      </div>
+    </div>
+    <p class="tail">装完想交给 AI 管理和盯梢?跳到 <a href="#ai-install">AI 安装</a>。</p>
+  </div>
+</section>
+
+<section id="ai-install" class="rv">
+  <div class="wrap">
+    <div class="ai-glow">
+      <h2>一键 AI 安装</h2>
+      <p class="lead center">选你正在用的 AI 客户端,复制提示词发给它。AI 会替你完成:检测平台 → 官方一键安装 → doctor 自检 → MCP 注册 → 引导授权与启动。你只需要在授权步骤点一次浏览器确认。</p>
+      <div class="tabs">
+        <button class="tab on" type="button" data-pane="pane-generic">通用 AI</button>
+        <button class="tab" type="button" data-pane="pane-claude">Claude Code</button>
+        <button class="tab" type="button" data-pane="pane-codex">Codex</button>
+        <button class="tab" type="button" data-pane="pane-cursor">Cursor</button>
+        <button class="tab" type="button" data-pane="pane-vscode">VS Code</button>
+        <button class="tab" type="button" data-pane="pane-gemini">Gemini CLI</button>
+        <button class="tab" type="button" data-pane="pane-zcode">ZCode</button>
+      </div>
+
+      <div class="pane on" id="pane-generic">
+        <div class="pane-grid">
+          <div class="pbox">
+            <div class="pbox-h"><span>安装提示词</span><button class="copy" type="button" data-copytarget="#prompt-generic">复制提示词</button></div>
+            <pre class="prompt" id="prompt-generic"></pre>
+          </div>
+          <div class="pbox">
+            <div class="pbox-h"><span>MCP 注册</span></div>
+            <div class="mcp-body">
+              <pre id="mcp-generic"><code>{
+  "lanxin-board": { "command": "&lt;你的HOME&gt;/.local/bin/lanxin-board", "args": ["mcp"] }
+}</code></pre>
+              <button class="copy" type="button" data-copytarget="#mcp-generic">复制</button>
+              <p class="note-sm">手动粘贴路径:Cursor <code class="no">~/.cursor/mcp.json</code> · ZCode <code class="no">~/.zcode/cli/config.json</code> 的 mcp 键 · Gemini CLI <code class="no">~/.gemini/settings.json</code> 的 mcpServers · VS Code <code class="no">settings.json</code> 的 mcp.servers</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane" id="pane-claude">
+        <div class="pane-grid">
+          <div class="pbox">
+            <div class="pbox-h"><span>安装提示词</span><button class="copy" type="button" data-copytarget="#prompt-claude">复制提示词</button></div>
+            <pre class="prompt" id="prompt-claude"></pre>
+          </div>
+          <div class="pbox">
+            <div class="pbox-h"><span>MCP 注册</span></div>
+            <div class="mcp-body">
+              <pre id="mcp-claude"><code>claude mcp add -s user lanxin-board -- ~/.local/bin/lanxin-board mcp</code></pre>
+              <button class="copy" type="button" data-copytarget="#mcp-claude">复制</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane" id="pane-codex">
+        <div class="pane-grid">
+          <div class="pbox">
+            <div class="pbox-h"><span>安装提示词</span><button class="copy" type="button" data-copytarget="#prompt-codex">复制提示词</button></div>
+            <pre class="prompt" id="prompt-codex"></pre>
+          </div>
+          <div class="pbox">
+            <div class="pbox-h"><span>MCP 注册</span></div>
+            <div class="mcp-body">
+              <pre id="mcp-codex"><code>codex mcp add lanxin-board -- ~/.local/bin/lanxin-board mcp</code></pre>
+              <button class="copy" type="button" data-copytarget="#mcp-codex">复制</button>
+              <p class="note-sm">或编辑 <code class="no">~/.codex/config.toml</code>:<code class="no">[mcp_servers.lanxin-board] command="/绝对路径/lanxin-board" args=["mcp"]</code></p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane" id="pane-cursor">
+        <div class="pane-grid">
+          <div class="pbox">
+            <div class="pbox-h"><span>安装提示词</span><button class="copy" type="button" data-copytarget="#prompt-cursor">复制提示词</button></div>
+            <pre class="prompt" id="prompt-cursor"></pre>
+          </div>
+          <div class="pbox">
+            <div class="pbox-h"><span>MCP 注册</span></div>
+            <div class="mcp-body">
+              <a id="cursor-deeplink" class="btn btn-line" href="#">在 Cursor 中一键安装</a>
+              <p class="note-sm">若无响应,粘贴 JSON 到 <code class="no">~/.cursor/mcp.json</code>:</p>
+              <pre id="mcp-cursor"><code>{
+  "lanxin-board": { "command": "&lt;你的HOME&gt;/.local/bin/lanxin-board", "args": ["mcp"] }
+}</code></pre>
+              <button class="copy" type="button" data-copytarget="#mcp-cursor">复制</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane" id="pane-vscode">
+        <div class="pane-grid">
+          <div class="pbox">
+            <div class="pbox-h"><span>安装提示词</span><button class="copy" type="button" data-copytarget="#prompt-vscode">复制提示词</button></div>
+            <pre class="prompt" id="prompt-vscode"></pre>
+          </div>
+          <div class="pbox">
+            <div class="pbox-h"><span>MCP 注册</span></div>
+            <div class="mcp-body">
+              <pre id="mcp-vscode"><code>code --add-mcp '{"name":"lanxin-board","command":"/你的HOME/.local/bin/lanxin-board","args":["mcp"]}'</code></pre>
+              <button class="copy" type="button" data-copytarget="#mcp-vscode">复制</button>
+              <p class="note-sm">或写入 <code class="no">settings.json</code> 的 <code class="no">mcp.servers</code>。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane" id="pane-gemini">
+        <div class="pane-grid">
+          <div class="pbox">
+            <div class="pbox-h"><span>安装提示词</span><button class="copy" type="button" data-copytarget="#prompt-gemini">复制提示词</button></div>
+            <pre class="prompt" id="prompt-gemini"></pre>
+          </div>
+          <div class="pbox">
+            <div class="pbox-h"><span>MCP 注册</span></div>
+            <div class="mcp-body">
+              <pre id="mcp-gemini"><code>gemini mcp add -s user lanxin-board -- ~/.local/bin/lanxin-board mcp</code></pre>
+              <button class="copy" type="button" data-copytarget="#mcp-gemini">复制</button>
+              <p class="note-sm">或写入 <code class="no">~/.gemini/settings.json</code> 的 <code class="no">mcpServers</code>。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane" id="pane-zcode">
+        <div class="pane-grid">
+          <div class="pbox">
+            <div class="pbox-h"><span>安装提示词</span><button class="copy" type="button" data-copytarget="#prompt-zcode">复制提示词</button></div>
+            <pre class="prompt" id="prompt-zcode"></pre>
+          </div>
+          <div class="pbox">
+            <div class="pbox-h"><span>MCP 注册</span></div>
+            <div class="mcp-body">
+              <pre id="mcp-zcode"><code>{
+  "lanxin-board": { "command": "&lt;你的HOME&gt;/.local/bin/lanxin-board", "args": ["mcp"] }
+}</code></pre>
+              <button class="copy" type="button" data-copytarget="#mcp-zcode">复制</button>
+              <p class="note-sm">写入 <code class="no">~/.zcode/cli/config.json</code> 的 <code class="no">mcp</code> 键下。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="notes3">
+      <div class="ncard"><span class="ok">✓</span><p>AI 只装软件,不读消息——提示词内置安全约束:不碰凭证与令牌,绝不开启发送能力</p></div>
+      <div class="ncard"><span class="ok">✓</span><p>发送仍受多重约束——<code class="no">lanxin_reply</code> 默认未注册;开启需 <code class="no">mcp.allow_send=true</code> + 白名单 + 对话内二次确认</p></div>
+      <div class="ncard"><span class="ok">✓</span><p>数据目录 0700,看板地址自带访问令牌</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="ai-llm" class="alt rv">
+  <div class="wrap llm-grid">
+    <div>
+      <h2>AI 总结(可选,默认关闭)</h2>
+      <ul class="bullets">
+        <li>默认关闭,不配置 = 0 请求</li>
+        <li>开启后请求只含化名与截断摘要,不含真实姓名/手机号</li>
+        <li>密钥只从环境变量读取,绝不写入配置文件</li>
+        <li>每日调用预算 <code class="no">daily_call_budget</code> 可控成本</li>
+      </ul>
+      <div class="presets">
+        <span class="chip">DeepSeek</span>
+        <span class="chip">Kimi/Moonshot</span>
+        <span class="chip">通义千问</span>
+        <span class="chip">智谱 GLM</span>
+        <span class="chip">OpenAI</span>
+        <span class="chip">自定义 OpenAI 兼容</span>
+      </div>
+    </div>
+    <div class="term">
+      <div class="term-head">
+        <span class="dots"><i></i><i></i><i></i></span>
+        <span class="term-title">开启 AI 总结 — Terminal</span>
+      </div>
+      <div class="term-body">
+        <code>$ curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash -s -- --configure-ai</code>
+        <button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash -s -- --configure-ai">复制</button>
+      </div>
+      <p class="term-note">交互向导:选预设 → 确认模型与预算 → 写入配置;已安装用户同样适用。</p>
+      <p class="term-note">AI 非交互:<code class="no">LANXIN_BOARD_LLM_BASE_URL=… LANXIN_BOARD_LLM_MODEL=… ./scripts/install.sh --configure-ai</code></p>
+    </div>
+  </div>
+</section>
+
+<section id="security" class="rv">
+  <div class="wrap">
+    <div class="sec-card">
       <h2>安全与隐私</h2>
       <ul>
         <li>只监听 <code>127.0.0.1</code>，请求需本机访问令牌；Host/Origin 白名单防跨源</li>
@@ -165,49 +583,49 @@ footer a{color:var(--muted)}
   </div>
 </section>
 
-<section id="quickstart" style="padding-top:0">
-  <div class="wrap">
-    <h2>快速开始</h2>
-    <p class="lead">三步跑起来。前置：蓝信管理员发放的 app 凭证（app_id/app_secret 与网关地址），macOS 或 Linux。</p>
-    <div class="steps">
-      <div class="step">
-        <h3>1 · 安装</h3>
-        <p>一键 curl 安装（自动选平台、下载最新版并校验 SHA256）；或解压发布包手动安装。</p>
-        <pre>curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash
-<span class="c"># 手动：tar -xzf lanxin-board_*.tar.gz && cd lanxin-board_* && ./scripts/install.sh</span></pre>
-      </div>
-      <div class="step">
-        <h3>2 · 授权</h3>
-        <p><code>auth init</code> 写入管理员发放的 app 凭证，浏览器完成一次蓝信 OAuth，凭证自动备份（约 30 天续一次）。</p>
-        <pre>lanxin-board auth init    <span class="c"># 录入 app_id/app_secret（管理员发放）</span>
-lanxin-board auth login   <span class="c"># 浏览器 OAuth 授权</span>
-lanxin-board doctor       <span class="c"># 自检，全 OK 即就绪</span></pre>
-      </div>
-      <div class="step">
-        <h3>3 · 打开看板</h3>
-        <p>启动后终端打印带令牌的地址，首次自动回看 7 天建立基线。</p>
-        <pre>lanxin-board daemon
-<span class="c"># 看板地址: http://127.0.0.1:8787/#k=...</span></pre>
-      </div>
-    </div>
-  </div>
-</section>
-
-<section id="download" style="padding-top:0">
+<section id="download" class="rv">
   <div class="wrap">
     <h2>下载</h2>
-    <p class="lead">四平台发布包，附 SHA256SUMS 校验；包内含 README、安装文档、配置示例与 LICENSE。</p>
+    <p class="lead">v1.2.0 四平台发布包,附 SHA256SUMS 校验;包内含 README、安装文档、配置示例与 LICENSE。</p>
     <div class="dl">
-      <a href="https://github.com/yi-nology/lanxin-board/releases/download/v1.1.0/lanxin-board_1.1.0_darwin_arm64.tar.gz" target="_blank" rel="noopener">macOS Apple Silicon <span>darwin_arm64</span></a>
-      <a href="https://github.com/yi-nology/lanxin-board/releases/download/v1.1.0/lanxin-board_1.1.0_darwin_amd64.tar.gz" target="_blank" rel="noopener">macOS Intel <span>darwin_amd64</span></a>
-      <a href="https://github.com/yi-nology/lanxin-board/releases/download/v1.1.0/lanxin-board_1.1.0_linux_amd64.tar.gz" target="_blank" rel="noopener">Linux x86_64 <span>linux_amd64</span></a>
-      <a href="https://github.com/yi-nology/lanxin-board/releases/download/v1.1.0/lanxin-board_1.1.0_linux_arm64.tar.gz" target="_blank" rel="noopener">Linux ARM64 <span>linux_arm64</span></a>
+      <a href="https://github.com/yi-nology/lanxin-board/releases/download/v1.2.0/lanxin-board_1.2.0_darwin_arm64.tar.gz" target="_blank" rel="noopener">macOS Apple Silicon <span>darwin_arm64 · .tar.gz</span></a>
+      <a href="https://github.com/yi-nology/lanxin-board/releases/download/v1.2.0/lanxin-board_1.2.0_darwin_amd64.tar.gz" target="_blank" rel="noopener">macOS Intel <span>darwin_amd64 · .tar.gz</span></a>
+      <a href="https://github.com/yi-nology/lanxin-board/releases/download/v1.2.0/lanxin-board_1.2.0_linux_amd64.tar.gz" target="_blank" rel="noopener">Linux x86_64 <span>linux_amd64 · .tar.gz</span></a>
+      <a href="https://github.com/yi-nology/lanxin-board/releases/download/v1.2.0/lanxin-board_1.2.0_linux_arm64.tar.gz" target="_blank" rel="noopener">Linux ARM64 <span>linux_arm64 · .tar.gz</span></a>
     </div>
-    <p style="margin-top:14px;color:var(--muted);font-size:13.5px">校验：<a href="https://github.com/yi-nology/lanxin-board/releases/download/v1.1.0/SHA256SUMS" target="_blank" rel="noopener">SHA256SUMS</a> · 全部版本见 <a href="https://github.com/yi-nology/lanxin-board/releases" target="_blank" rel="noopener">Releases</a></p>
+    <p class="dl-meta">校验:<a href="https://github.com/yi-nology/lanxin-board/releases/download/v1.2.0/SHA256SUMS" target="_blank" rel="noopener">SHA256SUMS</a> · 全部版本见 <a href="https://github.com/yi-nology/lanxin-board/releases" target="_blank" rel="noopener">Releases</a></p>
   </div>
 </section>
 
-<section id="docs" style="padding-top:0">
+<section id="faq" class="alt rv">
+  <div class="wrap">
+    <h2>FAQ</h2>
+    <div class="faq">
+      <details>
+        <summary>蓝信凭证从哪来?</summary>
+        <p>使用自有凭证库 <code class="no">~/.lanxin-board/credentials.json</code>(0600),不再依赖 lansenger CLI。向蓝信管理员申请 app_id/app_secret 与网关地址,运行 <code class="no">auth init</code> 录入;已有 lansenger CLI 的机器会自动迁移旧凭证,授权不丢。</p>
+      </details>
+      <details>
+        <summary>数据存在哪,会上传吗?</summary>
+        <p>全部在本机 <code class="no">~/.lanxin-board/</code>(0700)的 SQLite;服务只监听 127.0.0.1。唯一对外请求是可选的 AI 总结(默认关闭,只发送化名与截断摘要)。</p>
+      </details>
+      <details>
+        <summary>AI 总结要花钱吗?</summary>
+        <p>可选能力,自备 OpenAI 兼容网关密钥(DeepSeek/Kimi/通义/智谱 GLM/OpenAI 均可),受 <code class="no">daily_call_budget</code> 每日预算约束;不配置即 0 请求。</p>
+      </details>
+      <details>
+        <summary>怎么卸载?</summary>
+        <p><code class="no">./scripts/install.sh --uninstall</code>(保留数据);加 <code class="no">--purge</code> 连数据一起删。MCP 条目请在各 AI 客户端删除。</p>
+      </details>
+      <details>
+        <summary>GitHub 下载慢/失败?</summary>
+        <p>设置 <code class="no">LANXIN_BOARD_BASE</code> 指向内网镜像(保持 <code class="no">{BASE}/{tag}/{文件名}</code> 布局),或用离线发布包;见安装文档「内网 / 离线安装」。</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section id="docs" class="rv">
   <div class="wrap">
     <h2>文档</h2>
     <div class="docs">
@@ -223,10 +641,147 @@ lanxin-board doctor       <span class="c"># 自检，全 OK 即就绪</span></pr
 
 <footer>
   <div class="wrap">
-    <span>lanxin-board · 蓝信关注看板 · MIT License</span>
+    <span>lanxin-board · 蓝信关注看板 · MIT License · v1.2.0</span>
     <span><a href="https://github.com/yi-nology/lanxin-board" target="_blank" rel="noopener">yi-nology/lanxin-board</a></span>
   </div>
 </footer>
 
+<noscript><style>.rv{opacity:1;transform:none}</style></noscript>
+
+<script>
+(function(){
+  'use strict';
+
+  /* copy buttons */
+  function flash(btn){
+    var old = btn.getAttribute('data-label') || btn.textContent;
+    if(!btn.getAttribute('data-label')) btn.setAttribute('data-label', old);
+    btn.classList.add('done');
+    btn.textContent = '已复制 ✓';
+    if(btn._t) clearTimeout(btn._t);
+    btn._t = setTimeout(function(){
+      btn.classList.remove('done');
+      btn.textContent = old;
+    }, 1600);
+  }
+  function doCopy(text, btn){
+    function fallback(){
+      try{
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly','');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        flash(btn);
+      }catch(e){}
+    }
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(function(){ flash(btn); }, fallback);
+    }else{
+      fallback();
+    }
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('[data-copy]'), function(b){
+    b.addEventListener('click', function(){ doCopy(b.getAttribute('data-copy'), b); });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-copytarget]'), function(b){
+    b.addEventListener('click', function(){
+      var t = document.querySelector(b.getAttribute('data-copytarget'));
+      if(t) doCopy(t.textContent, b);
+    });
+  });
+
+  /* tabs */
+  var tabs = document.querySelectorAll('.tab');
+  Array.prototype.forEach.call(tabs, function(t){
+    t.addEventListener('click', function(){
+      Array.prototype.forEach.call(tabs, function(o){ o.classList.remove('on'); });
+      Array.prototype.forEach.call(document.querySelectorAll('.pane'), function(p){ p.classList.remove('on'); });
+      t.classList.add('on');
+      var pane = document.getElementById(t.getAttribute('data-pane'));
+      if(pane) pane.classList.add('on');
+    });
+  });
+
+  /* platform hint */
+  var hint = document.getElementById('platform-hint');
+  if(hint){
+    var ua = navigator.userAgent || '';
+    if(/Windows/i.test(ua)){
+      hint.textContent = '⚠ 检测到 Windows:请在 WSL2 中执行上述命令';
+    }else if(/Mac/i.test(ua)){
+      hint.textContent = '✓ 已识别 macOS,安装脚本将自动选择对应架构';
+    }else if(/Linux/i.test(ua)){
+      hint.textContent = '✓ 已识别 Linux';
+    }
+  }
+
+  /* AI install prompt templates */
+  var PROMPT_COMMON = [
+    '请在本机为我安装并配置 lanxin-board（蓝信关注看板；本地单机运行，消息不出本机；开源仓库 https://github.com/yi-nology/lanxin-board）。',
+    '',
+    '一、安装',
+    '1. 确认系统为 macOS 或 Linux；若当前是 Windows，提醒我改在 WSL2 中执行。',
+    '2. 执行官方一键安装（AI 代理模式：不弹浏览器授权，装完自动 doctor 自检并打印待办清单）：',
+    '   curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash -s -- --ai',
+    '3. 按 doctor 输出补齐前置。若提示缺凭证：向蓝信管理员申请 app_id/app_secret 与网关地址，运行 lanxin-board auth init 录入（支持 flags 非交互，见 auth init --help）；机器上已有 lansenger CLI 凭证的会自动迁移，无需重复录入。',
+    '4. 把 lanxin-board 的 MCP 注册进你所在客户端（方式见下），注册后你可通过 MCP 读取看板：18 个只读工具（待关注/待回复/动态/搜索/摘要/分诊/起草回复草稿）。',
+    '5. 引导我完成授权与启动：',
+    '   lanxin-board auth login   # 浏览器完成一次蓝信授权',
+    '   lanxin-board daemon       # 启动看板，地址形如 http://127.0.0.1:8787/#k=…',
+    '',
+    '二、MCP 注册',
+    '{{REG}}',
+    '',
+    '三、安全约束（必须遵守）',
+    '- 不读取、不打印、不移动我的凭证与令牌文件（~/.lanxin-board/、~/.lansenger/）。',
+    '- 绝不开启发送能力：不修改 mcp.allow_send，不注册/调用 lanxin_reply。',
+    '- 不修改我的 shell 配置文件；设置环境变量前先征得我同意。'
+  ].join('\n');
+
+  var REGS = {
+    generic: '在你的 MCP 配置中添加（command 用绝对路径）:\n  "lanxin-board": { "command": "<你的HOME>/.local/bin/lanxin-board", "args": ["mcp"] }',
+    claude: 'claude mcp add -s user lanxin-board -- ~/.local/bin/lanxin-board mcp',
+    codex: 'codex mcp add lanxin-board -- ~/.local/bin/lanxin-board mcp\n（或编辑 ~/.codex/config.toml: [mcp_servers.lanxin-board] command="/绝对路径/lanxin-board" args=["mcp"]）',
+    cursor: '把 JSON 粘贴到 ~/.cursor/mcp.json:\n  { "lanxin-board": { "command": "<你的HOME>/.local/bin/lanxin-board", "args": ["mcp"] } }',
+    vscode: 'code --add-mcp \'{"name":"lanxin-board","command":"/你的HOME/.local/bin/lanxin-board","args":["mcp"]}\'\n（或 settings.json 的 mcp.servers）',
+    gemini: 'gemini mcp add -s user lanxin-board -- ~/.local/bin/lanxin-board mcp\n（或 ~/.gemini/settings.json 的 mcpServers）',
+    zcode: '编辑 ~/.zcode/cli/config.json,在 mcp 键下添加:\n  "lanxin-board": { "command": "<你的HOME>/.local/bin/lanxin-board", "args": ["mcp"] }'
+  };
+  Object.keys(REGS).forEach(function(k){
+    var el = document.getElementById('prompt-' + k);
+    if(el) el.textContent = PROMPT_COMMON.replace('{{REG}}', REGS[k]);
+  });
+
+  /* Cursor deeplink */
+  var dl = document.getElementById('cursor-deeplink');
+  if(dl){
+    var cfg = { command: '/Users/you/.local/bin/lanxin-board', args: ['mcp'] };
+    dl.href = 'cursor://anysphere.cursor-deeplink/mcp/install?name=lanxin-board&config=' +
+      encodeURIComponent(JSON.stringify(cfg));
+  }
+
+  /* scroll reveal */
+  var rvs = document.querySelectorAll('.rv');
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if('IntersectionObserver' in window && !reduce){
+    var io = new IntersectionObserver(function(entries){
+      entries.forEach(function(en){
+        if(en.isIntersecting){
+          en.target.classList.add('in');
+          io.unobserve(en.target);
+        }
+      });
+    }, { threshold: 0.08 });
+    Array.prototype.forEach.call(rvs, function(el){ io.observe(el); });
+  }else{
+    Array.prototype.forEach.call(rvs, function(el){ el.classList.add('in'); });
+  }
+})();
+</script>
 </body>
 </html>
