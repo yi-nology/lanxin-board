@@ -60,6 +60,12 @@ curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts
 - **内网镜像**：`LANXIN_BOARD_BASE=https://mirror.example.com/lanxin-board/releases/download`
   （需保持 `{BASE}/{tag}/{文件名}` 布局，可连同 `SHA256SUMS` 一起镜像）
 - GitHub 不可达时脚本会明确报错并给出镜像/离线两条出路（见 2.4）
+- **网络抖动**：管道中断（如 `curl: (56) Recv failure`）时直接重跑即可，
+  安装脚本是幂等的；不稳定网络可用重试循环：
+
+  ```bash
+  for i in 1 2 3; do curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash && break; sleep 2; done
+  ```
 
 ### 2.1 源码一键安装
 
@@ -128,6 +134,15 @@ lanxin-board auth login
 
 - macOS 会自动打开浏览器；Linux 会打印授权 URL，在任意浏览器完成即可。
 - 等待本机回调，看到「授权成功」即完成。
+- **SSH / 无浏览器环境**：回调落在**运行命令的机器**的 `127.0.0.1:8765`。
+  在自己电脑上开端口转发后远程执行，回调经隧道回到目标机：
+  ```bash
+  ssh -L 8765:127.0.0.1:8765 user@目标机 'lanxin-board auth login'
+  ```
+  然后在自己电脑的浏览器打开打印的授权 URL 即可。目标机有常驻 GUI 登录会话
+  （如 Mac mini）时，`auth login` 弹出的浏览器可能直接自动完成授权。
+  目标机连回调端口都不通时，取授权后回调地址里的 `code=` 参数，
+  执行 `lanxin-board auth code <CODE>` 手动完成。
 - 检查：
 
 ```bash

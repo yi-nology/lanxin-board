@@ -152,12 +152,15 @@ fi
 say "运行安装脚本…"
 cd "$(dirname "$inner")/.."
 if ((AI_MODE)); then
-	# AI 代理模式:不弹浏览器授权(浏览器流程留给用户或后续 AI 引导),
-	# 装完自动跑一次 doctor,并打印结构化待办清单,便于 AI 客户端接续处理。
+	# AI 代理模式:不弹浏览器授权(浏览器流程留给用户或后续 AI 引导);装完自动跑
+	# 一次 doctor 并打印结构化待办清单,便于 AI 客户端接续处理。
 	PASS+=(--no-auth)
-	if ! ./scripts/install.sh ${PASS+"${PASS[@]}"}; then
-		die "安装脚本执行失败;可重试,或按 docs/install.md 排障"
-	fi
+fi
+if ! ./scripts/install.sh ${PASS+"${PASS[@]}"}; then
+	die "安装脚本执行失败;可重试,或按 docs/install.md 排障"
+fi
+if ((AI_MODE)); then
+	# 装完自动跑一次 doctor,并打印结构化待办清单,便于 AI 客户端接续处理。
 	BIN_INSTALLED="${PREFIX:-$HOME/.local}/bin/lanxin-board"
 	say "AI 安装模式:安装完成 ✓"
 	if [ -x "$BIN_INSTALLED" ]; then
