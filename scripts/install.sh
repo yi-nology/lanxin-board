@@ -155,7 +155,7 @@ if ((UNINSTALL)); then
 			log_info "已删除数据目录: $DATA_DIR"
 		fi
 	else
-		log_info "数据目录保留: $DATA_DIR（如非删除加 --purge）"
+		log_info "数据目录保留: $DATA_DIR（如需连数据一起删，加 --purge）"
 	fi
 	exit 0
 fi
