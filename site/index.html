@@ -10,6 +10,9 @@
 <meta property="og:description" content="本地看板 + MCP：告警、@我、待回复分流；curl 一键安装，或让 AI 替你装好并接入。消息不出本机。">
 <meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%234d9fff'/%3E%3Ctext x='16' y='22' font-size='17' font-weight='700' fill='%23041020' text-anchor='middle' font-family='sans-serif'%3E%E8%93%9D%3C/text%3E%3C/svg%3E">
+<script>
+(function(){try{var t=localStorage.getItem('lb-theme');if(t!=='light'&&t!=='dark'){t=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';}document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme='dark';}})();
+</script>
 <style>
 :root{
   --bg:#070b14; --bg-alt:#0a1120; --card:#0e1626; --border:#1c283e;
@@ -32,7 +35,7 @@ h2{font-size:28px;margin:0 0 10px;letter-spacing:-.01em}
 h3{letter-spacing:-.01em}
 .lead{color:var(--muted);max-width:780px;margin:0 0 28px}
 .lead.center{margin-left:auto;margin-right:auto;text-align:center}
-code{font-family:var(--mono);font-size:.92em;background:rgba(77,159,255,.08);border:1px solid var(--border);border-radius:5px;padding:1px 6px;color:#bcd6f5}
+code{font-family:var(--mono);font-size:.92em;background:var(--codebg,rgba(77,159,255,.08));border:1px solid var(--codebd,var(--border));border-radius:5px;padding:1px 6px;color:var(--codefg,#bcd6f5)}
 pre code,code.no{background:none;border:0;padding:0;color:inherit;font-size:1em}
 /* buttons */
 .btn{display:inline-flex;align-items:center;gap:6px;padding:10px 18px;border-radius:9px;font:600 14px/1.4 inherit;color:var(--text);text-decoration:none;border:1px solid transparent;cursor:pointer;background:transparent;font-family:inherit}
@@ -56,6 +59,8 @@ pre code,code.no{background:none;border:0;padding:0;color:inherit;font-size:1em}
 .nav a:not(.btn){color:var(--muted);text-decoration:none;font-size:13.5px}
 .nav a:not(.btn):hover{color:var(--text)}
 .nav .gh{color:var(--text);font-weight:600}
+.tbtn{width:30px;height:30px;border-radius:7px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;font-size:14px;line-height:1;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.tbtn:hover{color:var(--text);border-color:#2a3b58}
 /* hero */
 .hero{position:relative;overflow:hidden;padding:72px 0 64px;border-bottom:1px solid var(--border)}
 .hero::before{content:"";position:absolute;inset:0;background:
@@ -213,6 +218,67 @@ footer a:hover{color:var(--text)}
   .hero h1{font-size:31px}
   .nav a:not(.btn):not(.gh){display:none}
 }
+/* ---------- light theme ---------- */
+html[data-theme="light"]{
+  color-scheme:light;
+  --bg:#f4f6fb; --bg-alt:#f7f9fd; --card:#ffffff; --border:#dde4ef;
+  --text:#1b2430; --muted:#5c6b82;
+  --blue:#1d6ae5; --cyan:#0d9488; --gold:#a57c45; --green:#178a55; --red:#d95c5c;
+  --accent:#1d6ae5; --accent-2:#0d9488; --accent-soft:rgba(29,106,229,.08);
+  --ok:#178a55; --navy:#eef2f8;
+  --grad:linear-gradient(90deg,#1d6ae5,#0d9488);
+  --codebg:rgba(29,106,229,.07); --codebd:#dde4ef; --codefg:#1d5fc4;
+}
+html[data-theme="light"] body{background:radial-gradient(620px 340px at 16% 4%,rgba(29,106,229,.06),transparent 65%),radial-gradient(540px 320px at 86% 12%,rgba(13,148,136,.05),transparent 65%),#f4f6fb}
+html[data-theme="light"] ::selection{background:rgba(29,106,229,.18)}
+html[data-theme="light"] .topbar{background:rgba(244,246,251,.85)}
+html[data-theme="light"] .hero{background:linear-gradient(180deg,#ffffff,#eef3fa)}
+html[data-theme="light"] .hero::before{background:
+  radial-gradient(620px 340px at 16% 6%,rgba(29,106,229,.07),transparent 65%),
+  radial-gradient(540px 320px at 86% 18%,rgba(13,148,136,.06),transparent 65%),
+  radial-gradient(760px 440px at 68% 96%,rgba(29,106,229,.04),transparent 70%)}
+html[data-theme="light"] .hero::after{background-image:linear-gradient(rgba(27,36,48,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(27,36,48,.05) 1px,transparent 1px)}
+html[data-theme="light"] .chip{background:rgba(27,36,48,.04)}
+html[data-theme="light"] .chip-hl{color:#0d9488;border-color:rgba(13,148,136,.45);background:rgba(13,148,136,.08);font-weight:700}
+html[data-theme="light"] .trust{background:rgba(247,249,253,.7)}
+html[data-theme="light"] .mark,
+html[data-theme="light"] .step-n,
+html[data-theme="light"] .tab.on,
+html[data-theme="light"] .btn-grad,
+html[data-theme="light"] .mock-tabs b.on{color:#fff}
+html[data-theme="light"] .card:hover,
+html[data-theme="light"] .btn-ghost:hover,
+html[data-theme="light"] .tab:hover,
+html[data-theme="light"] .tbtn:hover{border-color:#b9c7dd}
+html[data-theme="light"] .tab{background:rgba(27,36,48,.04)}
+html[data-theme="light"] .tab.on{background:var(--grad);color:#fff}
+html[data-theme="light"] .ai-glow{background:radial-gradient(820px 420px at 50% 0%,rgba(29,106,229,.06),transparent 70%),#ffffff;border-color:rgba(29,106,229,.25);box-shadow:0 0 70px rgba(29,106,229,.08),inset 0 1px 0 rgba(255,255,255,.6)}
+html[data-theme="light"] .fico{background:rgba(13,148,136,.07);border-color:rgba(13,148,136,.22)}
+html[data-theme="light"] .ftag{background:rgba(13,148,136,.06)}
+html[data-theme="light"] .sec-card li{color:#3d4d66}
+/* dark terminals stay dark on the light page */
+html[data-theme="light"] .term{background:#0b1220;border-color:#223149;box-shadow:0 12px 32px rgba(27,36,48,.15)}
+html[data-theme="light"] .term .term-head{background:rgba(255,255,255,.03);border-bottom-color:#223149}
+html[data-theme="light"] .term .term-title,
+html[data-theme="light"] .term .term-note{color:#8fa3bd}
+html[data-theme="light"] .term .term-note{border-top-color:#223149}
+html[data-theme="light"] .term-chip{color:#5fd4c9;border-color:rgba(95,212,201,.35)}
+html[data-theme="light"] .term-body code{color:#d9e6f5}
+html[data-theme="light"] pre{background:#0b1220;border-color:#223149;color:#d9e6f5}
+html[data-theme="light"] .term .copy,
+html[data-theme="light"] .prewrap .copy{color:#7ab3ff;background:rgba(77,159,255,.14);border-color:#2a3b58}
+html[data-theme="light"] .term .copy.done,
+html[data-theme="light"] .prewrap .copy.done{color:#5fd39a;border-color:rgba(62,207,142,.45);background:rgba(62,207,142,.1)}
+/* cards holding dark code blocks, and the board mockup, follow the theme */
+html[data-theme="light"] .pbox{background:#ffffff;border-color:#dde4ef}
+html[data-theme="light"] .pbox-h{border-bottom-color:#dde4ef}
+html[data-theme="light"] .mock{border-color:#c9d5e6;box-shadow:0 20px 50px rgba(27,36,48,.12),0 0 0 1px rgba(29,106,229,.05)}
+html[data-theme="light"] .mock-bar{background:rgba(27,36,48,.04);border-bottom-color:#dde4ef}
+html[data-theme="light"] .mock-url{background:#f2f5fa;border-color:#dde4ef}
+html[data-theme="light"] .mrow{background:#ffffff;border-color:#e3eaf4}
+html[data-theme="light"] .mtag.red{color:#c04343;background:rgba(217,92,92,.1);border-color:rgba(217,92,92,.28)}
+html[data-theme="light"] .mtag.blue{color:#1d6ae5;background:rgba(29,106,229,.09);border-color:rgba(29,106,229,.25)}
+html[data-theme="light"] .mtag.gold{color:#8a6535;background:rgba(165,124,69,.1);border-color:rgba(165,124,69,.3)}
 </style>
 </head>
 <body>
@@ -228,6 +294,7 @@ footer a:hover{color:var(--text)}
       <a href="#security">安全</a>
       <a href="#faq">FAQ</a>
       <a href="#docs">文档</a>
+      <button id="theme-toggle" class="tbtn" type="button" aria-label="切换深浅主题" title="切换深浅主题" aria-pressed="false">☀️</button>
       <a class="gh" href="https://github.com/yi-nology/lanxin-board" target="_blank" rel="noopener">GitHub</a>
       <a class="btn btn-grad btn-sm" href="#install">立即安装</a>
     </nav>
@@ -780,6 +847,27 @@ lanxin-board doctor      <span class="c"># doctor 全 OK 即就绪</span></pre>
     Array.prototype.forEach.call(rvs, function(el){ io.observe(el); });
   }else{
     Array.prototype.forEach.call(rvs, function(el){ el.classList.add('in'); });
+  }
+
+  /* theme toggle */
+  var root = document.documentElement;
+  var tbtn = document.getElementById('theme-toggle');
+  function syncThemeBtn(){
+    if(!tbtn) return;
+    var light = root.dataset.theme === 'light';
+    tbtn.textContent = light ? '🌙' : '☀️';
+    var label = light ? '切换到深色主题' : '切换到浅色主题';
+    tbtn.setAttribute('aria-label', label);
+    tbtn.setAttribute('title', label);
+    tbtn.setAttribute('aria-pressed', light ? 'true' : 'false');
+  }
+  syncThemeBtn();
+  if(tbtn){
+    tbtn.addEventListener('click', function(){
+      root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+      try{ localStorage.setItem('lb-theme', root.dataset.theme); }catch(e){}
+      syncThemeBtn();
+    });
   }
 })();
 </script>
