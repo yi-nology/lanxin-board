@@ -118,6 +118,12 @@ func New(cfg appconf.Lanxin) (*sdkSource, error) {
 	}
 	client, err := lansenger.NewClientFromStore(store)
 	if err != nil {
+		// SDK 的英文原文对使用者不可行动：补上“缺什么、去哪里补、然后跑什么”。
+		if strings.Contains(err.Error(), "no credentials") {
+			return nil, fmt.Errorf(
+				"未找到蓝信 app 凭证（profile %q）：请先安装 lansenger CLI 并把 app 凭证写入 ~/.lansenger/sdk_state.json，再执行 lanxin-board auth login；完整步骤见 docs/install.md 的「蓝信凭证」一节",
+				cfg.Profile)
+		}
 		return nil, fmt.Errorf("初始化蓝信客户端: %s", sanitize(err.Error()))
 	}
 	return &sdkSource{client: client, store: store, callbackAddr: strings.TrimSpace(cfg.CallbackAddr)}, nil

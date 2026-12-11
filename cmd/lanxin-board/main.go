@@ -385,6 +385,9 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return cli.ExitError
 	}
 	fmt.Fprintf(stdout, "ok=%v checked=%d first_broken=%s reason=%s\n", res.OK, res.Checked, res.FirstBrokenID, res.Reason)
+	if res.Checked == 0 {
+		fmt.Fprintln(stdout, "（尚无审计记录：通过看板或 MCP 发送过消息后才会产生审计链）")
+	}
 	if !res.OK {
 		return cli.ExitError
 	}

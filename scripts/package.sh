@@ -20,6 +20,13 @@ trap_install
 
 fs_ensure_dir "$OUT" || die "$SK_ERR" "无法创建输出目录: $OUT"
 
+# 能力探测用“实际试跑”而非 --help：libarchive bsdtar 支持 --no-xattrs
+# 但 --help 不列出该选项（实测 grep 会漏判）。
+TAR_EXTRA=()
+if tar --no-xattrs -cf /dev/null -T /dev/null 2>/dev/null; then
+	TAR_EXTRA+=(--no-xattrs)
+fi
+
 targets=(
 	"darwin arm64"
 	"darwin amd64"
@@ -65,7 +72,10 @@ for target in "${targets[@]}"; do
 		die "$SK_ERR" "复制 third_party 说明失败"
 	fs_atomic_copy "$ROOT_DIR/third_party/plist.LICENSE" "$dir/third_party/plist.LICENSE" ||
 		die "$SK_ERR" "复制 plist 许可证失败"
-	run tar -czf "$OUT/$name.tar.gz" -C "$STAGE" "$name"
+	# macOS bsdtar 默认写入 AppleDouble/xattr 扩展头，GNU tar 解压时会刷屏
+	# "Ignoring unknown extended header keyword"；COPYFILE_DISABLE 消除
+	# AppleDouble，--no-xattrs（tar 支持时）消除 xattr 扩展头。
+	run env COPYFILE_DISABLE=1 tar ${TAR_EXTRA[@]+"${TAR_EXTRA[@]}"} -czf "$OUT/$name.tar.gz" -C "$STAGE" "$name"
 	log_ok "$OUT/$name.tar.gz"
 done
 

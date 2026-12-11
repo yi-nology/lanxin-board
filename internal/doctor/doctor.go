@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -92,7 +93,9 @@ func Run(ctx context.Context, d Deps) Report {
 			fmt.Sprintf("已授权（refresh 到期 %s，剩余 %d 天）", fmtTime(st.RefreshTokenExpiry), remainingDays(st.RefreshTokenExpiry))})
 	}
 
-	report.Checks = append(report.Checks, daemonCheck(ctx, d, tokenPath))
+	daemonChk := daemonCheck(ctx, d, tokenPath)
+	report.Checks = append(report.Checks, daemonChk)
+	report.Checks = append(report.Checks, portCheck(d, daemonChk.Status == StatusOK))
 	report.Checks = append(report.Checks, llmCheck(d.Getenv, cfg.LLM.APIKeyEnv))
 	report.Checks = append(report.Checks, Check{"mcp", StatusOK,
 		fmt.Sprintf("配置命令：%s mcp；board-token：%s", executable(), tokenPath)})
@@ -169,7 +172,37 @@ func daemonCheck(ctx context.Context, d Deps, tokenPath string) Check {
 	if resp.StatusCode != http.StatusOK || env.Code != 0 {
 		return Check{"daemon", StatusFail, fmt.Sprintf("HTTP %d：%s", resp.StatusCode, env.Message)}
 	}
+	// 健康 envelope 必须带 version：同端口的其他服务（或旧版实例）可能也
+	// 应答 /api/health 且 code=0，没有 version 就不能认作“本看板在跑”。
+	if strings.TrimSpace(env.Data.Version) == "" {
+		return Check{"daemon", StatusWarn,
+			"端点有响应但不是本看板的健康格式（可能端口被其他服务占用，见 port 检查）"}
+	}
 	return Check{"daemon", StatusOK, fmt.Sprintf("运行中（版本 %s，%s）", env.Data.Version, d.Cfg.Server.Listen)}
+}
+
+// portCheck 检查 server.listen 端口是否可用：dial 通说明已有进程占用。
+// 占用者是本看板自身（daemon 健康检查通过）时报 OK，否则提示改端口——
+// 端口冲突是安装后启动失败最常见的原因，必须在 doctor 里提前暴露。
+func portCheck(d Deps, daemonOK bool) Check {
+	addr := d.Cfg.Server.Listen
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return Check{"port", StatusWarn, "监听地址非法: " + addr}
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 700*time.Millisecond)
+	if err != nil {
+		return Check{"port", StatusOK, addr + " 可用"}
+	}
+	_ = conn.Close()
+	if daemonOK {
+		return Check{"port", StatusOK, addr + "（本看板实例占用）"}
+	}
+	return Check{"port", StatusWarn,
+		addr + " 已被占用（其他服务或另一个看板实例）；lanxin-board daemon 启动会失败，请改 server.listen 换端口"}
 }
 
 func llmCheck(getenv func(string) string, keyEnv string) Check {

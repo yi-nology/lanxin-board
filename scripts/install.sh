@@ -245,7 +245,7 @@ fi
 # 4) 授权（仅交互终端；非交互环境留给用户稍后执行）
 if ((DO_AUTH)); then
 	if [ ! -f "$HOME/.lansenger/sdk_state.json" ]; then
-		log_warn "未找到 ~/.lansenger/sdk_state.json；请先安装并配置 lansenger CLI（app 凭证）"
+		log_warn "未找到 ~/.lansenger/sdk_state.json；请先安装 lansenger CLI 并写入 app 凭证（步骤见包内 docs/install.md「蓝信凭证」一节）"
 	fi
 	if [ ! -t 0 ]; then
 		log_info "非交互终端，跳过授权；稍后执行: $BIN auth login"

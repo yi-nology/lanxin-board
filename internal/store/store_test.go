@@ -215,6 +215,40 @@ func TestCountItemsByKindCoversAllKinds(t *testing.T) {
 	}
 }
 
+func TestParseAddColumn(t *testing.T) {
+	cases := []struct {
+		stmt   string
+		table  string
+		col    string
+		wantOK bool
+	}{
+		{"ALTER TABLE items ADD COLUMN llm_verdict TEXT NOT NULL DEFAULT ''", "items", "llm_verdict", true},
+		{`ALTER TABLE "items" ADD COLUMN "llm_reason" TEXT`, "items", "llm_reason", true},
+		{"CREATE INDEX idx_a ON items(kind)", "", "", false},
+		{"UPDATE items SET kind='x'", "", "", false},
+	}
+	for _, tc := range cases {
+		tb, col, ok := parseAddColumn(tc.stmt)
+		if ok != tc.wantOK || (ok && (tb != tc.table || col != tc.col)) {
+			t.Fatalf("parse(%q) = (%q,%q,%v), want (%q,%q,%v)", tc.stmt, tb, col, ok, tc.table, tc.col, tc.wantOK)
+		}
+	}
+}
+
+func TestColumnExistsAfterMigrate(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := columnExists(st.DB().WithContext(ctx), "items", "llm_verdict"); err != nil || !ok {
+		t.Fatalf("llm_verdict exists=%v err=%v", ok, err)
+	}
+	if ok, err := columnExists(st.DB().WithContext(ctx), "items", "no_such_col"); err != nil || ok {
+		t.Fatalf("missing col exists=%v err=%v", ok, err)
+	}
+}
+
 func TestListItemsPageOffset(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()

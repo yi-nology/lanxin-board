@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -77,9 +78,13 @@ func (s *Store) Migrate(ctx context.Context) error {
 	})
 }
 
-// execMigration 按分号切分并逐条执行脚本。skipIgnorable 为 true 时把
-// 「已存在」类错误（重复列/重复索引）视为已应用；其它错误一律上抛，
-// 避免 schema 半升级却静默成功。
+// execMigration 按分号切分并逐条执行脚本。skipIgnorable 为 true 时：
+//   - ALTER ADD COLUMN 先查列是否已存在，存在则跳过执行——避免每次启动
+//     都触发一次 SQLite duplicate column 错误并被 gormx logger 打成 ERROR
+//     （功能上幂等，但日志会把使用者吓到，见 open-source 试装反馈）；
+//   - 其余「已存在」类错误（重复索引等）仍按 IsIgnorableError 容忍。
+//
+// 其它错误一律上抛，避免 schema 半升级却静默成功。
 func execMigration(tx *gorm.DB, name, script string, skipIgnorable bool) error {
 	stmts, err := migrate.SplitStatements(script)
 	if err != nil {
@@ -89,6 +94,15 @@ func execMigration(tx *gorm.DB, name, script string, skipIgnorable bool) error {
 		if strings.TrimSpace(st) == "" {
 			continue
 		}
+		if skipIgnorable {
+			if table, col, ok := parseAddColumn(st); ok {
+				exists, cerr := columnExists(tx, table, col)
+				if cerr == nil && exists {
+					continue
+				}
+				// 查询失败时退回执行 + IsIgnorableError 兜底。
+			}
+		}
 		if err := tx.Exec(st).Error; err != nil {
 			if skipIgnorable && migrate.IsIgnorableError(err) {
 				continue
@@ -97,6 +111,29 @@ func execMigration(tx *gorm.DB, name, script string, skipIgnorable bool) error {
 		}
 	}
 	return nil
+}
+
+// addColumnRE 匹配 SQLite 的 ALTER TABLE ... ADD COLUMN（可带双/单引号标识符）。
+var addColumnRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s+ADD\s+COLUMN\s+["']?([A-Za-z_][A-Za-z0-9_]*)`)
+
+// parseAddColumn 从 ALTER 语句中提取表名与列名；非 ADD COLUMN 返回 ok=false。
+func parseAddColumn(stmt string) (table, col string, ok bool) {
+	m := addColumnRE.FindStringSubmatch(stmt)
+	if len(m) != 3 {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
+// columnExists 用 SQLite 的 pragma_table_info 表值函数查列是否存在。
+// 注意该函数第二参数是 schema 而非列名，列过滤放在 WHERE（实测传列名会报
+// unknown database）。
+func columnExists(tx *gorm.DB, table, col string) (bool, error) {
+	var n int64
+	if err := tx.Raw("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?", table, col).Scan(&n).Error; err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 func (s *Store) Close(context.Context) error {

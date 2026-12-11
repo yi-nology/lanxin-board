@@ -9,10 +9,33 @@
 | --- | --- |
 | 系统 | macOS 12+ 或 Linux（x86_64 / arm64） |
 | Go（源码安装） | 1.26+，`go version` 可用 |
-| 蓝信 CLI | 已安装并配置 `lansenger`，`~/.lansenger/sdk_state.json` 有 app 凭证 |
+| 蓝信 CLI | 已安装并配置 `lansenger`，`~/.lansenger/sdk_state.json` 有 app 凭证（见 [1.5 蓝信凭证](#15-蓝信凭证app-凭证)） |
 | 蓝信 | 已有可登录账号；首次授权需要浏览器 |
 | 网络 | 能访问蓝信网关；如用 AI 总结，还需访问所配的 OpenAI 兼容网关 |
 | 端口 | 默认 `127.0.0.1:8787` 未被占用 |
+
+## 1.5 蓝信凭证（app 凭证）
+
+`lanxin-board` 复用蓝信官方命令行客户端 **lansenger** 的凭证库
+`~/.lansenger/sdk_state.json`，自己不保存 app_secret。该文件里有两类数据：
+
+| 内容 | 说明 |
+| --- | --- |
+| `profiles.<name>.app_id / app_secret / api_gateway_url / passport_url` | **app 凭证**：构造 OAuth 授权链接用，一次配置长期有效 |
+| `profiles.<name>.user_tokens.*` | **用户授权**：`auth login` 扫码后写入，约 30 天需续期 |
+
+获取方式（二选一）：
+
+1. **组织已部署 lansenger CLI**：向蓝信管理员/运维申请本应用的
+   `app_id + app_secret`，按 lansenger 自己的初始化命令写入凭证库；
+2. **已有其他机器配置过**：直接复制整个 `sdk_state.json` 过来（0600 权限）。
+
+> ⚠️ 多机共用同一份 `user_tokens` 时，任一机器刷新 token 可能使另一台的
+> 登录态失效。新机器推荐只复制 app 凭证、再在新机上重新 `auth login`
+> （或使用独立 profile），互不影响。
+
+没有凭证时的报错对照：`未找到蓝信 app 凭证（profile ...）` —— 即本节的
+app 凭证缺失，补齐后执行 `lanxin-board auth login` 即可。
 
 ## 2. 安装
 
@@ -49,6 +72,30 @@ cd lanxin-board_<version>_<os>_<arch>
 
 `~/.lansenger/sdk_state.json` 是蓝信 CLI 共享凭证库，安装脚本不会读取或改写它；
 只有 `auth login` 会按 SDK 的正常流程写回。
+
+### 2.4 内网 / 离线安装
+
+内网机器常无法访问 GitHub（`git clone` 与 Release 下载都会失败）。三种可用路径：
+
+1. **发布包直传（推荐）**：在能上网的机器下载 Release 包， scp 到目标机后按
+   2.2 节安装：
+
+   ```bash
+   scp lanxin-board_1.0.0_linux_arm64.tar.gz user@host:~
+   ssh user@host 'tar -xzf lanxin-board_1.0.0_linux_arm64.tar.gz && cd lanxin-board_1.0.0_linux_arm64 && ./scripts/install.sh'
+   ```
+
+2. **内网 Git 镜像**：若组织有 GitHub 镜像（如 gitea/gitlab mirror），用镜像地址
+   clone 后按 2.1 节源码安装。
+
+3. **源码 + 国内 Go 代理**：模块下载被墙时换 GOPROXY：
+
+   ```bash
+   GOPROXY=https://goproxy.cn,direct go build -o lanxin-board ./cmd/lanxin-board
+   ```
+
+> 离线环境验证：`lanxin-board doctor` 全绿（LLM 项 WARN 可忽略，AI 是可选能力）
+> 即安装成功。
 
 ## 3. 首次授权
 
@@ -162,9 +209,10 @@ lanxin-board doctor -json
 | `data_dir` | 数据目录存在且 0700 | 首次安装可 WARN；`install -d -m 700` |
 | `database` | SQLite 存在且 0600 | 首次启动前 WARN；启动 daemon 后复查 |
 | `board_token` | 本地 API token 存在 | WARN 表示 daemon 尚未启动 |
-| `lanxin_credentials` | 蓝信凭证库存在 | 执行 `auth login` |
+| `lanxin_credentials` | 蓝信凭证库存在 | 缺 app 凭证见 1.5 节；有凭证则执行 `auth login` |
 | `auth` | 授权有效/到期 | `needs_auth=true` 或剩余 <24h 时重新授权 |
-| `daemon` | `/api/health` 可访问 | 看 daemon 日志/端口占用 |
+| `daemon` | `/api/health` 可访问 | 看 daemon 日志 |
+| `port` | `server.listen` 端口可用 | 被其他服务占用时改 `server.listen` 换端口 |
 | `llm` | `LANXIN_BOARD_LLM_KEY` 是否设置 | WARN 不影响规则摘要，只影响 AI 功能 |
 | `mcp` | 打印 MCP 命令与 token 路径 | 复制到客户端配置 |
 
