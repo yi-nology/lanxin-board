@@ -97,6 +97,18 @@ go build -o lanxin-board ./cmd/lanxin-board
 
 ## 快速开始
 
+一键安装（自动识别平台、下载最新 Release 并校验 SHA256）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash
+```
+
+参数原样透传安装脚本（如 `| bash -s -- --service` 装成后台服务）；先审阅再执行：
+`curl -fsSL <上述地址> -o get.sh && less get.sh && bash get.sh`。内网镜像用
+`LANXIN_BOARD_BASE` 指定，固定版本用 `LANXIN_BOARD_VERSION=1.0.0`。
+
+手动安装：
+
 ```bash
 # 0) 构建（可选：复制 examples/config.example.yaml 到 ~/.lanxin-board/config.yaml 按需修改）
 go build -o lanxin-board ./cmd/lanxin-board

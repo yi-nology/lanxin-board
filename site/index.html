@@ -172,11 +172,9 @@ footer a{color:var(--muted)}
     <div class="steps">
       <div class="step">
         <h3>1 · 安装</h3>
-        <p>解压对应平台发布包后执行安装脚本；或源码直接构建。</p>
-        <pre><span class="c"># 发布包</span>
-tar -xzf lanxin-board_1.0.0_darwin_arm64.tar.gz
-cd lanxin-board_1.0.0_darwin_arm64
-./scripts/install.sh</pre>
+        <p>一键 curl 安装（自动选平台、下载最新版并校验 SHA256）；或解压发布包手动安装。</p>
+        <pre>curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash
+<span class="c"># 手动：tar -xzf lanxin-board_*.tar.gz && cd lanxin-board_* && ./scripts/install.sh</span></pre>
       </div>
       <div class="step">
         <h3>2 · 授权</h3>

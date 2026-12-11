@@ -66,6 +66,8 @@ for target in "${targets[@]}"; do
 	fs_ensure_dir "$dir/scripts" || die "$SK_ERR" "创建 scripts 目录失败"
 	fs_atomic_copy "$ROOT_DIR/scripts/install.sh" "$dir/scripts/install.sh" 0755 ||
 		die "$SK_ERR" "复制安装脚本失败"
+	fs_atomic_copy "$ROOT_DIR/scripts/get.sh" "$dir/scripts/get.sh" 0755 ||
+		die "$SK_ERR" "复制一键安装入口失败"
 	fs_ensure_dir "$dir/third_party" || die "$SK_ERR" "创建 third_party 目录失败"
 	run cp -R "$ROOT_DIR/third_party/shellkit" "$dir/third_party/shellkit"
 	fs_atomic_copy "$ROOT_DIR/third_party/README.md" "$dir/third_party/README.md" ||

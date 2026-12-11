@@ -39,6 +39,23 @@ app 凭证缺失，补齐后执行 `lanxin-board auth login` 即可。
 
 ## 2. 安装
 
+### 2.0 一键安装（curl，推荐）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yi-nology/lanxin-board/main/scripts/get.sh | bash
+```
+
+`get.sh` 做四件事：识别 OS/CPU → 解析版本（默认跟随最新 Release，也可
+`LANXIN_BOARD_VERSION=1.0.0` 固定）→ 下载发布包并**校验 SHA256** → 调用包内
+`scripts/install.sh` 完成安装。要点：
+
+- **参数透传**：`| bash -s -- --service`、`--no-auth`、`--prefix DIR` 等
+  与 2.1/2.2 的选项完全一致
+- **先审阅再执行**：`curl -fsSL <地址> -o get.sh && less get.sh && bash get.sh`
+- **内网镜像**：`LANXIN_BOARD_BASE=https://mirror.example.com/lanxin-board/releases/download`
+  （需保持 `{BASE}/{tag}/{文件名}` 布局，可连同 `SHA256SUMS` 一起镜像）
+- GitHub 不可达时脚本会明确报错并给出镜像/离线两条出路（见 2.4）
+
 ### 2.1 源码一键安装
 
 ```bash
