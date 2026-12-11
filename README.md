@@ -2,6 +2,8 @@
 
 蓝信关注看板：哪些需要我关注、哪些需要我回复、今天发生了什么。
 
+**项目主页：https://yi-nology.github.io/lanxin-board/**
+
 ## 安装（从 0 到 1）
 
 日常使用说明见 [docs/user-guide.md](docs/user-guide.md)；首次运行、服务模式与故障排查见 [docs/install.md](docs/install.md)；架构与设计决策见 [docs/architecture.md](docs/architecture.md)；参与贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
