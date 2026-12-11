@@ -36,7 +36,7 @@ func newTriageService(t *testing.T, llmCfg appconf.LLM, client *llmx.Client) (*S
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close(context.Background()) })
-	eng, _ := rules.Default("张易")
+	eng, _ := rules.Default("测试用户")
 	hub := events.New()
 	syn := syncer.New(nopSrc{}, st, eng, hub, appconf.Sync{BootstrapDays: 7})
 	al, err := audit.New(filepath.Join(t.TempDir(), "audit.jsonl"))
@@ -80,8 +80,9 @@ func TestTriageNoItemsWithoutLLM(t *testing.T) {
 	if res.Triaged != 0 || res.NeedsReply != 0 || res.FYI != 0 || res.Closed != 0 {
 		t.Fatalf("result=%+v, want 全 0", res)
 	}
-	if res.Model == "" {
-		t.Fatal("model should be reported")
+	// 未配置 LLM 时如实返回空 model（不回填占位默认值）。
+	if res.Model != "" {
+		t.Fatalf("unconfigured triage should not carry model: %+v", res)
 	}
 }
 

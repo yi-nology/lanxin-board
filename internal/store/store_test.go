@@ -187,6 +187,58 @@ func TestItemLifecycle(t *testing.T) {
 	}
 }
 
+func TestCountItemsByKindCoversAllKinds(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	seed := []Item{
+		{ID: "alert:a1", Kind: "alert", ChatID: "c1", State: StateNew, FirstSeen: now, LastSeen: now},
+		{ID: "alert:a2", Kind: "alert", ChatID: "c2", State: StateNew, FirstSeen: now, LastSeen: now},
+		{ID: "mention:m1", Kind: "mention", ChatID: "c1", State: StateNew, FirstSeen: now, LastSeen: now},
+		{ID: "pending:p1", Kind: "pending", ChatID: "c3", State: StateNew, FirstSeen: now, LastSeen: now},
+		{ID: "alert:a-done", Kind: "alert", ChatID: "c1", State: StateDone, FirstSeen: now, LastSeen: now},
+	}
+	for _, it := range seed {
+		if err := st.UpsertItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.CountItemsByKind(ctx, StateNew)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["alert"] != 2 || got["mention"] != 1 || got["pending"] != 1 || got["follow"] != 0 || got["app"] != 0 {
+		t.Fatalf("byKind=%v", got)
+	}
+	if _, err := st.CountItemsByKind(ctx, ""); err != nil {
+		t.Fatalf("no-state filter: %v", err)
+	}
+}
+
+func TestListItemsPageOffset(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	for i := 0; i < 3; i++ {
+		it := Item{ID: fmt.Sprintf("alert:p%d", i), Kind: "alert", ChatID: "c1", State: StateNew,
+			FirstSeen: now.Add(-time.Duration(i) * time.Minute), LastSeen: now.Add(-time.Duration(i) * time.Minute)}
+		if err := st.UpsertItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := st.ListItemsPage(ctx, "alert", StateNew, 2, 0)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("first page len=%d err=%v", len(first), err)
+	}
+	second, err := st.ListItemsPage(ctx, "alert", StateNew, 2, 2)
+	if err != nil || len(second) != 1 {
+		t.Fatalf("second page len=%d err=%v", len(second), err)
+	}
+	if first[0].ID == second[0].ID || first[1].ID == second[0].ID {
+		t.Fatalf("pages overlap: %v / %v", first, second)
+	}
+}
+
 func TestOpenItemsForChatKinds(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()

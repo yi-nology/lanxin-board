@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -242,8 +242,8 @@ func (s *Syncer) Tick(ctx context.Context, overrideSince time.Time) (TickResult,
 		// MessagesSince 的返回顺序由网关决定（实测为新→旧）。规则（@我化解、
 		// 待回复、告警归并）都隐含时间顺序，先按 SendTime 升序稳定排序再入批；
 		// 只排本会话内，不跨会话重排。相同时间保持网关原始顺序。
-		sort.SliceStable(slot.Val, func(i, j int) bool {
-			return slot.Val[i].SendTime.Before(slot.Val[j].SendTime)
+		slices.SortStableFunc(slot.Val, func(a, b lanxinsource.Message) int {
+			return a.SendTime.Compare(b.SendTime)
 		})
 		for _, m := range slot.Val {
 			if _, ok := seen[m.Key]; ok {

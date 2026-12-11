@@ -19,7 +19,7 @@
     <button data-tab="attention">需要关注 <span id="badge-attention" class="badge">0</span></button>
     <button data-tab="pending">需要回复 <span id="badge-pending" class="badge">0</span></button>
     <button data-tab="contacts">通讯录</button>
-    <button data-tab="activity">动态</button>
+    <button data-tab="activity">消息</button>
     <button data-tab="mcp">MCP</button>
     <button data-tab="settings">设置</button>
   </nav>
@@ -29,6 +29,7 @@
     <span id="status" class="status" aria-live="polite"></span>
     <button id="help-open" class="btn btn-ghost" title="使用帮助">帮助</button>
     <button id="refresh-now" class="btn btn-ghost" title="立即刷新页面数据">刷新</button>
+    <button id="settings-open" class="btn btn-ghost mobile-settings" title="打开设置" aria-label="打开设置">设置</button>
   </div>
 </header>
 <div id="auth-banner" class="banner hidden" role="alert"></div>
@@ -77,14 +78,14 @@
           <button id="digest-generate" class="btn btn-primary">生成总结</button>
         </div>
       </div>
-      <div id="digest-content" class="digest-content">点击「生成总结」让 AI 汇总当前待办；未配置 LLM 时自动使用规则摘要。</div>
+      <div id="digest-content" class="digest-content">点击「生成总结」让 AI 汇总当前待办；未开启 AI 时自动使用规则摘要。</div>
     </section>
     <section id="app-messages-panel" class="panel hidden">
       <div class="panel-head">
         <h2>关注的应用</h2>
         <span id="app-messages-count" class="hint"></span>
       </div>
-      <p class="muted">来自本机通知中心，只显示「关注的应用」；不写库、不送 LLM。</p>
+      <p class="muted">来自本机通知中心，只显示「关注的应用」；不写库、不送 AI 分析。</p>
       <div id="app-messages-list" class="app-message-list"></div>
     </section>
     <div class="overview-grid">
@@ -116,6 +117,7 @@
         <p id="attention-hint" class="page-sub"></p>
       </div>
     </div>
+    <div id="attention-guide" class="attention-guide hidden" role="status" aria-live="polite"></div>
     <div class="toolbar">
       <div class="chips" role="group" aria-label="筛选关注类型">
         <button data-kind="all" class="chip active" aria-pressed="true">全部 <span id="count-all"></span></button>
@@ -218,13 +220,13 @@
   <section id="tab-activity" class="tab hidden">
     <div class="page-head">
       <div>
-        <h1>动态</h1>
+        <h1>全部消息</h1>
         <p id="activity-hint" class="page-sub" aria-live="polite"></p>
       </div>
     </div>
     <div class="toolbar">
       <input id="activity-search" class="search" type="search" placeholder="搜索最近 30 天的消息内容…" aria-label="搜索消息">
-      <select id="activity-chat" class="select" aria-label="按会话筛选动态">
+      <select id="activity-chat" class="select" aria-label="按会话筛选消息">
         <option value="">全部会话</option>
       </select>
     </div>
@@ -244,7 +246,7 @@
         <h2>服务状态</h2>
         <span class="tag tag-readonly">stdio 子进程</span>
       </div>
-      <p class="muted">MCP 服务端由 AI 客户端（Claude Code / ZCode 等）按需拉起，不是网页服务；使用前请确保 daemon 正在运行。本页只展示配置，不会启动 MCP。</p>
+      <p class="muted">MCP 服务端由 AI 客户端（Claude Code / ZCode 等）按需拉起，不是网页服务；使用前请确保看板后台服务正在运行。本页只展示配置，不会启动 MCP。</p>
       <div id="mcp-status" class="kv-grid"></div>
     </section>
 
@@ -291,7 +293,7 @@
       <nav class="settings-nav" aria-label="设置导航">
         <a href="#panel-auth">蓝信授权</a>
         <a href="#panel-sync">同步</a>
-        <a href="#panel-llm">总结与 LLM</a>
+        <a href="#panel-llm">AI 总结</a>
         <a href="#panel-config">系统配置</a>
         <a href="#panel-rules">关注规则</a>
         <a href="#panel-notify">通知</a>
@@ -306,7 +308,7 @@
         </div>
         <p id="auth-status" class="setting-line">-</p>
         <p id="auth-expiry" class="muted">-</p>
-        <p class="muted">浏览器授权会打开蓝信页面，完成后本页自动更新；本地回调端口 127.0.0.1:8765。callback 收不到时可手动粘贴授权码。</p>
+        <p class="muted">浏览器授权会打开蓝信页面，完成后本页自动更新；如果浏览器没有自动跳回，可手动粘贴授权码。</p>
         <div class="btn-row">
           <button id="reauth" class="btn btn-primary">浏览器授权</button>
           <button id="auth-code-toggle" class="btn">手动输入授权码</button>
@@ -328,25 +330,25 @@
       <section id="panel-sync" class="panel">
         <h2>同步</h2>
         <p id="sync-status" class="setting-line">-</p>
-        <p class="muted">每 2 分钟自动同步；SSE 实时推送条目变化。</p>
+        <p class="muted">每 2 分钟自动同步；新消息会自动更新到页面。</p>
         <div class="btn-row">
           <button id="scan-now" class="btn btn-primary">立即同步</button>
-          <button id="scan-full" class="btn">重建 7 天基线</button>
+          <button id="scan-full" class="btn" title="从头同步最近 7 天消息，不会删除本地已有数据">重新同步最近 7 天</button>
         </div>
       </section>
       <section id="panel-llm" class="panel">
-        <h2>总结与 LLM</h2>
+        <h2>AI 总结</h2>
         <p id="llm-status" class="setting-line">-</p>
-        <p class="muted">配置 <code>LANXIN_BOARD_LLM_KEY</code> 后重启 daemon；未配置时使用规则摘要。</p>
+        <p class="muted">配置 AI 密钥（<code>LANXIN_BOARD_LLM_KEY</code>）后重启看板程序；未开启时使用规则摘要。</p>
         <div id="llm-meter" class="usage-meter hidden" aria-hidden="true"><span id="llm-meter-fill" class="usage-meter-fill"></span></div>
-        <button id="llm-config-link" class="link-btn llm-config-link" type="button">调整 LLM 配置 →</button>
+        <button id="llm-config-link" class="link-btn llm-config-link" type="button">调整 AI 配置 →</button>
       </section>
       <section id="panel-config" class="panel config-panel">
         <div class="panel-head">
           <h2>系统配置</h2>
           <span id="config-status" class="hint" aria-live="polite"></span>
         </div>
-        <p class="muted">对应 <code>config.yaml</code> 的全部字段。保存会原子写入本机配置文件，重启 daemon 后生效；LLM key 只从环境变量读取，不会显示或写入配置。</p>
+        <p class="muted">对应 <code>config.yaml</code> 的全部字段。保存会原子写入本机配置文件，重启看板程序后生效；AI 密钥只从环境变量读取，不会显示或写入配置。</p>
         <p id="config-path" class="muted config-path">-</p>
         <div id="config-form" class="rules-form">
           <div class="muted">加载中…</div>
@@ -397,9 +399,9 @@
       <section id="panel-token" class="panel">
         <h2>本机访问令牌</h2>
         <p id="token-status" class="setting-line">-</p>
-        <p class="muted">令牌只保存在本机浏览器 localStorage，不会上传。可从 daemon 启动输出里带 <code>#k=</code> 的链接获取，或读取 <code>~/.lanxin-board/board-token</code>。</p>
+        <p class="muted">访问令牌只保存在本机浏览器，不会上传。启动看板时会打印一条带 <code>#k=</code> 的链接，用那条链接打开即可；也可以从 <code>~/.lanxin-board/board-token</code> 文件读取。</p>
         <div class="btn-row">
-          <input id="token-input" class="search token-input" type="password" placeholder="粘贴 board-token" autocomplete="off" aria-label="本机访问令牌">
+          <input id="token-input" class="search token-input" type="password" placeholder="粘贴访问令牌" autocomplete="off" aria-label="本机访问令牌">
           <button id="token-save" class="btn btn-primary">保存并重载</button>
           <button id="token-clear" class="btn btn-danger">清除令牌</button>
         </div>
@@ -423,7 +425,7 @@
   <div id="context-messages" class="context-messages"></div>
 </dialog>
 <dialog id="command-dialog" class="command-dialog">
-  <input id="command-input" class="command-input" type="search" autocomplete="off" placeholder="搜索联系人、关注条目或执行操作…" aria-label="快速搜索">
+  <input id="command-input" class="command-input" type="search" autocomplete="off" placeholder="搜索联系人、消息、关注条目或执行操作…" aria-label="快速搜索">
   <div id="command-results" class="command-results"></div>
   <p class="command-hint">↑↓ 选择 · Enter 打开 · Esc 关闭</p>
 </dialog>
@@ -433,12 +435,12 @@
     <button id="help-close" class="btn" type="button">关闭</button>
   </div>
   <div class="help-grid">
-    <section><h3>概览</h3><p>顶部数字是需要关注和待回复的总量，点击统计卡可直接进入对应页面；⌘/Ctrl+K 可以搜联系人、关注条目或执行操作。</p></section>
-    <section><h3>需要关注</h3><p>默认按群分组。「重点」只显示 @我/关注/应用/私聊，适合从海量群告警里先看真正需要人的；「全部」再看所有告警。群头显示告警、@我 和最新时间；大群默认收起。「静音」会永久不再提醒该会话，可在设置里取消；「忽略本会话」只处理当前条目。</p></section>
+    <section><h3>概览</h3><p>顶部数字是需要关注和待回复的总量，点击统计卡可直接进入对应页面；⌘/Ctrl+K 可以搜联系人、近 30 天消息、关注条目或执行操作；搜到消息会直接打开会话并定位到该条。</p></section>
+    <section><h3>需要关注</h3><p>默认按群分组，新安装会先显示「重点」，顶部数字是全量条目数；积压超过一页时用底部「加载更多」继续读取。「重点」只显示 @我/关注/应用/私聊，适合从海量群告警里先看真正需要人的；「全部」再看所有告警。群头显示告警、@我 和最新时间；大群默认收起。「免打扰」会永久不再提醒该会话，可在设置里取消；「全部已处理」只处理当前列表，不会退群或删除蓝信消息。</p></section>
     <section><h3>需要回复</h3><p>按会话分组。输入回复后点发送；群聊会二次确认，发送后 2 分钟内可撤回。</p></section>
     <section><h3>通讯录</h3><p>左侧列出最近 30 天有消息的联系人和群；输入 2 个字以上可搜索全公司通讯录。点开后在右侧看历史并直接回复，手机端用「返回」回到列表。</p></section>
-    <section><h3>动态</h3><p>按天查看最近消息；可以用会话下拉只看某个群，也可以搜索最近 30 天。</p></section>
-    <section><h3>授权</h3><p>设置页「蓝信授权」支持浏览器授权和手动授权码。refresh token 约 30 天到期，需重新授权一次。</p></section>
+    <section><h3>全部消息</h3><p>按天查看最近消息；可以用会话下拉只看某个群，也可以搜索最近 30 天。点消息可进入会话查看上下文。</p></section>
+    <section><h3>授权</h3><p>设置页「蓝信授权」支持浏览器授权和手动授权码。授权大约 30 天需要续一次，到期前页面会提醒。</p></section>
     <section><h3>验证码</h3><p>统一认证平台等应用的新验证码会出现在顶栏下方，按 <code>c</code> 或点击验证码/「复制验证码」即可复制；过期自动消失。</p></section>
     <section><h3>隐私</h3><p>数据只在本机处理，默认只监听 127.0.0.1；MCP 是可选能力，需 AI 客户端主动连接。</p></section>
   </div>

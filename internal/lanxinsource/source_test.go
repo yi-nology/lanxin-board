@@ -29,7 +29,7 @@ const msgFixture = `{"errCode":0,"data":{"hasMore":false,"lastVersion":"v1","nam
    {"sendTime":"2026-12-05 14:00:00","sender":"流水线通知","messageType":"text","content":{"text":"❌ 失败 pipelines/28363"}},
    {"sendTime":"2026-12-05 14:00:01","sender":"流水线通知","messageType":"text","content":{"text":"✅ 恢复 pipelines/28363"}}
  ]},
- {"msgAggType":0,"messageInfos":[{"sendTime":"2026-12-05 14:00:02","sender":"张易","messageType":"text","content":{"text":"收到"}}]},
+ {"msgAggType":0,"messageInfos":[{"sendTime":"2026-12-05 14:00:02","sender":"测试用户","messageType":"text","content":{"text":"收到"}}]},
  {"msgAggType":0,"messageInfo":{"sendTime":"2026-12-05 14:00:03","sender":"李四","messageType":"text","content":{"text":"单条消息"}}},
  {"msgAggType":0,"messageInfos":[{"sendTime":"2026-12-05 14:00:04","sender":"王五","messageType":"image","content":{"text":"不应提取","imageId":"img-1"}}]}
 ]}}`
@@ -47,7 +47,7 @@ func fakeGateway(t *testing.T) *httptest.Server {
 		io.WriteString(w, msgFixture)
 	})
 	mux.HandleFunc("/v1/users/fetch", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"errCode":0,"data":{"staffId":"s1","name":"张易"}}`)
+		io.WriteString(w, `{"errCode":0,"data":{"staffId":"s1","name":"测试用户"}}`)
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -59,7 +59,7 @@ func newTestSource(t *testing.T, url string) *sdkSource {
 	cfg := lansenger.NewConfig("app", "secret")
 	cfg.APIGatewayURL = url
 	cfg.UserToken = "user-token"
-	return &sdkSource{client: lansenger.NewClientWithConfig(cfg), meName: "张易", staffID: "s1"}
+	return &sdkSource{client: lansenger.NewClientWithConfig(cfg), meName: "测试用户", staffID: "s1"}
 }
 
 func assertBizError(t *testing.T, err error, wantBizCode, wantHTTPCode int) *bizerr.BizError {

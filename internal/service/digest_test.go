@@ -34,7 +34,7 @@ func newDigestService(t *testing.T, llmCfg appconf.LLM, client *llmx.Client) (*S
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close(context.Background()) })
-	eng, _ := rules.Default("张易")
+	eng, _ := rules.Default("测试用户")
 	syn := syncer.New(nopSrc{}, st, eng, events.New(), appconf.Sync{BootstrapDays: 7})
 	al, err := audit.New(filepath.Join(t.TempDir(), "audit.jsonl"))
 	if err != nil {

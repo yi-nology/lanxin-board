@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oekit/concurrency/breaker"
+
 	"lanxin-board/internal/appconf"
 )
 
@@ -139,6 +141,33 @@ func TestDigestRetries429ThenSucceeds(t *testing.T) {
 	}
 }
 
+func TestCircuitBreakerOpensAfterConsecutiveFailures(t *testing.T) {
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+
+	c := newTestClient(t, ts.URL)
+	// 阈值降到 2 次逻辑请求（每次内部 3 次重试），避免测试等满 5 轮。
+	c.br = breaker.NewBreaker("test-llm", breaker.WithConsecutiveFailures(2))
+
+	for i := 0; i < 2; i++ {
+		if _, err := c.Digest(context.Background(), sampleInput()); err == nil {
+			t.Fatalf("call %d: expected upstream error", i)
+		}
+	}
+	before := atomic.LoadInt32(&calls)
+	_, err := c.Digest(context.Background(), sampleInput())
+	if !errors.Is(err, breaker.ErrCircuitOpen) {
+		t.Fatalf("err=%v, want circuit open", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != before {
+		t.Fatalf("open circuit still hit upstream: %d -> %d", before, got)
+	}
+}
+
 func TestDigestMalformedContent(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeChatResponse(t, w, "这不是 JSON，也没有 markdown")
@@ -160,6 +189,7 @@ func TestDigestDisabledWithoutKey(t *testing.T) {
 	t.Setenv("LANXIN_BOARD_TEST_LLM_KEY", "")
 	c, err := New(appconf.LLM{
 		BaseURL:      ts.URL,
+		Model:        "test-model",
 		APIKeyEnv:    "LANXIN_BOARD_TEST_LLM_KEY",
 		AllowDomains: []string{"127.0.0.1"},
 	})

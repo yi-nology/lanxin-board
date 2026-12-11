@@ -4,11 +4,11 @@
 
 ## 安装（从 0 到 1）
 
-日常使用说明见 [docs/user-guide.md](docs/user-guide.md)；首次运行、服务模式与故障排查见 [docs/install.md](docs/install.md)。
+日常使用说明见 [docs/user-guide.md](docs/user-guide.md)；首次运行、服务模式与故障排查见 [docs/install.md](docs/install.md)；架构与设计决策见 [docs/architecture.md](docs/architecture.md)；参与贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ### 前置条件
 
-- macOS 或 Linux；本地能访问蓝信网关与公司 LLM 网关。
+- macOS 或 Linux；本地能访问蓝信网关。AI 总结为可选能力，需要能访问一个 OpenAI 兼容网关（不配置也能完整使用）。
 - 已安装并配置 `lansenger` CLI（`~/.lansenger/sdk_state.json` 有 app 凭证）；
   `lanxin-board` 复用它登录蓝信，不单独保存 app_secret。
 - 源码安装需要 Go 1.26+；也可以直接用 `make dist` 生成的发布包（内含二进制）。
@@ -96,7 +96,7 @@ go build -o lanxin-board ./cmd/lanxin-board
 ## 快速开始
 
 ```bash
-# 0) 构建
+# 0) 构建（可选：复制 examples/config.example.yaml 到 ~/.lanxin-board/config.yaml 按需修改）
 go build -o lanxin-board ./cmd/lanxin-board
 
 # 1) 授权（浏览器完成，一次即可；refresh token 约 30 天后硬过期）
@@ -144,9 +144,9 @@ CLI 的手动兑换是 `lanxin-board auth code <CODE>`。
 
 ## 配置
 
-默认读取 `~/.lanxin-board/config.yaml`；文件不存在时全部使用默认值（`server.listen=127.0.0.1:8787`、`sync.interval=120s`、`sync.bootstrap_days=7`、`store.retention_days=30`、`pending.max_age=72h`）。用 `LANXIN_BOARD_CONFIG` 指定其他配置文件；`server.listen` 与 `sync.interval` 还可用 `LANXIN_BOARD_LISTEN`、`LANXIN_BOARD_SYNC_INTERVAL` 覆盖。配置为严格模式：未知键会拒绝启动。
+默认读取 `~/.lanxin-board/config.yaml`；文件不存在时全部使用默认值（AI 总结默认**关闭**，需在 `llm:` 段配置 base_url/model 并设置 key 环境变量后开启）。完整字段示例见 [examples/config.example.yaml](examples/config.example.yaml) 与 [.env.example](.env.example)；文件不存在时其余默认值（`server.listen=127.0.0.1:8787`、`sync.interval=120s`、`sync.bootstrap_days=7`、`store.retention_days=30`、`pending.max_age=72h`）。用 `LANXIN_BOARD_CONFIG` 指定其他配置文件；`server.listen` 与 `sync.interval` 还可用 `LANXIN_BOARD_LISTEN`、`LANXIN_BOARD_SYNC_INTERVAL` 覆盖。配置为严格模式：未知键会拒绝启动。
 
-「设置 → 系统配置」把 `config.yaml` 的全部字段放到网页：监听地址、同步间隔/重叠/并发/首次回看、数据库与保留期、待回复有效期、LLM 地址/模型/预算/域名、MCP 代发与白名单、蓝信凭证路径/profile。保存会严格校验并原子写入 0600 文件，**重启 daemon 后生效**；LLM key 始终只从环境变量读取，页面只显示环境变量名和是否已设置，不回显密钥。对应接口 `GET/PUT /api/config`（仍需 board-token）。
+「设置 → 系统配置」把 `config.yaml` 的全部字段放到网页：监听地址、同步间隔/重叠/并发/首次回看、数据库与保留期、待回复有效期、LLM 地址/模型/预算/域名、MCP 代发与白名单、蓝信凭证路径/profile/授权回调地址。保存会严格校验并原子写入 0600 文件，**重启 daemon 后生效**；LLM key 始终只从环境变量读取，页面只显示环境变量名和是否已设置，不回显密钥。对应接口 `GET/PUT /api/config`（仍需 board-token）。
 
 规则可由 `~/.lanxin-board/rules.yaml`（可选）覆盖内嵌的 `rules.default.yaml`：未出现的键沿用默认值，出现的键按整值覆盖（例如 `alert_patterns` 整体替换，不与默认列表合并）；同样为严格模式，未知键会拒绝启动。
 
@@ -192,18 +192,18 @@ Linux 没有 macOS 通知中心数据源，只能从已同步消息中提取；�
 ## LLM 日报（P2）
 
 概览页的「今日总结」调用 `POST /api/digest`，对当前 open 条目生成三节摘要
-（要处理/要回复/知会）。LLM 是可选能力：未配置 key、当日预算用完或网关调用
-失败时，自动降级为本地规则摘要（同一接口返回 `llm_used=false`，UI 标注
-“规则摘要”），功能不会不可用。
+（要处理/要回复/知会）。LLM 是可选能力：未启用（base_url/model/key 任一缺失）、
+当日预算用完或网关调用失败时，自动降级为本地规则摘要（同一接口返回
+`llm_used=false`，UI 标注“规则摘要”），功能不会不可用。
 
 ```yaml
 llm:
-  base_url: https://tokens.kylinos.cn/v1  # OpenAI 兼容网关
-  model: cec-ds-flash
+  base_url: https://api.openai.com/v1      # OpenAI 兼容网关（示例）
+  model: gpt-4o-mini                        # 网关的模型名
   api_key_env: LANXIN_BOARD_LLM_KEY       # key 只从环境变量读取
   include_private: true                   # false 时私聊条目不外送（群聊不受限）
   daily_call_budget: 200                  # 每日真实调用上限；0 = 禁止调用
-  allow_domains: ["kylinos.cn"]           # urlguard 私网豁免，仅放行该域
+  # allow_domains: ["内网网关域名"]         # 留空 = 自动放行 base_url 的域名
 ```
 
 ```bash
@@ -237,7 +237,7 @@ export LANXIN_BOARD_LLM_KEY=...   # 不设置则始终走规则摘要
   `llm_verdict`/`llm_reason`；响应 `{triaged, needs_reply, fyi, closed, model}`。
   结论是 **advisory（建议性）**：只供 UI 标注，不改变条目状态、不自动忽略或
   隐藏，用户仍按 `dismiss`/`done` 显式处理。没有待回复条目时返回全 0 且不
-  调用 LLM；未配置 key 返回 503 `LLM 未配置`；当日预算用完返回 429
+  调用 LLM；未启用（base_url/model/key 任一缺失）返回 503 `LLM 未配置`；当日预算用完返回 429
   `今日 LLM 预算已用完`。
 - **建议回复**：`POST /api/items/{id}/suggest`（需 board token）仅对
   `kind=pending` 且 `state=new` 的条目生成 1-3 条中文回复草稿，返回
@@ -303,15 +303,15 @@ claude mcp add lanxin-board -- /abs/path/to/lanxin-board mcp
   `lanxin_suggest_reply`（单条候选回复草稿，耗预算、**绝不自动发送**）、
   `lanxin_rules`（读取/修改关注规则；set/reset 必须 `confirm=true`，保存后热生效）。
   这些工具不发送消息；LLM 相关工具在未配置时返回明确错误或降级状态。
-- 危险（**默认不注册**）：`lanxin_reply`（以张易本人身份发送）。仅当
+- 危险（**默认不注册**）：`lanxin_reply`（以已授权账号本人身份发送）。仅当
   `mcp.allow_send=true` 时注册；每次调用还要求 `chatID` 精确出现在
   `mcp.send_allowlist` 中。
 
 `lanxin_search` 在本地保留期内按消息正文关键词搜索（`GET /api/search?q=&days=&limit=`）：
 `query` 必填（最多 100 字），`days` 默认 7（1-30），`limit` 默认 50（最大 200）；
 匹配用 SQLite `instr(lower(text), lower(?))`，中文按字面、ASCII 大小写不敏感，
-`%`/`_` 不作通配。Web 看板「动态」页的搜索框走同一接口，固定查最近 30 天、
-最多 100 条；清空关键词即回到最近 2 天的实时动态。
+`%`/`_` 不作通配。Web 看板「消息」页的搜索框走同一接口，固定查最近 30 天、
+最多 100 条；清空关键词即回到最近 2 天的实时消息。
 
 `lanxin_digest` 是基于现有只读 API 的**规则统计**摘要（计数/Top 排序/会话聚合），
 不调用 LLM，也不新增后端路由；`days` 默认 1（1-7），`top` 默认 5（1-20）。
@@ -390,3 +390,7 @@ Web 看板通过 `GET /api/mcp/info`（需 board token）获取可执行文件�
 - P1：同步（bootstrap + 120s tick + 停机补齐）、规则（告警/@我/待回复）、本地看板（SSE 实时）、快捷回复/撤回/忽略/已处理、发送审计链。
 - P2：LLM 日报、AI 分诊/建议回复与 `GET /api/llm/status`，密钥通过 `LANXIN_BOARD_LLM_KEY`（对应配置 `llm.api_key_env`）提供。**已实现日报（Web 概览「今日总结」）、服务端分诊/建议回复与状态接口；MCP 的 `lanxin-triage` prompt 仍由客户端模型完成分类。**
 - P3：MCP stdio 服务端（`lanxin-board mcp`）、工具/资源/提示词、`/api/mcp/info` 与 `skills/lanxin-board/SKILL.md` playbook；发送默认关闭。
+
+## License
+
+[MIT](LICENSE)

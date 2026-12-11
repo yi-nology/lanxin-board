@@ -37,8 +37,18 @@ for target in "${targets[@]}"; do
 		go -C "$ROOT_DIR" build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
 		-o "$dir/lanxin-board" ./cmd/lanxin-board
 	fs_atomic_copy "$ROOT_DIR/README.md" "$dir/README.md" || die "$SK_ERR" "复制 README 失败"
+	fs_atomic_copy "$ROOT_DIR/LICENSE" "$dir/LICENSE" || die "$SK_ERR" "复制 LICENSE 失败"
+	fs_ensure_dir "$dir/examples" || die "$SK_ERR" "创建 examples 目录失败"
+	fs_atomic_copy "$ROOT_DIR/examples/config.example.yaml" "$dir/examples/config.example.yaml" ||
+		die "$SK_ERR" "复制配置示例失败"
+	fs_atomic_copy "$ROOT_DIR/.env.example" "$dir/.env.example" ||
+		die "$SK_ERR" "复制环境变量示例失败"
 	fs_ensure_dir "$dir/docs" || die "$SK_ERR" "创建 docs 目录失败"
+	fs_atomic_copy "$ROOT_DIR/CONTRIBUTING.md" "$dir/CONTRIBUTING.md" ||
+		die "$SK_ERR" "复制贡献指南失败"
 	fs_atomic_copy "$ROOT_DIR/docs/install.md" "$dir/docs/install.md" || die "$SK_ERR" "复制安装文档失败"
+	fs_atomic_copy "$ROOT_DIR/docs/architecture.md" "$dir/docs/architecture.md" ||
+		die "$SK_ERR" "复制架构文档失败"
 	fs_atomic_copy "$ROOT_DIR/docs/rules.md" "$dir/docs/rules.md" || die "$SK_ERR" "复制规则文档失败"
 	fs_atomic_copy "$ROOT_DIR/docs/user-guide.md" "$dir/docs/user-guide.md" || die "$SK_ERR" "复制使用手册失败"
 	fs_ensure_dir "$dir/examples/rules" || die "$SK_ERR" "创建规则示例目录失败"

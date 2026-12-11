@@ -147,6 +147,29 @@ func (s *Store) UpsertItem(ctx context.Context, it Item) error {
 // CountItems 统计条目数（kind/state 为空表示不过滤）。计数在 SQL 内用
 // COUNT(*) 完成，不受列表分页上限（500/1000）影响——列表是给页面看的切片，
 // 计数不能随之冻结。
+// CountItemsByKind 一次 GROUP BY 统计各 kind 的条目数（state 为空表示
+// 不过滤）。返回的 map 覆盖本仓全部 kind（alert/mention/follow/app/pending），
+// 未出现的 kind 计数为 0——调用方免写零值兜底。
+func (s *Store) CountItemsByKind(ctx context.Context, state string) (map[string]int64, error) {
+	type kindCount struct {
+		Kind string
+		N    int64
+	}
+	var rows []kindCount
+	q := s.db.WithContext(ctx).Model(&Item{}).Select("kind, COUNT(*) AS n")
+	if state != "" {
+		q = q.Where("state = ?", state)
+	}
+	if err := q.Group("kind").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := map[string]int64{"alert": 0, "mention": 0, "follow": 0, "app": 0, "pending": 0}
+	for _, r := range rows {
+		out[r.Kind] = r.N
+	}
+	return out, nil
+}
+
 func (s *Store) CountItems(ctx context.Context, kind, state string) (int64, error) {
 	q := s.db.WithContext(ctx).Model(&Item{})
 	if kind != "" {
@@ -161,10 +184,19 @@ func (s *Store) CountItems(ctx context.Context, kind, state string) (int64, erro
 }
 
 func (s *Store) ListItems(ctx context.Context, kind, state string, limit int) ([]Item, error) {
+	return s.ListItemsPage(ctx, kind, state, limit, 0)
+}
+
+// ListItemsPage 按 last_seen 倒序分页读取条目。offset 用于页面“加载更多”，
+// 避免积压超过单页上限时静默丢条目。
+func (s *Store) ListItemsPage(ctx context.Context, kind, state string, limit, offset int) ([]Item, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 500
 	}
-	q := s.db.WithContext(ctx).Order("last_seen DESC").Limit(limit)
+	if offset < 0 {
+		offset = 0
+	}
+	q := s.db.WithContext(ctx).Order("last_seen DESC").Limit(limit).Offset(offset)
 	if kind != "" {
 		q = q.Where("kind = ?", kind)
 	}
@@ -173,6 +205,18 @@ func (s *Store) ListItems(ctx context.Context, kind, state string, limit int) ([
 	}
 	var items []Item
 	return items, q.Find(&items).Error
+}
+
+// CountItemChats 统计指定状态下、指定类型的去重会话数，供首页概览
+// 在只加载一页明细时仍能显示真实会话规模。
+func (s *Store) CountItemChats(ctx context.Context, state string, kinds []string) (int64, error) {
+	if len(kinds) == 0 {
+		return 0, nil
+	}
+	var n int64
+	q := s.db.WithContext(ctx).Model(&Item{}).Where("state = ?", state).Where("kind IN ?", kinds)
+	err := q.Distinct("chat_id").Count(&n).Error
+	return n, err
 }
 
 func (s *Store) OpenItemsForChat(ctx context.Context, chatID string) ([]Item, error) {

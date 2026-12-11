@@ -12,6 +12,8 @@ import (
 
 	oekitconfig "github.com/oekit/core/config"
 	"gopkg.in/yaml.v3"
+
+	"lanxin-board/internal/fsutil"
 )
 
 // Path 返回配置文件位置；LANXIN_BOARD_CONFIG 可覆盖（测试/多实例用）。
@@ -50,8 +52,9 @@ type View struct {
 	MCPAllowSend     bool     `json:"mcp_allow_send"`
 	MCPSendAllowlist []string `json:"mcp_send_allowlist"`
 
-	LanxinStatePath string `json:"lanxin_state_path"`
-	LanxinProfile   string `json:"lanxin_profile"`
+	LanxinStatePath    string `json:"lanxin_state_path"`
+	LanxinProfile      string `json:"lanxin_profile"`
+	LanxinCallbackAddr string `json:"lanxin_callback_addr"`
 }
 
 // ViewFromConfig 把运行配置转成网页视图。path 仅用于展示/保存定位。
@@ -79,6 +82,7 @@ func ViewFromConfig(c *Config, path string) View {
 	v.MCPSendAllowlist = append([]string(nil), c.Mcp.SendAllowlist...)
 	v.LanxinStatePath = c.Lanxin.StatePath
 	v.LanxinProfile = c.Lanxin.Profile
+	v.LanxinCallbackAddr = c.Lanxin.CallbackAddr
 	return v
 }
 
@@ -109,8 +113,9 @@ func ConfigFromView(v View) *Config {
 			SendAllowlist: cleanList(v.MCPSendAllowlist),
 		},
 		Lanxin: Lanxin{
-			StatePath: strings.TrimSpace(v.LanxinStatePath),
-			Profile:   strings.TrimSpace(v.LanxinProfile),
+			StatePath:    strings.TrimSpace(v.LanxinStatePath),
+			Profile:      strings.TrimSpace(v.LanxinProfile),
+			CallbackAddr: strings.TrimSpace(v.LanxinCallbackAddr),
 		},
 	}
 }
@@ -163,6 +168,28 @@ func Validate(c *Config) error {
 	if c.Sync.BootstrapDays < 1 || c.Sync.BootstrapDays > 90 {
 		return fmt.Errorf("首次回看天数必须在 1-90 之间")
 	}
+	if c.Lanxin.CallbackAddr != "" {
+		host, port, cerr := net.SplitHostPort(c.Lanxin.CallbackAddr)
+		if cerr != nil {
+			return fmt.Errorf("lanxin.callback_addr 必须是 host:port（如 127.0.0.1:8765）: %v", cerr)
+		}
+		_ = host
+		portNum, perr := strconv.Atoi(port)
+		if perr != nil || portNum < 1 || portNum > 65535 {
+			return fmt.Errorf("lanxin.callback_addr 端口必须在 1-65535 之间")
+		}
+	}
+	// LLM 可选：配置了 base_url 时必须有 model（网关必需参数）；只配 key
+	// 不配 base_url 视为未开启。
+	if strings.TrimSpace(c.LLM.BaseURL) != "" {
+		if u, cerr := url.Parse(strings.TrimSpace(c.LLM.BaseURL)); cerr != nil ||
+			(u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("llm.base_url 必须是 http(s) 地址")
+		}
+		if strings.TrimSpace(c.LLM.Model) == "" {
+			return fmt.Errorf("配置了 llm.base_url 时必须同时配置 llm.model")
+		}
+	}
 	if c.Store.DSN == "" {
 		return fmt.Errorf("数据库路径不能为空")
 	}
@@ -174,16 +201,6 @@ func Validate(c *Config) error {
 	}
 	if c.Pending.MaxAge < time.Hour || c.Pending.MaxAge > 30*24*time.Hour {
 		return fmt.Errorf("待回复有效期必须在 1-720 小时之间")
-	}
-	if c.LLM.BaseURL == "" {
-		return fmt.Errorf("LLM 地址不能为空")
-	}
-	u, err := url.Parse(c.LLM.BaseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("LLM 地址必须是 http(s) URL")
-	}
-	if c.LLM.Model == "" {
-		return fmt.Errorf("LLM 模型不能为空")
 	}
 	if !validEnvName(c.LLM.APIKeyEnv) {
 		return fmt.Errorf("LLM key 环境变量名不合法")
@@ -271,33 +288,18 @@ func Save(path string, c *Config) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("创建配置目录失败: %w", err)
 	}
-	f, err := os.CreateTemp(dir, ".config-*.yaml")
+	// 原子写收敛到 fsutil：临时文件（写/刷盘/权限）由统一原语完成；
+	// 这里只保留「rename 前严格回读校验」这一步。
+	tmp, cleanup, err := fsutil.WriteTemp(dir, ".config-*.yaml", []byte(configHeader+string(b)), 0o600)
 	if err != nil {
-		return fmt.Errorf("创建临时配置失败: %w", err)
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("设置配置权限失败: %w", err)
-	}
-	if _, err := f.WriteString(configHeader + string(b)); err != nil {
-		_ = f.Close()
 		return fmt.Errorf("写入临时配置失败: %w", err)
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("刷盘配置失败: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("关闭临时配置失败: %w", err)
-	}
+	defer cleanup()
 	if _, err := Load(tmp); err != nil {
 		return fmt.Errorf("配置回读校验失败: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := fsutil.RenameReplace(tmp, path); err != nil {
 		return fmt.Errorf("替换配置文件失败: %w", err)
 	}
-	_ = os.Chmod(path, 0o600)
 	return nil
 }

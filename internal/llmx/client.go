@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/protocol"
+	"github.com/oekit/concurrency/breaker"
 	retry "github.com/oekit/concurrency/retry"
 	retryhttp "github.com/oekit/concurrency/retry/httpx"
 	oekithttp "github.com/oekit/httpx"
@@ -27,10 +30,6 @@ import (
 )
 
 const (
-	// DefaultBaseURL 是公司内网 OpenAI 兼容网关的默认地址。
-	DefaultBaseURL = "https://tokens.kylinos.cn/v1"
-	// DefaultModel 是默认模型名。
-	DefaultModel = "cec-ds-flash"
 	// DefaultAPIKeyEnv 是默认的 API key 环境变量名。
 	DefaultAPIKeyEnv = "LANXIN_BOARD_LLM_KEY"
 
@@ -45,11 +44,15 @@ const (
 	maxAttempts        = 3
 	initialBackoff     = 1 * time.Second
 	maxBackoff         = 4 * time.Second
+	// breakerFailures 是连续多少个「逻辑请求」失败后熔断上游。一轮请求内部
+	// 已经按 429/5xx/超时重试 3 次；这里按逻辑请求计数，避免一次抖动被
+	// 放大成多次失败样本。
+	breakerFailures = 5
 )
 
 var (
 	// ErrDisabled 表示未配置 API key，调用方应直接走规则摘要。
-	ErrDisabled = errors.New("llm: LLM 未启用（缺少 API key）")
+	ErrDisabled = errors.New("llm: 未启用（需要 llm.base_url / llm.model / API key）")
 	// ErrEmptyResponse 表示网关返回空响应或空 choices。
 	ErrEmptyResponse = errors.New("llm: 响应为空")
 	// ErrInvalidResponse 表示网关内容不是可解析的 JSON/markdown。
@@ -58,10 +61,12 @@ var (
 
 // Client 是单个 OpenAI 兼容网关的调用器。构造后只读，可并发使用。
 type Client struct {
+	base   string
 	model  string
 	key    string
 	budget int
 	hz     *oekithttp.Client
+	br     breaker.Breaker
 	// retryCfg 允许同包测试缩短退避；生产由 New 固定为 1s/4s 指数退避。
 	retryCfg retry.Config
 }
@@ -71,27 +76,33 @@ type Client struct {
 // 网络客户端构造失败（如 base_url 非法）才返回 error。
 func New(cfg appconf.LLM) (*Client, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	if base == "" {
-		base = DefaultBaseURL
-	}
 	model := strings.TrimSpace(cfg.Model)
-	if model == "" {
-		model = DefaultModel
-	}
 	keyEnv := strings.TrimSpace(cfg.APIKeyEnv)
 	if keyEnv == "" {
 		keyEnv = DefaultAPIKeyEnv
 	}
-	domains := cfg.AllowDomains
-	if len(domains) == 0 {
-		domains = []string{"kylinos.cn"}
-	}
 	key := strings.TrimSpace(os.Getenv(keyEnv))
+
+	// 未配置 base_url：LLM 整体关闭（Enabled=false），不构造网络客户端，
+	// 调用方走规则摘要。配置不完整（缺 model）时显式报错，提示补配置。
+	if base == "" {
+		return &Client{budget: cfg.DailyCallBudget}, nil
+	}
+	if model == "" {
+		return nil, fmt.Errorf("llm: 配置了 llm.base_url 时必须同时配置 llm.model")
+	}
+
+	// SSRF 豁免域名：显式列表 + base_url 主机名自动合并；不放开整个私网。
+	domains := append([]string(nil), cfg.AllowDomains...)
+	if u, perr := url.Parse(base); perr == nil && u.Hostname() != "" {
+		if !slices.Contains(domains, u.Hostname()) {
+			domains = append(domains, u.Hostname())
+		}
+	}
 
 	opts := []oekithttp.ClientOption{
 		oekithttp.WithBaseURL(base),
 		oekithttp.WithTimeout(requestTimeout),
-		// 公司内网 LLM 网关解析为私网地址；只放行配置里的域名，不放开整个私网。
 		oekithttp.WithSafeDial(urlguard.WithAllowDomains(domains...)),
 	}
 	if key != "" {
@@ -102,10 +113,14 @@ func New(cfg appconf.LLM) (*Client, error) {
 		return nil, fmt.Errorf("llm: 初始化客户端失败: %w", err)
 	}
 	return &Client{
+		base:   base,
 		model:  model,
 		key:    key,
 		budget: cfg.DailyCallBudget,
 		hz:     hz,
+		// 网关连续失败时快速失败，service 层直接降级规则摘要/502，
+		// 不再让每个请求都吃满 3 次重试与退避。
+		br: breaker.NewBreaker("lanxin-llm", breaker.WithConsecutiveFailures(breakerFailures)),
 		retryCfg: retry.Config{
 			Attempts:    maxAttempts,
 			Delay:       initialBackoff,
@@ -118,13 +133,14 @@ func New(cfg appconf.LLM) (*Client, error) {
 	}, nil
 }
 
-// Enabled 表示是否配置了 API key。空 key 时调用方必须走规则摘要。
-func (c *Client) Enabled() bool { return c != nil && c.key != "" }
+// Enabled 表示 LLM 三要素（base_url/model/key）齐备。缺任何一项调用方
+// 必须走规则摘要；看板的所有 LLM 能力都是可选增强，不配置不影响使用。
+func (c *Client) Enabled() bool { return c != nil && c.base != "" && c.model != "" && c.key != "" }
 
-// Model 返回当前模型名（nil 客户端回退默认值）。
+// Model 返回当前模型名（未配置时为空串）。
 func (c *Client) Model() string {
-	if c == nil || c.model == "" {
-		return DefaultModel
+	if c == nil {
+		return ""
 	}
 	return c.model
 }
@@ -249,9 +265,27 @@ func (c *Client) chat(ctx context.Context, prompt Prompt, temperature float64, m
 	return content, nil
 }
 
-// do 执行一次 POST /chat/completions，内部按 429/5xx/超时重试。
+// do 执行一次 POST /chat/completions，内部按 429/5xx/超时重试；
+// 外层再套 oekit 三态熔断器：连续 breakerFailures 个逻辑请求失败后
+// 直接返回 breaker.ErrCircuitOpen（service 层降级），冷却后放探测恢复。
 // 每次尝试都新建请求对象；响应体只在成功路径交给调用方。
 func (c *Client) do(ctx context.Context, payload []byte) ([]byte, error) {
+	var (
+		out  []byte
+		call error
+	)
+	err := c.br.Do(ctx, func() error {
+		out, call = c.doWithRetry(ctx, payload)
+		return call
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// doWithRetry 是熔断器内部的一次逻辑请求（含重试）。
+func (c *Client) doWithRetry(ctx context.Context, payload []byte) ([]byte, error) {
 	return retry.DoValue(ctx, c.retryCfg, func(int) ([]byte, error) {
 		req := protocol.AcquireRequest()
 		defer protocol.ReleaseRequest(req)

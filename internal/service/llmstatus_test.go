@@ -17,11 +17,9 @@ func TestLLMStatusDisabledWithoutKey(t *testing.T) {
 	if st.UsedToday != 0 {
 		t.Fatalf("used_today=%d, want 0", st.UsedToday)
 	}
-	if st.Model == "" {
-		t.Fatalf("model empty: %+v", st)
-	}
-	if st.BaseURL == "" {
-		t.Fatalf("base_url empty: %+v", st)
+	// 未启用时如实返回空 model/base_url（不回填占位默认值）。
+	if st.Model != "" || st.BaseURL != "" {
+		t.Fatalf("disabled status should not carry model/base_url: %+v", st)
 	}
 	if st.DailyCallBudget != 0 {
 		t.Fatalf("daily_call_budget=%d, want 0", st.DailyCallBudget)

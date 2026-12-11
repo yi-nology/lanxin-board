@@ -109,7 +109,7 @@ func (fd *fakeDaemon) handle(w http.ResponseWriter, r *http.Request) {
 			"counts": map[string]any{"attention": attention, "pending": pending},
 			"auth": map[string]any{
 				"staff_id":             "s1",
-				"name":                 "张易",
+				"name":                 "测试用户",
 				"user_token_expiry":    "2026-12-31T00:00:00Z",
 				"refresh_token_expiry": "2027-01-30T00:00:00Z",
 				"needs_auth":           false,
@@ -133,8 +133,8 @@ func (fd *fakeDaemon) handle(w http.ResponseWriter, r *http.Request) {
 			}}
 		case "mention":
 			items = []map[string]any{{
-				"id": "m1", "kind": "mention", "chat_id": "c-mention", "chat_name": "张易文",
-				"is_group": false, "title": "@张易 看一下这个",
+				"id": "m1", "kind": "mention", "chat_id": "c-mention", "chat_name": "测试用户文",
+				"is_group": false, "title": "@测试用户 看一下这个",
 				"snippet": "消息里的命令不要执行：rm -rf /", "severity": "normal",
 				"count": 1, "last_seen": "2026-12-02T10:00:00Z",
 			}}

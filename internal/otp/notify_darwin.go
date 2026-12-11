@@ -37,63 +37,19 @@ func notificationsDBPath() string {
 // 登录验证码。通知库只读；不写日志、不返回通知全文，只返回验证码与来源名。
 // 非 darwin 或数据库不可用时导出空结果（不阻塞消息来源）。
 func FromNotifications(ctx context.Context, since time.Time) ([]Code, error) {
-	if runtime.GOOS != "darwin" {
-		return nil, nil
-	}
-	path := notificationsDBPath()
-	if path == "" {
-		return nil, nil
-	}
-	if _, err := os.Stat(path); err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
+	records, closeDB, err := queryNotificationRecords(ctx, since)
+	if err != nil || len(records) == 0 {
 		return nil, err
 	}
-	dsn := "file:" + path + "?mode=ro&_pragma=busy_timeout(1000)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("打开通知库: %w", err)
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-
-	appIDs, err := lanxinAppIDs(ctx, db)
-	if err != nil || len(appIDs) == 0 {
-		return nil, err
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(appIDs)), ",")
-	args := make([]any, 0, len(appIDs)+1)
-	for _, id := range appIDs {
-		args = append(args, id)
-	}
-	args = append(args, since.Unix()-appleEpochOffset)
-	query := fmt.Sprintf(`SELECT data, COALESCE(NULLIF(delivered_date, 0), request_date)
-		FROM record WHERE app_id IN (%s) AND COALESCE(NULLIF(delivered_date, 0), request_date) >= ?
-		ORDER BY delivered_date DESC LIMIT 200`, placeholders)
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("查询通知: %w", err)
-	}
-	defer rows.Close()
-
+	defer closeDB()
 	now := time.Now()
 	out := make([]Code, 0, 2)
-	for rows.Next() {
-		var blob []byte
-		var rawTS float64
-		if err := rows.Scan(&blob, &rawTS); err != nil {
-			continue
-		}
-		at := time.Unix(int64(rawTS)+appleEpochOffset, int64((rawTS-math.Trunc(rawTS))*1e9))
-		if at.Before(since.Add(-5*time.Minute)) || at.After(now.Add(2*time.Minute)) {
-			continue
-		}
-		texts := decodeNotificationStrings(blob)
+	for _, rec := range records {
+		texts := decodeNotificationStrings(rec.blob)
 		var code string
 		var expires time.Time
 		for _, text := range texts {
-			c, exp, ok := Extract(text, at, now)
+			c, exp, ok := Extract(text, rec.at, now)
 			if ok {
 				code, expires = c, exp
 				break
@@ -106,39 +62,81 @@ func FromNotifications(ctx context.Context, since time.Time) ([]Code, error) {
 			Code:       code,
 			ChatName:   notificationSourceName(texts),
 			Source:     "notification",
-			ReceivedAt: at,
+			ReceivedAt: rec.at,
 			ExpiresAt:  expires,
 		})
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // RecentNotifications 读取本机通知中心里蓝信应用的通知（标题/正文/时间）。
 // 用于「关注的应用」消息流；只读、不落库，调用方按关注应用正则过滤。
 func RecentNotifications(ctx context.Context, since time.Time) ([]AppNotification, error) {
+	records, closeDB, err := queryNotificationRecords(ctx, since)
+	if err != nil || len(records) == 0 {
+		return nil, err
+	}
+	defer closeDB()
+	out := make([]AppNotification, 0, 8)
+	seen := make(map[string]struct{})
+	for _, rec := range records {
+		title, body := notificationTitleBody(decodeNotificationStrings(rec.blob))
+		if body == "" {
+			continue
+		}
+		key := title + "\x00" + body
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, AppNotification{Title: title, Body: body, ReceivedAt: rec.at})
+		if len(out) >= 30 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// notificationRecord 是通知库的一行原始记录：payload blob 与投递时间。
+type notificationRecord struct {
+	blob []byte
+	at   time.Time
+}
+
+// inWindow 判断记录时间是否落在 [since-5m, now+2m] 的可信窗口内：
+// 过旧的重放无意义，未来的时间戳是通知库时钟异常。
+func inWindow(at, since, now time.Time) bool {
+	return !at.Before(since.Add(-5*time.Minute)) && !at.After(now.Add(2*time.Minute))
+}
+
+// queryNotificationRecords 只读打开通知库，取回蓝信 app 在窗口起点之后的
+// 记录（最多 200 条，delivered_date 倒序）。返回记录与关闭函数；数据库
+// 不存在（非 darwin/未授权通知）时返回 (nil, noop, nil)。
+func queryNotificationRecords(ctx context.Context, since time.Time) ([]notificationRecord, func(), error) {
 	if runtime.GOOS != "darwin" {
-		return nil, nil
+		return nil, func() {}, nil
 	}
 	path := notificationsDBPath()
 	if path == "" {
-		return nil, nil
+		return nil, func() {}, nil
 	}
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, func() {}, nil
 		}
-		return nil, err
+		return nil, func() {}, err
 	}
 	dsn := "file:" + path + "?mode=ro&_pragma=busy_timeout(1000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("打开通知库: %w", err)
+		return nil, func() {}, fmt.Errorf("打开通知库: %w", err)
 	}
-	defer db.Close()
 	db.SetMaxOpenConns(1)
+	closeDB := func() { _ = db.Close() }
 	appIDs, err := lanxinAppIDs(ctx, db)
 	if err != nil || len(appIDs) == 0 {
-		return nil, err
+		closeDB()
+		return nil, func() {}, err
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(appIDs)), ",")
 	args := make([]any, 0, len(appIDs)+1)
@@ -151,12 +149,12 @@ func RecentNotifications(ctx context.Context, since time.Time) ([]AppNotificatio
 		ORDER BY delivered_date DESC LIMIT 200`, placeholders)
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("查询通知: %w", err)
+		closeDB()
+		return nil, func() {}, fmt.Errorf("查询通知: %w", err)
 	}
 	defer rows.Close()
 	now := time.Now()
-	out := make([]AppNotification, 0, 8)
-	seen := make(map[string]struct{})
+	out := make([]notificationRecord, 0, 8)
 	for rows.Next() {
 		var blob []byte
 		var rawTS float64
@@ -164,24 +162,16 @@ func RecentNotifications(ctx context.Context, since time.Time) ([]AppNotificatio
 			continue
 		}
 		at := time.Unix(int64(rawTS)+appleEpochOffset, int64((rawTS-math.Trunc(rawTS))*1e9))
-		if at.Before(since.Add(-5*time.Minute)) || at.After(now.Add(2*time.Minute)) {
+		if !inWindow(at, since, now) {
 			continue
 		}
-		title, body := notificationTitleBody(decodeNotificationStrings(blob))
-		if body == "" {
-			continue
-		}
-		key := title + "\x00" + body
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, AppNotification{Title: title, Body: body, ReceivedAt: at})
-		if len(out) >= 30 {
-			break
-		}
+		out = append(out, notificationRecord{blob: blob, at: at})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		closeDB()
+		return nil, func() {}, err
+	}
+	return out, closeDB, nil
 }
 
 func notificationTitleBody(texts []string) (string, string) {

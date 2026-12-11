@@ -29,8 +29,8 @@ func TestAuthorizeURLContainsAppAndRedirect(t *testing.T) {
 
 func TestRedirectURIFallsBackWithoutStore(t *testing.T) {
 	src := &sdkSource{client: lansenger.NewClientWithConfig(lansenger.NewConfig("app-1", "s"))}
-	if got := src.RedirectURI(); got != "http://localhost:8765" {
-		t.Fatalf("redirect_uri = %q, want http://localhost:8765", got)
+	if got := src.RedirectURI(); got != "http://127.0.0.1:8765" {
+		t.Fatalf("redirect_uri = %q, want http://127.0.0.1:8765", got)
 	}
 }
 

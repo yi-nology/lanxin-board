@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,11 +50,6 @@ type DigestResult struct {
 	Cached      bool      `json:"cached"`
 }
 
-type digestCacheEntry struct {
-	result  DigestResult
-	expires time.Time
-}
-
 // LatestDigestResult 是 GET /api/digest/latest 的日报载荷。digests 表不记录
 // 是否由 LLM 生成，这里不做推断；UI 用 LLMEnabled 判断当前能力是否开启。
 type LatestDigestResult struct {
@@ -76,46 +72,36 @@ func (s *Service) LatestDigest(ctx context.Context) (*LatestDigestResult, error)
 // 「日报能力未启用」。
 func (s *Service) LLMEnabled() bool { return s.llm != nil && s.llm.Enabled() }
 
-// Digest 生成今日总结。force=true 跳过缓存并重新请求 LLM（预算照常扣减）。
+// digestJob 是一次日报生成的输入快照：缓存键相同 ⇒ 条目集合相同，快照
+// 只携带「生成时刻」的 now/model 与已读出的条目/计数，避免回源时重复查询。
+type digestJob struct {
+	now                time.Time
+	model              string
+	open               []store.Item
+	attention, pending int
+	in                 llmx.DigestInput
+}
+
+// Digest 生成今日总结。force=true 删除缓存键后重新生成（预算照常扣减）。
 //
+// 缓存走 oekit cache-aside + singleflight：同 key 并发请求只回源一次（等待
+// 者共享结果，不再并发重复扣预算）；30 分钟 TTL 内重复点击直接命中缓存。
 // 降级顺序：缓存 → LLM（启用且预算允许）→ 规则摘要。规则摘要永远可用，
 // 因此无 key、超预算、网关故障时 UI/MCP 仍能拿到一份确定性摘要。
-// 整个方法串行执行：日报不是高频操作，串行能保证预算计数与缓存不会并发翻倍。
 func (s *Service) Digest(ctx context.Context, force bool) (DigestResult, error) {
-	s.digestMu.Lock()
-	defer s.digestMu.Unlock()
-	if s.digestCache == nil {
-		// 防御性初始化：正常路径由 New 创建；直接构造 Service 的调用方也能用。
-		s.digestCache = make(map[string]digestCacheEntry)
-	}
-
 	now := time.Now()
-	// 顺手清理过期项：条目集合变化会产生新键，旧键不应无限堆积。
-	for k, entry := range s.digestCache {
-		if !now.Before(entry.expires) {
-			delete(s.digestCache, k)
-		}
-	}
 	model := s.llmModel()
 
 	open, err := s.st.ListItems(ctx, "", store.StateNew, 1000)
 	if err != nil {
 		return DigestResult{}, err
 	}
-	alert, err := s.st.CountItems(ctx, "alert", store.StateNew)
+	byKind, err := s.st.CountItemsByKind(ctx, store.StateNew)
 	if err != nil {
 		return DigestResult{}, err
 	}
-	mention, err := s.st.CountItems(ctx, "mention", store.StateNew)
-	if err != nil {
-		return DigestResult{}, err
-	}
-	pending, err := s.st.CountItems(ctx, "pending", store.StateNew)
-	if err != nil {
-		return DigestResult{}, err
-	}
+	alert, mention, pending := byKind["alert"], byKind["mention"], byKind["pending"]
 	attention := int(alert + mention)
-
 	in := llmx.DigestInput{
 		Attention:      attention,
 		Pending:        int(pending),
@@ -123,58 +109,73 @@ func (s *Service) Digest(ctx context.Context, force bool) (DigestResult, error) 
 		IncludePrivate: s.includePrivate(),
 	}
 	key := digestCacheKey(in.Selected(), model, digestPromptVersion)
+	job := digestJob{now: now, model: model, open: open, attention: attention, pending: int(pending), in: in}
 
-	if !force {
-		if entry, ok := s.digestCache[key]; ok {
-			if now.Before(entry.expires) {
-				res := entry.result
-				res.Cached = true
-				return res, nil
-			}
-			delete(s.digestCache, key)
+	if force {
+		if derr := s.digestCache.Del(ctx, key); derr != nil {
+			return DigestResult{}, derr
 		}
 	}
-
-	if s.llm == nil || !s.llm.Enabled() {
-		return ruleDigestResult(digestStatusDisabled, open, attention, int(pending), model, now), nil
+	// 回源按调用注入：leader 的 job 快照生效；同 key 等待者共享其结果。
+	v, err := s.digestCache.GetOrLoadWithSource(ctx, key, func(ctx context.Context, _ string) (*DigestResult, error) {
+		return s.generateDigest(ctx, job, key)
+	})
+	if err != nil {
+		return DigestResult{}, err
 	}
+	res := *v
+	if !res.GeneratedAt.Equal(job.now) {
+		// 命中的是历史缓存（含 singleflight 等待者共享的他人本轮结果）：
+		// 标注 Cached，供 UI/MCP 区分实时生成与复用。
+		res.Cached = true
+	}
+	return res, nil
+}
 
-	allowed, berr := s.reserveLLMCall(ctx, now)
+// generateDigest 执行一次日报生成（缓存回源函数）：预算 → LLM/规则摘要 →
+// 持久化 LLM 成稿。错误只来自本地存储；LLM 失败一律降级为规则摘要结果。
+func (s *Service) generateDigest(ctx context.Context, job digestJob, key string) (*DigestResult, error) {
+	if s.llm == nil || !s.llm.Enabled() {
+		res := ruleDigestResult(digestStatusDisabled, job.open, job.attention, job.pending, job.model, job.now)
+		return &res, nil
+	}
+	allowed, berr := s.reserveLLMCall(ctx, job.now)
 	if berr != nil {
 		logx.WithService("service").Warn("日报预算读取失败，降级规则摘要", logx.ErrKey, berr)
-		return ruleDigestResult(digestStatusError, open, attention, int(pending), model, now), nil
+		res := ruleDigestResult(digestStatusError, job.open, job.attention, job.pending, job.model, job.now)
+		return &res, nil
 	}
 	if !allowed {
-		return ruleDigestResult(digestStatusBudget, open, attention, int(pending), model, now), nil
+		res := ruleDigestResult(digestStatusBudget, job.open, job.attention, job.pending, job.model, job.now)
+		return &res, nil
 	}
-
-	md, err := s.llm.Digest(ctx, in)
+	md, err := s.llm.Digest(ctx, job.in)
 	if err != nil {
 		// 错误只含状态码/分类，不含请求或响应正文，可安全记录。
 		logx.WithService("service").Warn("日报 LLM 调用失败，降级规则摘要", logx.ErrKey, err)
-		return ruleDigestResult(digestStatusError, open, attention, int(pending), model, now), nil
+		res := ruleDigestResult(digestStatusError, job.open, job.attention, job.pending, job.model, job.now)
+		return &res, nil
 	}
 	md = strings.TrimSpace(md)
 	if md == "" {
 		logx.WithService("service").Warn("日报 LLM 返回空内容，降级规则摘要")
-		return ruleDigestResult(digestStatusError, open, attention, int(pending), model, now), nil
+		res := ruleDigestResult(digestStatusError, job.open, job.attention, job.pending, job.model, job.now)
+		return &res, nil
 	}
-
 	res := DigestResult{
 		Markdown:    md,
 		LLMUsed:     true,
 		LLMStatus:   digestStatusOK,
-		Model:       model,
-		GeneratedAt: now,
+		Model:       job.model,
+		GeneratedAt: job.now,
 	}
-	s.digestCache[key] = digestCacheEntry{result: res, expires: now.Add(digestCacheTTL)}
 	// 只持久化 LLM 成稿：规则摘要可随时重建，不应覆盖上一份真实日报。
 	if err := s.st.SaveDigest(ctx, store.Digest{
-		ID: key, ScopeHash: key, Model: model, Content: md, CreatedAt: now,
+		ID: key, ScopeHash: key, Model: job.model, Content: md, CreatedAt: job.now,
 	}); err != nil {
 		logx.WithService("service").Warn("日报持久化失败", logx.ErrKey, err)
 	}
-	return res, nil
+	return &res, nil
 }
 
 // reserveLLMCall 在 budgetMu 内原子地读-判-写当日计数，返回 false 表示
@@ -218,7 +219,7 @@ func (s *Service) llmModel() string {
 			return m
 		}
 	}
-	return llmx.DefaultModel
+	return ""
 }
 
 // includePrivate 未装配配置时按默认允许（appconf 默认 true）。显式构造的
@@ -357,11 +358,10 @@ func flattenText(s string) string {
 
 // sortRuleItems 按最近时间倒序；同时间按 ID 兜底，保证摘要确定性。
 func sortRuleItems(items []store.Item) {
-	sort.SliceStable(items, func(i, j int) bool {
-		a, b := items[i], items[j]
-		if !a.LastSeen.Equal(b.LastSeen) {
-			return a.LastSeen.After(b.LastSeen)
+	slices.SortStableFunc(items, func(a, b store.Item) int {
+		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
+			return c
 		}
-		return a.ID < b.ID
+		return strings.Compare(a.ID, b.ID)
 	})
 }

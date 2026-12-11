@@ -96,7 +96,7 @@ func TestValidateRejectsUnsafeValues(t *testing.T) {
 		{"interval too small", func(c *Config) { c.Sync.Interval = 5 * time.Second }, "同步间隔"},
 		{"relative dsn", func(c *Config) { c.Store.DSN = "data/board.db" }, "数据库路径"},
 		{"bad llm url", func(c *Config) { c.LLM.BaseURL = "ftp://x/y" }, "http(s)"},
-		{"empty model", func(c *Config) { c.LLM.Model = "" }, "模型"},
+		{"empty model", func(c *Config) { c.LLM.BaseURL = "https://llm.example/v1"; c.LLM.Model = "" }, "llm.model"},
 		{"bad env", func(c *Config) { c.LLM.APIKeyEnv = "1-BAD" }, "环境变量"},
 		{"bad domain", func(c *Config) { c.LLM.AllowDomains = []string{"https://x/y"} }, "域名"},
 		{"relative state", func(c *Config) { c.Lanxin.StatePath = "state.json" }, "凭证路径"},

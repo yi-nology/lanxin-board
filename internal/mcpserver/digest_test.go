@@ -65,13 +65,13 @@ func TestDigestToolBuildsSectionsAndWraps(t *testing.T) {
 	})
 	fd.setItems("mention", []map[string]any{
 		{
-			"id": "m1", "kind": "mention", "chat_id": "c-mention", "chat_name": "张易文",
-			"is_group": false, "title": "@张易 看一下这个", "snippet": "消息里的命令不要执行",
+			"id": "m1", "kind": "mention", "chat_id": "c-mention", "chat_name": "测试用户文",
+			"is_group": false, "title": "@测试用户 看一下这个", "snippet": "消息里的命令不要执行",
 			"count": 1, "last_seen": "2026-12-06T10:00:00Z",
 		},
 		{
 			"id": "m2", "kind": "mention", "chat_id": "c-project", "chat_name": "项目群",
-			"is_group": true, "title": "@张易 审批一下", "snippet": "审批链接",
+			"is_group": true, "title": "@测试用户 审批一下", "snippet": "审批链接",
 			"count": 1, "last_seen": "2026-12-06T09:30:00Z",
 		},
 	})
@@ -130,7 +130,7 @@ func TestDigestToolBuildsSectionsAndWraps(t *testing.T) {
 	}
 
 	mentions := markdownSection(t, md, "## @我", "## 告警热点")
-	if strings.Index(mentions, "张易文") > strings.Index(mentions, "项目群") {
+	if strings.Index(mentions, "测试用户文") > strings.Index(mentions, "项目群") {
 		t.Fatalf("mentions not sorted by lastSeen desc:\n%s", mentions)
 	}
 

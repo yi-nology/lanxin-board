@@ -231,6 +231,7 @@ func TestTriageSuggestDisabledWithoutKey(t *testing.T) {
 	t.Setenv("LANXIN_BOARD_TEST_LLM_KEY", "")
 	c, err := New(appconf.LLM{
 		BaseURL:      "http://127.0.0.1:1",
+		Model:        "test-model",
 		APIKeyEnv:    "LANXIN_BOARD_TEST_LLM_KEY",
 		AllowDomains: []string{"127.0.0.1"},
 	})
@@ -245,5 +246,19 @@ func TestTriageSuggestDisabledWithoutKey(t *testing.T) {
 	}
 	if _, err := c.Suggest(context.Background(), TriageItem{ID: "pending:1"}); !errors.Is(err, ErrDisabled) {
 		t.Fatalf("suggest err=%v, want ErrDisabled", err)
+	}
+}
+
+func TestDisabledWithoutBaseURL(t *testing.T) {
+	t.Setenv("LANXIN_BOARD_TEST_LLM_KEY", "some-key")
+	c, err := New(appconf.LLM{APIKeyEnv: "LANXIN_BOARD_TEST_LLM_KEY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Enabled() {
+		t.Fatal("client without base_url must be disabled")
+	}
+	if _, err := c.Digest(context.Background(), sampleInput()); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("digest err=%v, want ErrDisabled", err)
 	}
 }

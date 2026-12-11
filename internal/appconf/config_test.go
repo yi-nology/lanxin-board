@@ -24,7 +24,8 @@ func TestLoadDefaultsWhenFileMissing(t *testing.T) {
 	if cfg.Server.Listen != "127.0.0.1:8787" || cfg.Sync.Interval != 120*time.Second ||
 		cfg.Sync.Overlap != 90*time.Second || cfg.Sync.Concurrency != 4 ||
 		cfg.Sync.BootstrapDays != 7 || cfg.Store.RetentionDays != 30 ||
-		cfg.Pending.MaxAge != 72*time.Hour || cfg.LLM.Model != "cec-ds-flash" ||
+		cfg.Pending.MaxAge != 72*time.Hour || cfg.LLM.BaseURL != "" ||
+		cfg.LLM.Model != "" || cfg.LLM.AllowDomains != nil ||
 		cfg.LLM.IncludePrivate != true || cfg.Mcp.AllowSend != false {
 		t.Fatalf("defaults wrong: %+v", cfg)
 	}
@@ -90,7 +91,7 @@ func TestLoadExplicitZeroBudgetSurvives(t *testing.T) {
 
 func TestLoadEnvFillsFieldAbsentFromFile(t *testing.T) {
 	t.Setenv("LANXIN_BOARD_SYNC_INTERVAL", "3m")
-	p := writeFile(t, "llm:\n  model: cec-ds-flash\n")
+	p := writeFile(t, "llm:\n  model: test-model\n")
 	cfg, err := Load(p)
 	if err != nil {
 		t.Fatal(err)

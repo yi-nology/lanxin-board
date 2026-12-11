@@ -27,7 +27,7 @@ var secretRe = regexp.MustCompile(`(?i)(app_token|user_token|refresh_token|secre
 
 // ErrEmptyChatWindow 表示 chats/fetch 的请求窗口内没有任何活跃会话。
 //
-// 实测（2026-12-06，真实 CEC 网关）：[startTime,endTime) 内无活跃会话时，
+// 实测（2026-12-06，私有化网关）：[startTime,endTime) 内无活跃会话时，
 // chats/fetch 返回 success=false、errCode=63001，
 // error="未知错误||failed to fetch all chats||magic=<n> (errCode: 63001)"；
 // 窗口内只要有一条活跃会话就 success。这是「空结果」而不是故障，调用方应
@@ -95,7 +95,10 @@ type sdkSource struct {
 	store   *lansenger.CredentialStore
 	meName  string
 	staffID string
-	mu      sync.RWMutex
+	// callbackAddr 是 config.yaml 的 lanxin.callback_addr（可空）。非空时
+	// 优先于凭证库 redirect_uri，作为 OAuth redirect 与本地回调监听地址。
+	callbackAddr string
+	mu           sync.RWMutex
 }
 
 // snapshot 在读锁内取出 client/staffID/meName，供各方法使用局部副本，
@@ -117,7 +120,7 @@ func New(cfg appconf.Lanxin) (*sdkSource, error) {
 	if err != nil {
 		return nil, fmt.Errorf("初始化蓝信客户端: %s", sanitize(err.Error()))
 	}
-	return &sdkSource{client: client, store: store}, nil
+	return &sdkSource{client: client, store: store, callbackAddr: strings.TrimSpace(cfg.CallbackAddr)}, nil
 }
 
 func (s *sdkSource) Me(ctx context.Context) (MeInfo, error) {

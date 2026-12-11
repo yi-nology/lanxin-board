@@ -151,12 +151,12 @@ export function searchHeader(q, count, days = ACTIVITY_SEARCH_DAYS) {
   return `搜索“${searchQueryText(q)}”：${count} 条（最近 ${days} 天）`;
 }
 
-// 今日总结状态行：LLM 成功显示“LLM 已启用”，降级按原因显示规则摘要。
+// 今日总结状态行：AI 成功显示“AI 已启用”，降级按原因显示规则摘要。
 export function digestStatusText(res) {
   if (!res) return '尚未生成';
-  if (res.llm_used) return res.cached ? 'LLM 已启用（缓存）' : 'LLM 已启用';
+  if (res.llm_used) return res.cached ? 'AI 已启用（缓存）' : 'AI 已启用';
   switch (res.llm_status) {
-    case 'disabled': return '规则摘要：LLM 未启用';
+    case 'disabled': return '规则摘要：AI 未开启';
     case 'budget': return '规则摘要：预算已用完';
     case 'error': return '规则摘要：调用失败';
     default: return '规则摘要';
@@ -243,7 +243,7 @@ async function api(path, opts = {}) {
     return body.data;
   } catch (e) {
     if (e && e.name === 'AbortError') throw new Error('请求超时');
-    if (e instanceof TypeError) throw new Error('无法连接 daemon，请确认 daemon 正在运行后刷新页面');
+    if (e instanceof TypeError) throw new Error('无法连接看板后台服务，请确认看板程序正在运行后刷新页面');
     throw e;
   } finally {
     clearTimeout(timer);
@@ -314,6 +314,7 @@ function normMessage(raw) {
   const m = raw || {};
   return {
     chatID: String(pick(m, ['chat_id', 'chatID', 'ChatID']) || ''),
+    key: String(pick(m, ['key', 'Key']) || ''),
     chatName: String(pick(m, ['chat_name', 'chatName', 'ChatName']) || ''),
     isGroup: Boolean(pick(m, ['is_group', 'isGroup', 'IsGroup'])),
     sender: String(pick(m, ['sender', 'Sender']) || ''),
@@ -332,6 +333,11 @@ function normState(raw) {
     counts: {
       attention: Number(pick(counts, ['attention', 'Attention']) || 0) || 0,
       pending: Number(pick(counts, ['pending', 'Pending']) || 0) || 0,
+      alert: Number(pick(counts, ['alert', 'Alert']) || 0) || 0,
+      mention: Number(pick(counts, ['mention', 'Mention']) || 0) || 0,
+      follow: Number(pick(counts, ['follow', 'Follow']) || 0) || 0,
+      app: Number(pick(counts, ['app', 'App']) || 0) || 0,
+      chats: Number(pick(counts, ['chats', 'Chats']) || 0) || 0,
     },
     auth: normAuth(s.auth || s.Auth),
     sync: {
@@ -472,12 +478,12 @@ const RULE_FORM_GROUPS = [
     ],
   },
   {
-    title: '动态',
-    hint: '只影响动态视图显示，不影响搜索',
+    title: '消息流',
+    hint: '只影响「全部消息」页显示，不影响搜索',
     fields: [
       { path: ['activity', 'exclude_chats'], label: '隐藏会话', hint: '从最近会话选择，或输入会话名/正则', chat: true },
       { path: ['activity', 'exclude_senders'], label: '隐藏发送人', hint: '匹配发送人显示名' },
-      { path: ['activity', 'exclude_patterns'], label: '隐藏关键词', hint: '正文包含则从动态隐藏' },
+      { path: ['activity', 'exclude_patterns'], label: '隐藏关键词', hint: '正文包含则从「全部消息」隐藏' },
     ],
   },
 ];
@@ -488,7 +494,7 @@ const RULE_FORM_FIELDS = RULE_FORM_GROUPS.flatMap(g => g.fields);
 const CONFIG_GROUPS = [
   {
     title: '服务与同步',
-    hint: '修改后重启 daemon 生效',
+    hint: '修改后重启看板程序生效',
     fields: [
       { key: 'listen', label: '监听地址', hint: 'host:port；默认 127.0.0.1:8787，只建议监听本机；改动后需用新地址打开看板', placeholder: '127.0.0.1:8787' },
       { key: 'sync_interval_seconds', label: '同步间隔（秒）', hint: '30-600 秒；默认 120', type: 'number', min: 30, max: 600 },
@@ -507,16 +513,16 @@ const CONFIG_GROUPS = [
     ],
   },
   {
-    title: 'LLM',
+    title: 'AI 总结（LLM）',
     hint: 'key 只从环境变量读取，不写入配置',
     fields: [
-      { key: 'llm_base_url', label: 'LLM 地址', hint: 'OpenAI 兼容网关，需 http(s)', wide: true },
-      { key: 'llm_model', label: '模型名', hint: '例如 cec-ds-flash' },
+      { key: 'llm_base_url', label: 'AI 接口地址', hint: 'OpenAI 兼容网关，如 https://api.openai.com/v1 / 自建网关；留空 = 关闭 AI 功能', wide: true },
+      { key: 'llm_model', label: '模型名', hint: '网关的模型名，如 gpt-4o-mini / deepseek-chat 等；配置地址后必填' },
       { key: 'llm_api_key_env', label: 'API key 环境变量名', hint: '默认 LANXIN_BOARD_LLM_KEY；改动后重启并确保该变量已设置' },
       { key: 'llm_key_status', label: 'API key 状态', hint: '密钥不会显示在页面上', type: 'key-status' },
-      { key: 'llm_include_private', label: 'LLM 可分析私聊', hint: '关闭后只送群聊候选；隐私更保守', type: 'checkbox' },
+      { key: 'llm_include_private', label: 'AI 可分析私聊', hint: '关闭后只送群聊候选；隐私更保守', type: 'checkbox' },
       { key: 'llm_daily_call_budget', label: '每日调用预算', hint: '0-10000；0 表示禁止调用', type: 'number', min: 0, max: 10000 },
-      { key: 'llm_allow_domains', label: '允许的 LLM 域名', hint: '逗号分隔；内网网关域名必须列在这里', type: 'list', wide: true },
+      { key: 'llm_allow_domains', label: '允许的 AI 域名', hint: '逗号分隔；留空 = 自动放行接口地址的域名；内网 IP 网关才需要显式列出', type: 'list', wide: true },
     ],
   },
   {
@@ -532,6 +538,7 @@ const CONFIG_GROUPS = [
     hint: '一般保持默认',
     fields: [
       { key: 'lanxin_state_path', label: '凭证库路径', hint: '留空使用 SDK 默认；绝对路径或 ~/ 开头', wide: true },
+      { key: 'lanxin_callback_addr', label: '授权回调地址', hint: 'host:port；默认 127.0.0.1:8765；需与蓝信开放平台登记的 redirect 一致' },
       { key: 'lanxin_profile', label: 'profile', hint: '多账号/多环境时区分；默认 default' },
     ],
   },
@@ -543,7 +550,7 @@ const ruleFormLabels = new Map();
 let prevPending = null;
 let notifyInitialized = false;
 const NOTIFY_KEY = 'lb.notify';
-const DIGEST_HINT = '点击「生成总结」让 AI 汇总当前待办；未配置 LLM 时自动使用规则摘要。';
+const DIGEST_HINT = '点击「生成总结」让 AI 汇总当前待办；未开启 AI 时自动使用规则摘要。';
 const TABS = ['overview', 'attention', 'pending', 'contacts', 'activity', 'mcp', 'settings'];
 const PREF = {
   kind: 'lb.attention.kind',
@@ -553,8 +560,15 @@ const PREF = {
   pendingGrouped: 'lb.pending.grouped.v1',
   tab: 'lb.tab',
   activityChat: 'lb.activity.chat',
+  attentionGuide: 'lb.attention.guide.v1',
 };
 const groupState = new Map();
+let attentionGuideClosed = false;
+try {
+  attentionGuideClosed = sessionStorage.getItem(PREF.attentionGuide) === '1';
+} catch {
+  // 隐私模式不可用时每次显示建议。
+}
 let contactChats = [];
 let contactKind = 'all';
 let contactQuery = '';
@@ -576,7 +590,7 @@ let attentionGroups = [];
 const pendingDrafts = new Map();
 const view = {
   tab: 'overview',
-  kind: 'all',
+  kind: 'important',
   q: '',
   sort: 'newest',
   grouped: true,
@@ -650,10 +664,10 @@ async function refresh() {
     if (view.tab === 'mcp') loadMcp();
   } catch (e) {
     if (boardUnauthorized) {
-      setStatus('未授权：请在设置中粘贴令牌');
+      setStatus('未授权：请在设置中粘贴访问令牌');
       return;
     }
-    setStatus(`连接 daemon 失败：${e.message}（3 秒后重试）`);
+    setStatus(`连接后台服务失败：${e.message}（3 秒后重试）`);
     if (!refreshRetryTimer) {
       refreshRetryTimer = setTimeout(() => {
         refreshRetryTimer = 0;
@@ -701,19 +715,25 @@ function updateLLMControls() {
   const hint = document.getElementById('pending-llm-hint');
   const unavailable = Boolean(llmStatus && llmStatus.enabled === false);
   if (hint) {
-    if (unavailable) hint.textContent = 'LLM 未配置，AI 分诊/建议不可用';
-    else if (llmStatus && llmStatus.enabled) {
+    if (llmStatus && llmStatus.enabled) {
       hint.textContent = `AI：${llmStatus.model || '-'} · 今日 ${llmStatus.used_today || 0}/${llmStatus.daily_call_budget || 0} 次`;
-    } else hint.textContent = '';
+      hint.classList.remove('hidden');
+    } else {
+      hint.textContent = '';
+      hint.classList.add('hidden');
+    }
   }
+  // AI 可选：未配置时直接收起分诊与单条建议，避免页面上出现一排不可点的按钮。
   const triage = document.getElementById('triage-run');
   if (triage) {
     triage.disabled = unavailable;
-    triage.title = unavailable ? '设置 LANXIN_BOARD_LLM_KEY 后重启 daemon' : '对最近 20 条待回复做 AI 分诊（消耗一次预算）';
+    triage.classList.toggle('hidden', unavailable);
+    triage.title = '对最近 20 条待回复做 AI 分诊（消耗一次预算）';
   }
   document.querySelectorAll('#pending-list .suggest-btn').forEach(btn => {
     btn.disabled = unavailable;
-    btn.title = unavailable ? 'LLM 未配置' : '基于最近消息生成候选回复（仅填入输入框）';
+    btn.classList.toggle('hidden', unavailable);
+    btn.title = '基于最近消息生成候选回复（仅填入输入框）';
   });
 }
 
@@ -1148,7 +1168,7 @@ function renderBanners() {
   const auth = state.auth || {};
   const banner = document.getElementById('auth-banner');
   if (boardUnauthorized) {
-    banner.textContent = '未授权：请使用 daemon 启动时打印的带 #k= 的链接打开看板，或在「设置 → 本机访问令牌」粘贴 token。';
+    banner.textContent = '未授权：请使用看板启动时打印的带 #k= 的链接打开看板，或在「设置 → 本机访问令牌」粘贴访问令牌。';
     banner.classList.remove('hidden');
   } else if (auth.needsAuth) {
     banner.textContent = '蓝信授权即将/已经过期，请到「设置」重新授权。';
@@ -1224,9 +1244,9 @@ function renderDigest() {
   }
   if (digestLoading) status.textContent = '正在生成…';
   else if (digestError) status.textContent = digestError;
-  else if (digestLatest) status.textContent = `上次生成：${fmtTime(digestResult.generated_at) || '—'}${digestLLMEnabled ? ' · LLM 已启用' : ' · 规则摘要'}`;
+  else if (digestLatest) status.textContent = `上次生成：${fmtTime(digestResult.generated_at) || '—'}${digestLLMEnabled ? ' · AI 已启用' : ' · 规则摘要'}`;
   else if (digestResult) status.textContent = digestStatusText(digestResult);
-  else status.textContent = digestLLMEnabled ? '尚未生成' : '尚未生成 · LLM 未配置';
+  else status.textContent = digestLLMEnabled ? '尚未生成' : '尚未生成 · AI 未开启';
   btn.textContent = digestLoading ? '生成中…' : digestButtonText(Boolean(digestResult));
   btn.disabled = digestLoading;
 }
@@ -1305,20 +1325,20 @@ function renderOnboarding() {
   };
 
   list.replaceChildren(
-    step('本机访问令牌', tokenOK,
-      tokenOK ? '已保存，页面可以访问本地 API' : '在设置页粘贴 ~/.lanxin-board/board-token',
+    step('打开看板', tokenOK,
+      tokenOK ? '已保存访问令牌，页面可以正常读取数据' : '用安装完成时打印的带 #k= 链接打开；页面提示未授权时到设置粘贴访问令牌',
       '去设置', () => switchTab('settings')),
     step('蓝信授权', authOK,
-      authOK ? '授权正常' : '在设置页完成蓝信授权（约 30 天需续一次）',
+      authOK ? '授权正常' : '在设置页点「浏览器授权」，按提示登录蓝信（约 30 天续一次）',
       '去设置', () => switchTab('settings')),
     step('首次同步', syncOK,
-      syncOK ? `最近同步：${fmtTime(state.sync.lastTick)}` : '启动 daemon 后会自动回看 7 天；也可手动同步',
+      syncOK ? `最近同步：${fmtTime(state.sync.lastTick)}` : '会自动回看最近 7 天；也可以点「立即同步」',
       '立即同步', () => syncFromOnboarding()),
     step('AI 能力（可选）', Boolean(llmStatus && llmStatus.enabled),
-      llmStatus && llmStatus.enabled ? `已启用 ${llmStatus.model || ''}` : '配置 LANXIN_BOARD_LLM_KEY 后可用；未配置仍可看规则摘要',
+      llmStatus && llmStatus.enabled ? `已启用 ${llmStatus.model || ''}` : '配置 AI 密钥后可生成摘要和回复建议；不配置也能正常用',
       '去设置', () => switchTab('settings'), true),
     step('接入 MCP（可选）', false,
-      '复制 MCP 配置给 Claude Code / ZCode；需要 daemon 运行',
+      '给 AI 客户端接入看板时使用；需要看板后台服务运行',
       '查看 MCP', () => switchTab('mcp'), true),
   );
 }
@@ -1353,20 +1373,43 @@ function renderOverviewHero() {
   hero.classList.remove('hidden');
   const attention = Number(state.counts && state.counts.attention) || attentionItems.length || 0;
   const pending = Number(state.counts && state.counts.pending) || pendingItems.length || 0;
-  const groups = new Set(attentionItems.map(i => i.chatID || i.chatName).filter(Boolean)).size;
-  const mentions = attentionItems.filter(i => i.kind === 'mention').length;
-  const mentionText = mentions ? `，其中 ${mentions} 条 @我` : '';
+  const totalChats = Number(state.counts && state.counts.chats);
+  const groups = Number.isFinite(totalChats) && totalChats > 0
+    ? totalChats
+    : new Set(attentionItems.map(i => i.chatID || i.chatName).filter(Boolean)).size;
+  const countOf = (kind) => {
+    const n = Number(state.counts && state.counts[kind]);
+    return Number.isFinite(n) && n >= 0 ? n : attentionItems.filter(i => i.kind === kind).length;
+  };
+  const mentions = countOf('mention');
+  const follows = countOf('follow');
+  const apps = countOf('app');
+  const alerts = countOf('alert');
+  const actionable = mentions + follows + apps;
+  const parts = [];
+  if (mentions) parts.push(`${mentions} 条 @我`);
+  if (follows) parts.push(`${follows} 条关注`);
+  if (apps) parts.push(`${apps} 条应用消息`);
   const hour = new Date().getHours();
   const greeting = hour < 11 ? '早上好' : hour < 13 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
   const who = state.auth && state.auth.name ? `，${state.auth.name}` : '';
   let title;
   if (!attention && !pending) title = `${greeting}${who}，暂时没有需要处理的事`;
-  else if (attention && pending) title = `${greeting}${who}，${groups || '若干'} 个群有 ${attention} 条关注${mentionText}，${pending} 条待回复`;
-  else if (attention) title = `${greeting}${who}，${groups || '若干'} 个群有 ${attention} 条关注${mentionText}`;
-  else title = `${greeting}${who}，有 ${pending} 条待回复`;
+  else if (actionable) {
+    const pendingText = pending ? `、${pending} 条待回复` : '';
+    const alertText = alerts > 0 ? `；其余 ${alerts} 条群告警可稍后看。` : '。';
+    title = `${greeting}${who}，先看 ${parts.join('、')}${pendingText}${alertText}`;
+  } else if (pending) {
+    const alertText = alerts > 0 ? `；${alerts} 条群告警可稍后看` : '';
+    title = `${greeting}${who}，有 ${pending} 条待回复${alertText}。`;
+  } else if (attention) {
+    title = `${greeting}${who}，有 ${alerts || attention} 条群告警，可稍后处理。`;
+  } else {
+    title = `${greeting}${who}，有 ${pending} 条待回复。`;
+  }
   const sync = state.sync && state.sync.lastTick;
   const sub = sync
-    ? `最近同步 ${timeAgo(sync)} · 明细已按群分组，消息只在本机处理`
+    ? `最近同步 ${timeAgo(sync)} · 具体消息已按群分好组，消息只在本机处理`
     : '正在建立首次同步，请稍候…';
   const dateText = new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric', month: 'long', day: 'numeric', weekday: 'long',
@@ -1383,22 +1426,26 @@ function renderOverview() {
   const counts = state.counts || {};
   const sync = state.sync || {};
   const auth = state.auth || {};
-  const alerts = attentionItems.filter(i => i.kind === 'alert').length;
-  const mentions = attentionItems.filter(i => i.kind === 'mention').length;
-  const follows = attentionItems.filter(i => i.kind === 'follow').length;
-  const apps = attentionItems.filter(i => i.kind === 'app').length;
+  const countOf = (kind, fallback) => {
+    const n = Number((state.counts || {})[kind]);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+  const alerts = countOf('alert', attentionItems.filter(i => i.kind === 'alert').length);
+  const mentions = countOf('mention', attentionItems.filter(i => i.kind === 'mention').length);
+  const follows = countOf('follow', attentionItems.filter(i => i.kind === 'follow').length);
+  const apps = countOf('app', attentionItems.filter(i => i.kind === 'app').length);
   const left = daysLeft(auth.refreshExpiry);
   stats.replaceChildren(
     statCard('需要关注', counts.attention ?? attentionItems.length,
       [
         `${alerts} 告警`, `${mentions} @我`,
         follows ? `${follows} 关注` : '', apps ? `${apps} 应用` : '',
-        (counts.attention || 0) > attentionItems.length ? `明细 ${attentionItems.length}/${counts.attention}` : '',
+        (counts.attention || 0) > attentionItems.length ? `已显示 ${attentionItems.length}/${counts.attention}` : '',
       ].filter(Boolean).join(' · '),
       'attention'),
     statCard('需要回复', counts.pending ?? pendingItems.length, '私聊待回复', 'pending'),
     statCard('上次同步', sync.lastTick ? timeAgo(sync.lastTick) : '—', sync.lastErr ? '同步异常' : '自动同步正常', 'sync'),
-    statCard('授权剩余', left === null ? '—' : `${Math.max(0, left)} 天`, auth.needsAuth ? '需要重新授权' : 'refresh token', 'auth'),
+    statCard('授权剩余', left === null ? '—' : `${Math.max(0, left)} 天`, auth.needsAuth ? '需要重新授权' : '自动续期', 'auth'),
   );
 
   const pendingBox = document.getElementById('overview-pending');
@@ -1418,7 +1465,7 @@ function renderOverview() {
     kv('最近一次同步', fmtTime(sync.lastTick) || '—'),
     kv('同步状态', sync.lastErr ? '异常' : '正常'),
     kv('授权状态', auth.needsAuth ? '需要重新授权' : '正常'),
-    kv('refresh 到期', fmtTime(auth.refreshExpiry) || '—'),
+    kv('自动续期至', fmtTime(auth.refreshExpiry) || '—'),
   );
   renderDigest();
 }
@@ -1476,16 +1523,117 @@ function emptyBox(title, sub) {
   return box;
 }
 
+const ATTENTION_KINDS = ['alert', 'mention', 'follow', 'app'];
+
+function attentionKindLoaded(kind) {
+  return attentionItems.filter(i => i.kind === kind).length;
+}
+
+// 服务端 counts 是 SQL 全量计数；旧 daemon 没有分类型字段时退回已加载数量。
+function attentionKindTotal(kind) {
+  const n = Number((state.counts || {})[kind]);
+  return Number.isFinite(n) && n >= 0 ? n : attentionKindLoaded(kind);
+}
+
+function attentionMissingCount(kind = 'all') {
+  const kinds = kind === 'all' || kind === 'important' ? ATTENTION_KINDS : [kind];
+  return kinds.reduce((sum, k) => sum + Math.max(0, attentionKindTotal(k) - attentionKindLoaded(k)), 0);
+}
+
+function attentionGuideAction(kind) {
+  view.kind = kind;
+  view.q = '';
+  view.attentionLimit = ATTENTION_PAGE;
+  const search = document.getElementById('attention-search');
+  if (search) search.value = '';
+  savePrefs();
+  renderAttention();
+}
+
+function renderAttentionGuide() {
+  const box = document.getElementById('attention-guide');
+  if (!box) return;
+  const total = Number((state.counts || {}).attention) || attentionItems.length;
+  const alerts = attentionKindTotal('alert');
+  const mentions = attentionKindTotal('mention');
+  const focus = attentionKindTotal('follow') + attentionKindTotal('app');
+  const show = !attentionGuideClosed && !view.q && view.kind === 'all' && total > 0;
+  box.classList.toggle('hidden', !show);
+  if (!show) return;
+  box.replaceChildren();
+  box.appendChild(el('span', 'attention-guide-mark', '建议'));
+  const copy = el('div', 'attention-guide-copy');
+  if (mentions > 0) {
+    copy.appendChild(el('strong', null, `先看 ${mentions} 条 @我；`));
+    copy.appendChild(el('span', null, `另有 ${alerts} 条群告警，可以稍后再处理。`));
+  } else if (focus > 0) {
+    copy.appendChild(el('strong', null, `有 ${focus} 条关注/应用消息；`));
+    copy.appendChild(el('span', null, `另有 ${alerts} 条群告警可稍后处理。`));
+  } else {
+    copy.appendChild(el('strong', null, `${alerts || total} 条群告警。`));
+    copy.appendChild(el('span', null, '可以在群头点「免打扰」屏蔽噪音，或逐条点「已处理」。'));
+  }
+  box.appendChild(copy);
+  const actions = el('div', 'attention-guide-actions');
+  if (mentions > 0) {
+    const focusBtn = el('button', 'btn btn-primary', `只看这 ${mentions} 条 @我`);
+    focusBtn.type = 'button';
+    focusBtn.onclick = () => attentionGuideAction('mention');
+    actions.appendChild(focusBtn);
+  } else if (focus > 0) {
+    const focusBtn = el('button', 'btn btn-primary', '只看重点');
+    focusBtn.type = 'button';
+    focusBtn.onclick = () => attentionGuideAction('important');
+    actions.appendChild(focusBtn);
+  }
+  if (alerts > 0) {
+    const alertBtn = el('button', 'btn', '只看群告警');
+    alertBtn.type = 'button';
+    alertBtn.onclick = () => attentionGuideAction('alert');
+    actions.appendChild(alertBtn);
+  }
+  box.appendChild(actions);
+  const close = el('button', 'attention-guide-close', '×');
+  close.type = 'button';
+  close.title = '本次不再提示';
+  close.setAttribute('aria-label', '本次不再显示使用建议');
+  close.onclick = () => {
+    attentionGuideClosed = true;
+    try { sessionStorage.setItem(PREF.attentionGuide, '1'); } catch { /* ignore */ }
+    renderAttentionGuide();
+  };
+  box.appendChild(close);
+}
+
+function attentionEmptyBox() {
+  const importantEmpty = !view.q && view.kind === 'important';
+  const box = emptyBox(
+    view.q ? '没有匹配的关注条目' : importantEmpty ? '重点里暂时没有需要你处理的消息' : '暂时没有需要关注的内容',
+    view.q ? '换个关键词试试。' : importantEmpty ? '群告警仍可在「全部」里查看，不会漏掉。' : '暂时没有告警、关注、应用或 @我。',
+  );
+  if (!view.q && (view.kind === 'important' || view.kind === 'mention' || view.kind === 'follow' || view.kind === 'app')) {
+    const actions = el('div', 'empty-actions');
+    const btn = el('button', 'btn btn-primary', '查看全部关注');
+    btn.type = 'button';
+    btn.onclick = () => attentionGuideAction('all');
+    actions.appendChild(btn);
+    box.appendChild(actions);
+  }
+  return box;
+}
+
 function renderAttention() {
+  renderAttentionGuide();
   const attention = filterAttention(attentionItems, view.kind, view.q);
   const sorted = sortAttention(attention, view.sort);
 
-  document.getElementById('count-all').textContent = attentionItems.length || '';
+  const totalAttention = Number((state.counts || {}).attention) || attentionItems.length;
+  document.getElementById('count-all').textContent = totalAttention || '';
   document.getElementById('count-important').textContent = attentionItems.filter(isImportantAttention).length || '';
-  document.getElementById('count-mention').textContent = attentionItems.filter(i => i.kind === 'mention').length || '';
-  document.getElementById('count-follow').textContent = attentionItems.filter(i => i.kind === 'follow').length || '';
-  document.getElementById('count-app').textContent = attentionItems.filter(i => i.kind === 'app').length || '';
-  document.getElementById('count-alert').textContent = attentionItems.filter(i => i.kind === 'alert').length || '';
+  document.getElementById('count-mention').textContent = attentionKindTotal('mention') || '';
+  document.getElementById('count-follow').textContent = attentionKindTotal('follow') || '';
+  document.getElementById('count-app').textContent = attentionKindTotal('app') || '';
+  document.getElementById('count-alert').textContent = attentionKindTotal('alert') || '';
   document.querySelectorAll('#tab-attention .chips .chip').forEach(chip => {
     if (!chip.dataset.kind) return;
     const on = chip.dataset.kind === view.kind;
@@ -1527,12 +1675,25 @@ function renderAttention() {
       expandAll.classList.toggle('active', allExpanded);
       expandAll.setAttribute('aria-pressed', allExpanded ? 'true' : 'false');
     }
+    const kindLoaded = view.kind === 'all' ? attentionItems.length : sorted.length;
+    const kindTotal = view.kind === 'all'
+      ? totalAttention
+      : view.kind === 'important' ? sorted.length : attentionKindTotal(view.kind);
+    const countText = kindTotal > kindLoaded
+      ? `共 ${kindTotal} 条，已显示 ${kindLoaded} 条`
+      : `共 ${kindTotal} 条`;
+    const allChats = Number((state.counts || {}).chats) || 0;
+    const groupText = view.kind === 'all' && allChats > groups.length
+      ? `${groups.length}/${allChats} 个会话`
+      : `${groups.length} 个会话`;
     hint.textContent = view.kind === 'important'
-      ? `重点 ${sorted.length} 条 · ${groups.length} 个会话（@我/关注/应用/私聊）`
-      : `共 ${sorted.length} 条 · ${groups.length} 个会话（按群分组，@我/关注/应用优先）`;
-    more.classList.add('hidden');
+      ? `重点 ${sorted.length} 条 · ${groupText}（@我/关注/应用/私聊）`
+      : `${countText} · ${groupText}（按群分组，@我/关注/应用优先）`;
+    const missing = attentionMissingCount(view.kind);
+    more.classList.toggle('hidden', missing <= 0);
+    if (missing > 0) more.textContent = `加载更多（还有 ${missing} 条）`;
     if (!groups.length) {
-      list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警、关注、应用或 @我。'));
+      list.appendChild(attentionEmptyBox());
       return;
     }
     groups.forEach(g => list.appendChild(attentionGroupCard(g)));
@@ -1542,16 +1703,18 @@ function renderAttention() {
   attentionGroups = [];
   if (expandAll) expandAll.classList.add('hidden');
   const shown = sorted.slice(0, view.attentionLimit);
-  const total = state.counts.attention || attentionItems.length;
+  const total = Number((state.counts || {}).attention) || attentionItems.length;
   if (view.q || view.kind !== 'all') hint.textContent = `匹配 ${sorted.length} 条 · 显示 ${shown.length} 条`;
-  else if (total > attentionItems.length) hint.textContent = `共 ${total} 条，已加载最近 ${attentionItems.length} 条 · 显示 ${shown.length} 条`;
+  else if (total > attentionItems.length) hint.textContent = `共 ${total} 条，已显示 ${attentionItems.length} 条 · 显示 ${shown.length} 条`;
   else hint.textContent = `共 ${sorted.length} 条 · 显示 ${shown.length} 条`;
   if (!shown.length) {
-    list.appendChild(emptyBox('没有匹配的关注条目', view.q ? '换个关键词试试。' : '暂时没有需要关注的告警、关注、应用或 @我。'));
+    list.appendChild(attentionEmptyBox());
   } else {
     shown.forEach(it => list.appendChild(attentionCard(it)));
   }
-  more.classList.toggle('hidden', shown.length >= sorted.length);
+  const missing = attentionMissingCount(view.kind);
+  more.classList.toggle('hidden', missing <= 0 && shown.length >= sorted.length);
+  more.textContent = missing > 0 ? `加载更多（还有 ${missing} 条）` : '显示更多';
 }
 
 export function groupAttentionByChat(items) {
@@ -1592,22 +1755,23 @@ function attentionGroupCard(g) {
   if (mentions) head.appendChild(tag(`${mentions} @我`, 'tag-mention'));
   head.appendChild(tag(`${g.items.length} 条`, 'tag-count'));
   head.appendChild(el('span', 'muted', `最新 ${timeAgo(g.latest)}`));
-  const spacer = el('span', 'spacer');
-  head.appendChild(spacer);
+  const actions = el('div', 'group-actions');
   const expanded = groupState.has(g.key) ? groupState.get(g.key) : g.items.length <= 3;
   const toggle = el('button', 'btn btn-ghost', expanded ? '收起' : '展开');
   toggle.onclick = () => {
     groupState.set(g.key, !expanded);
     renderAttention();
   };
-  head.appendChild(toggle);
-  const mute = el('button', 'btn btn-ghost', '静音');
-  mute.title = '永久静音此会话（写入关注规则，可在设置中取消）';
+  actions.appendChild(toggle);
+  const mute = el('button', 'btn btn-ghost', '免打扰');
+  mute.title = '以后不再提醒这个会话（写入关注规则，可在设置中取消）';
   mute.onclick = () => muteGroup(g);
-  head.appendChild(mute);
-  const dismiss = el('button', 'btn btn-danger', '忽略本会话');
+  actions.appendChild(mute);
+  const dismiss = el('button', 'btn', '全部已处理');
+  dismiss.title = '把当前列表里的这些关注标记为已处理，不退群、不删除蓝信消息';
   dismiss.onclick = () => dismissGroup(g);
-  head.appendChild(dismiss);
+  actions.appendChild(dismiss);
+  head.appendChild(actions);
   wrap.appendChild(head);
 
   const body = el('div', 'group-items');
@@ -1633,10 +1797,10 @@ export function regexpEscape(s) {
 
 async function muteGroup(g) {
   if (!g.chatID) {
-    toast('该会话缺少 chatID，无法静音', 'error');
+    toast('该会话信息不完整，无法设置免打扰', 'error');
     return;
   }
-  if (!confirm(`永久静音「${g.chatName}」？\n\n将写入关注规则：此后该会话不再产生告警、@我 或待回复；当前 ${g.items.length} 条也会被忽略。可在「设置 → 关注规则」取消。`)) return;
+  if (!confirm(`以后不再提醒「${g.chatName}」？\n\n将写入关注规则：该会话以后不再产生告警、@我 或待回复；当前 ${g.items.length} 条也会标记为已处理。可在「设置 → 关注规则」取消。`)) return;
   try {
     const form = await api('/api/rules/form', { timeoutMs: 30000 });
     const next = { ...(form || {}) };
@@ -1660,27 +1824,27 @@ async function muteGroup(g) {
       dismissed = false;
     }
     groupState.delete(g.key);
-    if (dismissed) toast(`已静音「${g.chatName}」，后续不再提醒`, 'ok');
-    else toast(`已静音「${g.chatName}」；当前条目忽略失败，可稍后重试`, 'info');
+    if (dismissed) toast('已设为免打扰，后续不再提醒', 'ok');
+    else toast('已设为免打扰；当前条目处理失败，可稍后重试', 'info');
     refresh();
   } catch (e) {
-    toast('静音失败（规则未保存）：' + e.message, 'error');
+    toast('设置免打扰失败（规则未保存）：' + e.message, 'error');
   }
 }
 
 function dismissGroup(g) {
   if (!g.chatID) {
-    toast('该会话缺少 chatID，无法批量忽略', 'error');
+    toast('该会话信息不完整，无法批量处理', 'error');
     return;
   }
-  if (!confirm(`忽略「${g.chatName}」的 ${g.items.length} 条关注？`)) return;
+  if (!confirm(`把「${g.chatName}」当前 ${g.items.length} 条关注都标记为已处理？\n\n不会退群，也不会删除蓝信消息。`)) return;
   const kinds = [...new Set(g.items.map(i => i.kind))];
   api('/api/items/dismiss-batch', {
     method: 'POST',
     body: JSON.stringify({ chatID: g.chatID, kinds }),
   }).then(res => {
-    if (res && res.dismissed === 0) toast('没有可忽略的条目', 'info');
-    else toast(`已忽略 ${res && res.dismissed ? res.dismissed : g.items.length} 条`, 'ok');
+    if (res && res.dismissed === 0) toast('没有可处理的条目', 'info');
+    else toast(`已处理 ${res && res.dismissed ? res.dismissed : g.items.length} 条`, 'ok');
     groupState.delete(g.key);
     refresh();
   }).catch(e => toast(e.message, 'error'));
@@ -1740,10 +1904,16 @@ function attentionCard(item) {
   }
   const actions = el('div', 'actions');
   const context = actionBtn('上下文', () => openItemContext(item));
-  context.title = '查看这条消息之前的对话';
+  context.title = '查看这条消息前后的聊天记录';
   actions.appendChild(context);
-  actions.appendChild(actionBtn('忽略', () => act(item, 'dismiss')));
-  actions.appendChild(actionBtn('已处理', () => act(item, 'done')));
+  const dismiss = actionBtn('不相关', () => act(item, 'dismiss'));
+  dismiss.title = '这条不需要处理，从列表移除；不会影响以后的消息';
+  actions.appendChild(dismiss);
+  const done = actionBtn('已处理', () => act(item, 'done'));
+  done.title = '这件事已经处理完';
+  done.classList.add('btn-done');
+  done.classList.add('btn-done');
+  actions.appendChild(done);
   card.appendChild(actions);
   return card;
 }
@@ -1754,6 +1924,48 @@ function actionBtn(text, fn) {
   return b;
 }
 
+let attentionLoadingMore = false;
+
+async function loadMoreAttention() {
+  if (attentionLoadingMore) return;
+  const btn = document.getElementById('attention-more');
+  const missingKinds = (view.kind === 'all' || view.kind === 'important' ? ATTENTION_KINDS : [view.kind])
+    .map(kind => ({ kind, missing: Math.max(0, attentionKindTotal(kind) - attentionKindLoaded(kind)) }))
+    .filter(x => x.missing > 0);
+  if (!missingKinds.length) {
+    view.attentionLimit += ATTENTION_PAGE;
+    renderAttention();
+    return;
+  }
+  attentionLoadingMore = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '加载中…';
+  }
+  try {
+    const pages = await Promise.all(missingKinds.map(x =>
+      api(`/api/items?kind=${x.kind}&state=new&limit=500&offset=${attentionKindLoaded(x.kind)}`, { timeoutMs: 30000 })
+    ));
+    const known = new Set(attentionItems.map(i => i.id));
+    let added = 0;
+    pages.flat().forEach(raw => {
+      const item = normItem(raw);
+      if (!item.id || known.has(item.id)) return;
+      known.add(item.id);
+      attentionItems.push(item);
+      added++;
+    });
+    if (added) toast(`已显示 ${added} 条关注`, 'ok');
+    else toast('暂时没有更多可加载的条目', 'info');
+  } catch (e) {
+    toast('加载更多失败：' + e.message, 'error');
+  } finally {
+    attentionLoadingMore = false;
+    if (btn) btn.disabled = false;
+    renderAttention();
+  }
+}
+
 function act(item, action) {
   return api(`/api/items/${encodeURIComponent(item.id)}/${action}`, { method: 'POST', body: '{}' })
     .then(() => refresh())
@@ -1761,6 +1973,11 @@ function act(item, action) {
 }
 
 function renderPending() {
+  const hasVerdicts = pendingItems.some(i => i.llmVerdict);
+  if (!hasVerdicts && view.pendingVerdict !== 'all') {
+    view.pendingVerdict = 'all';
+    savePrefs();
+  }
   const filtered = filterPendingByVerdict(pendingItems, view.pendingVerdict);
   const counts = {
     all: pendingItems.length,
@@ -1775,7 +1992,9 @@ function renderPending() {
   document.getElementById('count-pending-closed').textContent = counts.closed || '';
   document.getElementById('count-pending-none').textContent = counts.none || '';
   document.querySelectorAll('#pending-filters .chip').forEach(chip => {
-    const on = chip.dataset.verdict === view.pendingVerdict;
+    const verdict = chip.dataset.verdict;
+    if (verdict && verdict !== 'all') chip.classList.toggle('hidden', !hasVerdicts);
+    const on = verdict === view.pendingVerdict;
     chip.classList.toggle('active', on);
     chip.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
@@ -1800,12 +2019,12 @@ function renderPending() {
   });
   list.replaceChildren();
   if (!pendingItems.length) {
-    list.appendChild(emptyBox('没有待回复的私聊', '对方最后一条是文本、且不是结束语/纯链接时，会出现在这里。'));
+    list.appendChild(emptyBox('没有待回复的私聊', '私聊里最后一条需要你回应时，会出现在这里。'));
     updateLLMControls();
     return;
   }
   if (!filtered.length) {
-    list.appendChild(emptyBox('没有符合筛选的待回复', '换一个分诊筛选试试。'));
+    list.appendChild(emptyBox('没有符合筛选的待回复', '换一个筛选条件试试。'));
     updateLLMControls();
     return;
   }
@@ -1911,8 +2130,10 @@ function pendingCard(item, grouped = false) {
   suggest.type = 'button';
   suggest.title = '基于最近消息生成候选回复（仅填入输入框）';
   suggest.onclick = () => suggestFor(item, suggest);
-  const dismiss = actionBtn('忽略', () => act(item, 'dismiss'));
+  const dismiss = actionBtn('不相关', () => act(item, 'dismiss'));
+  dismiss.title = '这条不需要回复，从列表移除；不会影响以后的消息';
   const done = actionBtn('已处理', () => act(item, 'done'));
+  done.title = '这件事已经处理完';
   const spacer = el('span', 'spacer');
   actions.appendChild(counter);
   actions.appendChild(spacer);
@@ -1921,8 +2142,12 @@ function pendingCard(item, grouped = false) {
   actions.appendChild(context);
   actions.appendChild(suggest);
   actions.appendChild(send);
-  actions.appendChild(dismiss);
-  actions.appendChild(done);
+  const metaActions = el('div', 'pending-meta-actions');
+  metaActions.appendChild(el('span', 'muted', '不需要回复？'));
+  dismiss.classList.add('link-btn');
+  done.classList.add('link-btn');
+  metaActions.appendChild(dismiss);
+  metaActions.appendChild(done);
   input.addEventListener('input', () => {
     counter.textContent = `${input.value.length} 字`;
     send.disabled = !input.value.trim();
@@ -1966,6 +2191,7 @@ function pendingCard(item, grouped = false) {
   };
   card.appendChild(input);
   card.appendChild(actions);
+  card.appendChild(metaActions);
   return card;
 }
 
@@ -1974,7 +2200,7 @@ function pendingCard(item, grouped = false) {
 async function suggestFor(item, btn) {
   if (btn.disabled) return;
   if (llmStatus && llmStatus.enabled === false) {
-    toast('LLM 未配置，无法生成建议（设置 LANXIN_BOARD_LLM_KEY 后重启 daemon）', 'error');
+    toast('AI 功能未开启，无法生成建议（在设置里查看开启方法）', 'error');
     return;
   }
   const old = btn.textContent;
@@ -2004,7 +2230,7 @@ async function runTriage() {
   const btn = document.getElementById('triage-run');
   if (!btn || btn.disabled) return;
   if (llmStatus && llmStatus.enabled === false) {
-    toast('LLM 未配置，AI 分诊不可用（设置 LANXIN_BOARD_LLM_KEY 后重启 daemon）', 'error');
+    toast('AI 功能未开启，分诊暂不可用（在设置里查看开启方法）', 'error');
     return;
   }
   const old = btn.textContent;
@@ -2154,7 +2380,7 @@ function renderActivity() {
   }
   const filtered = filterActivityChat(activity);
   hint.textContent = [
-    state.activityFiltered ? '动态已按 rules.yaml 的 activity 规则过滤' : '',
+    state.activityFiltered ? '部分消息已按规则隐藏' : '',
     activityChatHint(),
     `最近 2 天 · ${filtered.length} 条消息`,
   ].filter(Boolean).join(' · ');
@@ -2479,14 +2705,14 @@ function renderSettings() {
     } else if (auth.needsAuth) {
       authStatus.textContent = '需要重新授权';
     } else {
-      const who = auth.name || (auth.staffID ? `staff ${auth.staffID.slice(0, 8)}…` : '');
+      const who = auth.name || (auth.staffID ? `工号 ${auth.staffID.slice(0, 8)}…` : '');
       authStatus.textContent = who ? `已授权 · ${who}` : '已授权';
     }
   }
   if (authExpiry) {
     authExpiry.textContent = boardUnauthorized
-      ? '刷新令牌状态不可读'
-      : `user token 到期：${fmtTime(auth.userTokenExpiry) || '-'} · refresh 到期：${fmtTime(auth.refreshExpiry) || '-'}${left === null ? '' : `（剩余 ${Math.max(0, left)} 天）`}`;
+      ? '未授权，无法读取授权状态'
+      : `自动续期至 ${fmtTime(auth.refreshExpiry) || '-'}${left === null ? '' : `（剩余 ${Math.max(0, left)} 天）`} · 短期登录凭证会自动刷新`;
   }
   const sync = state.sync || {};
   document.getElementById('sync-status').textContent = boardUnauthorized
@@ -2501,8 +2727,8 @@ function renderSettings() {
   }
   const llmLine = document.getElementById('llm-status');
   if (llmLine) {
-    if (!llmStatus) llmLine.textContent = boardUnauthorized ? '未授权，无法加载 LLM 状态' : '状态加载中…';
-    else if (!llmStatus.enabled) llmLine.textContent = '未配置（设置 LANXIN_BOARD_LLM_KEY 后重启 daemon）';
+    if (!llmStatus) llmLine.textContent = boardUnauthorized ? '未授权，无法加载 AI 状态' : '状态加载中…';
+    else if (!llmStatus.enabled) llmLine.textContent = '未配置 AI 密钥（设置环境变量后重启看板程序）';
     else llmLine.textContent = `已启用 · ${llmStatus.model || '-'} · 今日 ${llmStatus.used_today || 0}/${llmStatus.daily_call_budget || 0} 次`;
   }
   const meter = document.getElementById('llm-meter');
@@ -2552,7 +2778,7 @@ async function applyPresetNow(preset) {
       method: 'PUT',
       body: JSON.stringify({ content: String(preset.content || '') }),
     });
-    toast(data && data.restart_required ? '预设已保存，重启 daemon 后生效' : '预设已应用并生效', 'ok');
+    toast(data && data.restart_required ? '预设已保存，重启看板程序后生效' : '预设已应用并生效', 'ok');
     await loadRules();
   } catch (e) {
     toast('应用预设失败：' + e.message, 'error');
@@ -2903,8 +3129,9 @@ export function validateConfigValues(v) {
   }
   if (!v.listen) return '监听地址不能为空';
   if (!v.dsn) return '数据库路径不能为空';
-  if (!/^https?:\/\/\S+$/i.test(v.llm_base_url || '')) return 'LLM 地址必须是 http(s) URL';
-  if (!v.llm_model) return 'LLM 模型不能为空';
+  if (v.llm_base_url && !/^https?:\/\/\S+$/i.test(v.llm_base_url)) return 'AI 接口地址必须是 http(s) URL';
+  if (v.llm_base_url && !v.llm_model) return '配置了 AI 接口地址时必须填写模型名';
+  if (v.lanxin_callback_addr && !/^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$/.test(v.lanxin_callback_addr) && !/^[A-Za-z0-9-]+:\d{1,5}$/.test(v.lanxin_callback_addr)) return '授权回调地址必须是 host:port';
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.llm_api_key_env || '')) return 'API key 环境变量名不合法';
   if (!v.lanxin_profile) return '蓝信 profile 不能为空';
   return '';
@@ -2948,7 +3175,7 @@ async function saveConfig() {
       body: JSON.stringify(payload),
       timeoutMs: 30000,
     });
-    toast('配置已保存，重启 daemon 后生效', 'ok');
+    toast('配置已保存，重启看板程序后生效', 'ok');
     await loadConfig();
     const note = document.getElementById('config-restart-note');
     if (note) note.classList.remove('hidden');
@@ -2989,7 +3216,7 @@ async function saveRulesForm() {
       method: 'PUT',
       body: JSON.stringify(ruleFormValues),
     });
-    toast(data && data.restart_required ? '已保存，重启 daemon 后生效' : '规则已保存并生效', 'ok');
+    toast(data && data.restart_required ? '已保存，重启看板程序后生效' : '规则已保存并生效', 'ok');
     if (status) status.textContent = '已保存';
     await loadRules();
     await loadRulesForm();
@@ -3024,7 +3251,7 @@ async function saveRules(reset) {
   const status = document.getElementById('rules-status');
   const save = document.getElementById('rules-save');
   if (!editor || !status) return;
-  if (reset && !confirm('恢复默认规则？将删除自定义 rules.yaml，重启 daemon 后生效。')) return;
+  if (reset && !confirm('恢复默认规则？将删除自定义 rules.yaml，重启看板程序后生效。')) return;
   const old = save ? save.textContent : '';
   if (save) {
     save.disabled = true;
@@ -3035,7 +3262,7 @@ async function saveRules(reset) {
       method: 'PUT',
       body: JSON.stringify({ content: reset ? '' : editor.value }),
     });
-    toast(reset ? '已恢复默认规则' : (data && data.restart_required ? '已保存，重启 daemon 后生效' : '规则已保存并生效'), 'ok');
+    toast(reset ? '已恢复默认规则' : (data && data.restart_required ? '已保存，重启看板程序后生效' : '规则已保存并生效'), 'ok');
     const select = document.getElementById('rules-preset');
     if (select) select.value = '';
     await loadRules();
@@ -3069,7 +3296,7 @@ async function saveBoardToken() {
   try {
     const res = await fetch('/api/state', { headers: { 'X-Board-Token': value } });
     if (!res.ok) {
-      toast('令牌无效或 daemon 未运行', 'error');
+      toast('访问令牌无效，或看板后台服务未运行', 'error');
       return;
     }
     localStorage.setItem(TOKEN_KEY, value);
@@ -3357,6 +3584,7 @@ function updateContactComposer() {
 
 function contactMessageView(m) {
   const wrap = el('div', 'contact-msg' + (m.senderIsMe ? ' self' : ''));
+  if (m.key) wrap.dataset.key = m.key;
   const who = m.senderIsMe ? '我' : (m.sender || (m.isGroup ? '群成员' : '对方'));
   wrap.appendChild(el('div', 'contact-msg-meta', `${who} · ${contactClock(m.sendTime)}`));
   const bubble = el('div', 'contact-bubble');
@@ -3405,6 +3633,7 @@ async function loadLiveContactHistory(chat, btn) {
     activeContact.messageCount = Math.max(activeContact.messageCount || 0, contactMessages.length);
     renderContactMessages();
     renderConversation();
+    if (chat.jumpKey) jumpToContactMessage(chat.jumpKey);
     toast(`已拉取 ${live.length} 条蓝信消息`, 'ok');
   } catch (e) {
     toast('拉取失败：' + e.message, 'error');
@@ -3415,6 +3644,16 @@ async function loadLiveContactHistory(chat, btn) {
       button.textContent = old || '拉取蓝信消息';
     }
   }
+}
+
+function jumpToContactMessage(key) {
+  if (!key) return;
+  const el = [...document.querySelectorAll('#contact-messages .contact-msg')]
+    .find(node => node.dataset.key === key);
+  if (!el) return;
+  el.classList.add('message-highlight');
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  setTimeout(() => el.classList.remove('message-highlight'), 2400);
 }
 
 async function loadContactHistory(chat) {
@@ -3433,6 +3672,7 @@ async function loadContactHistory(chat) {
     }
     contactMessages = fetched;
     renderContactMessages();
+    if (chat.jumpKey) jumpToContactMessage(chat.jumpKey);
     if (!contactMessages.length && chat.remote) {
       loadLiveContactHistory(chat);
     }
@@ -3520,7 +3760,7 @@ const COMMAND_ACTIONS = [
   { label: '打开需要关注', hint: '告警、@我、关注、应用', run: () => switchTab('attention') },
   { label: '打开需要回复', hint: '私聊待回复', run: () => switchTab('pending') },
   { label: '打开通讯录', hint: '联系人与在线拉取消息', run: () => switchTab('contacts') },
-  { label: '打开动态', hint: '最近消息与搜索', run: () => switchTab('activity') },
+  { label: '打开全部消息', hint: '最近消息与搜索', run: () => switchTab('activity') },
   { label: '打开 MCP', hint: 'AI 客户端配置与工具', run: () => switchTab('mcp') },
   { label: '打开设置', hint: '授权、配置与规则', run: () => switchTab('settings') },
   { label: '生成今日总结', hint: '按当前关注生成摘要', run: () => {
@@ -3538,6 +3778,7 @@ const COMMAND_ACTIONS = [
 let commandItems = [];
 let commandIndex = 0;
 let commandRemote = [];
+let commandMessages = [];
 let commandSearchTimer = 0;
 let commandSearchSeq = 0;
 let commandOpen = false;
@@ -3558,6 +3799,7 @@ function openCommand() {
   commandOpen = true;
   commandIndex = 0;
   commandRemote = [];
+  commandMessages = [];
   input.value = '';
   if (!contactChats.length) loadContacts();
   renderCommand();
@@ -3593,15 +3835,12 @@ function buildCommandItems() {
       hint: chat.isGroup ? '群聊' : '私聊', chat,
     });
   }
-  for (const remote of commandRemote) {
-    if (chats.some(c => c.chatID === remote.chatID)) continue;
+  for (const m of commandMessages.slice(0, 5)) {
     items.push({
-      type: 'chat', section: '全公司联系人', label: remote.chatName,
-      hint: (remote.sectors || []).join(' / ') || '全公司', chat: remote,
+      type: 'message', section: '消息', label: messageSearchSnippet(m.text, q),
+      hint: `${m.sender ? m.sender + ' · ' : ''}${m.chatName || ''} · ${timeAgo(m.sendTime)}`, message: m,
     });
   }
-  const seen = new Set(chats.map(c => c.chatID));
-  for (const remote of commandRemote) seen.add(remote.chatID);
   const attention = (attentionItems || [])
     .filter(it => commandMatches(it.title, q) || commandMatches(it.chatName, q) || commandMatches(it.snippet, q))
     .slice(0, 5);
@@ -3609,6 +3848,13 @@ function buildCommandItems() {
     items.push({
       type: 'attention', section: '关注条目', label: it.title || it.chatName,
       hint: `${kindLabel(it.kind)} · ${it.chatName || ''}`, item: it,
+    });
+  }
+  for (const remote of commandRemote) {
+    if (chats.some(c => c.chatID === remote.chatID)) continue;
+    items.push({
+      type: 'chat', section: '全公司联系人', label: remote.chatName,
+      hint: (remote.sectors || []).join(' / ') || '全公司', chat: remote,
     });
   }
   return items;
@@ -3621,7 +3867,7 @@ function renderCommand() {
   if (commandIndex >= commandItems.length) commandIndex = Math.max(0, commandItems.length - 1);
   box.replaceChildren();
   if (!commandItems.length) {
-    box.appendChild(el('div', 'command-empty', commandQuery() ? '没有匹配结果' : '输入关键词搜索联系人或关注条目'));
+    box.appendChild(el('div', 'command-empty', commandQuery() ? '没有匹配结果' : '输入关键词搜索联系人、消息或关注条目'));
     return;
   }
   let section = '';
@@ -3654,6 +3900,19 @@ function runCommand(item) {
     openContact(item.chat);
     return;
   }
+  if (item.type === 'message') {
+    switchTab('contacts');
+    openContact({
+      chatID: item.message.chatID,
+      chatName: item.message.chatName,
+      isGroup: item.message.isGroup,
+      messageCount: 0,
+      lastMessage: item.message.sendTime,
+      lastText: item.message.text,
+      jumpKey: item.message.key,
+    });
+    return;
+  }
   if (item.type === 'attention') {
     view.kind = 'all';
     view.q = item.item.chatName || item.item.title || '';
@@ -3664,34 +3923,68 @@ function runCommand(item) {
   }
 }
 
+// 搜索结果标题居中显示第一个命中词，避免长消息的前缀把真正命中的内容截掉。
+export function messageSearchSnippet(text, query, maxLen = 70) {
+  const compact = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!compact) return '[非文本消息]';
+  const q = String(query || '').trim();
+  const at = q ? compact.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  if (at < 0) {
+    return compact.length > maxLen ? `${compact.slice(0, maxLen)}…` : compact;
+  }
+  const start = Math.max(0, at - 18);
+  const end = Math.min(compact.length, start + maxLen);
+  return `${start > 0 ? '…' : ''}${compact.slice(start, end)}${end < compact.length ? '…' : ''}`;
+}
+
 function scheduleCommandSearch() {
   clearTimeout(commandSearchTimer);
   const q = commandQuery();
   commandSearchSeq++;
   if (q.length < 2) {
     commandRemote = [];
+    commandMessages = [];
     renderCommand();
     return;
   }
-  commandSearchTimer = setTimeout(async () => {
+  commandSearchTimer = setTimeout(() => {
     const seq = ++commandSearchSeq;
-    try {
-      const data = await api(`/api/contacts/search?q=${encodeURIComponent(q)}`, { timeoutMs: 30000 });
-      if (seq !== commandSearchSeq || !commandOpen) return;
-      commandRemote = (Array.isArray(data && data.contacts) ? data.contacts : []).map(c => ({
-        chatID: String(c.staff_id || c.staffID || ''),
-        chatName: String(c.name || ''),
-        isGroup: false,
-        messageCount: 0,
-        lastMessage: '',
-        lastText: '',
-        remote: true,
-        sectors: Array.isArray(c.sectors) ? c.sectors.map(String) : [],
-      })).filter(c => c.chatID && c.chatName);
-    } catch {
-      if (seq === commandSearchSeq) commandRemote = [];
-    }
-    if (seq === commandSearchSeq) renderCommand();
+    commandRemote = [];
+    commandMessages = [];
+    renderCommand();
+    // 通讯录和消息各自渲染：上游通讯录慢/不可用时，消息结果仍能先出现。
+    api(`/api/contacts/search?q=${encodeURIComponent(q)}`, { timeoutMs: 30000 })
+      .then(data => {
+        if (seq !== commandSearchSeq || !commandOpen) return;
+        const contacts = Array.isArray(data && data.contacts) ? data.contacts : [];
+        commandRemote = contacts.map(c => ({
+          chatID: String(c.staff_id || c.staffID || ''),
+          chatName: String(c.name || ''),
+          isGroup: false,
+          messageCount: 0,
+          lastMessage: '',
+          lastText: '',
+          remote: true,
+          sectors: Array.isArray(c.sectors) ? c.sectors.map(String) : [],
+        })).filter(c => c.chatID && c.chatName);
+        renderCommand();
+      })
+      .catch(() => {
+        if (seq !== commandSearchSeq || !commandOpen) return;
+        commandRemote = [];
+        renderCommand();
+      });
+    api(`/api/search?q=${encodeURIComponent(q)}&days=30&limit=20`, { timeoutMs: 30000 })
+      .then(data => {
+        if (seq !== commandSearchSeq || !commandOpen) return;
+        commandMessages = (Array.isArray(data) ? data : []).map(normMessage);
+        renderCommand();
+      })
+      .catch(() => {
+        if (seq !== commandSearchSeq || !commandOpen) return;
+        commandMessages = [];
+        renderCommand();
+      });
   }, 300);
 }
 
@@ -3840,10 +4133,7 @@ function boot() {
     savePrefs();
     renderAttention();
   });
-  document.getElementById('attention-more').onclick = () => {
-    view.attentionLimit += ATTENTION_PAGE;
-    renderAttention();
-  };
+  document.getElementById('attention-more').onclick = loadMoreAttention;
   document.getElementById('activity-search').addEventListener('input', e => {
     view.activityQ = e.target.value;
     view.activityLimit = ACTIVITY_PAGE;
@@ -3994,6 +4284,8 @@ function boot() {
     const link = document.getElementById('auth-link');
     if (link && link.href) window.open(link.href, '_blank', 'noopener');
   };
+  const mobileSettings = document.getElementById('settings-open');
+  if (mobileSettings) mobileSettings.onclick = () => switchTab('settings');
   document.getElementById('token-save').onclick = saveBoardToken;
   document.getElementById('token-clear').onclick = clearBoardToken;
   const configSave = document.getElementById('config-save');
@@ -4008,7 +4300,7 @@ function boot() {
   document.getElementById('scan-now').onclick = () => api('/api/scan', { method: 'POST', body: '{}', timeoutMs: 75000 })
     .then(() => { toast('同步完成', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
   document.getElementById('scan-full').onclick = () => api('/api/scan', { method: 'POST', body: JSON.stringify({ fullDays: 7 }), timeoutMs: 75000 })
-    .then(() => { toast('已重建 7 天基线', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
+    .then(() => { toast('已重新同步最近 7 天', 'ok'); refresh(); }).catch(e => toast(e.message, 'error'));
   document.getElementById('digest-generate').onclick = () => generateDigest(Boolean(digestResult));
   document.getElementById('digest-copy').onclick = () => {
     if (!digestResult || !digestResult.markdown) return;

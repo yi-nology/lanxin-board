@@ -5,8 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"lanxin-board/internal/llmx"
 )
 
 // LLMStatus 是 GET /api/llm/status 的返回体：只报告能力开关与当日用量，
@@ -25,7 +23,6 @@ func (s *Service) LLMStatus(ctx context.Context) LLMStatus {
 	st := LLMStatus{
 		Enabled: s.LLMEnabled(),
 		Model:   s.llmModel(),
-		BaseURL: llmx.DefaultBaseURL,
 	}
 	if s.cfg != nil {
 		if model := strings.TrimSpace(s.cfg.LLM.Model); model != "" {

@@ -196,13 +196,14 @@ store:
   retention_days: 30
 pending:
   max_age: 72h
-llm:
-  base_url: https://tokens.kylinos.cn/v1
-  model: cec-ds-flash
-  api_key_env: LANXIN_BOARD_LLM_KEY
-  include_private: true
-  daily_call_budget: 200
-  allow_domains: ["kylinos.cn"]
+# AI 总结为可选能力：默认关闭（base_url 留空）。需要时取消注释并填入
+# OpenAI 兼容网关与模型名，再设置 LANXIN_BOARD_LLM_KEY。
+#llm:
+#  base_url: https://api.openai.com/v1
+#  model: gpt-4o-mini
+#  api_key_env: LANXIN_BOARD_LLM_KEY
+#  include_private: true
+#  daily_call_budget: 200
 mcp:
   allow_send: false
 lanxin:

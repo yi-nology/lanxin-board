@@ -43,7 +43,7 @@ func (nopLangxin) AuthStatus() lanxinsource.AuthStatus                          
 type nopSrc struct{}
 
 func (nopSrc) Me(context.Context) (lanxinsource.MeInfo, error) {
-	return lanxinsource.MeInfo{Name: "张易"}, nil
+	return lanxinsource.MeInfo{Name: "测试用户"}, nil
 }
 func (nopSrc) AuthStatus() lanxinsource.AuthStatus { return lanxinsource.AuthStatus{} }
 func (nopSrc) ListChats(context.Context, time.Time) ([]lanxinsource.Chat, error) {
@@ -103,7 +103,7 @@ func newTestAPIStackWithCfg(t *testing.T, token string, reauth ReauthFunc, cfg *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close(context.Background()) })
-	eng, _ := rules.Default("张易")
+	eng, _ := rules.Default("测试用户")
 	hub := events.New()
 	syn := syncer.New(nopSrc{}, st, eng, hub, appconf.Sync{BootstrapDays: 7})
 	auditPath := filepath.Join(t.TempDir(), "a.jsonl")
@@ -816,8 +816,9 @@ func TestLLMStatusRequiresTokenAndDisabled(t *testing.T) {
 	if resp.Data.UsedToday != 0 {
 		t.Fatalf("used_today=%d, want 0", resp.Data.UsedToday)
 	}
-	if resp.Data.Model == "" || resp.Data.BaseURL == "" {
-		t.Fatalf("model/base_url missing: %+v", resp.Data)
+	// 未启用时如实返回空 model/base_url（不回填占位默认值）。
+	if resp.Data.Model != "" || resp.Data.BaseURL != "" {
+		t.Fatalf("disabled status should not carry model/base_url: %+v", resp.Data)
 	}
 	// 响应体不能出现 API key（含字段名）。
 	if strings.Contains(w.Body.String(), "api_key") || strings.Contains(w.Body.String(), "LANXIN_BOARD_LLM_KEY") {

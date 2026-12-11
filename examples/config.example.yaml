@@ -1,0 +1,39 @@
+# 蓝信关注看板配置示例：复制到 ~/.lanxin-board/config.yaml 后按需修改。
+# 所有字段都有可用默认值；只有 AI 总结是可选增强，默认关闭。
+
+server:
+  listen: 127.0.0.1:8787        # 只建议监听本机；改动后需用新地址打开看板
+
+sync:
+  interval: 120s                # 自动同步间隔（30s-10m）
+  overlap: 90s                  # 重叠窗口，防边界消息漏拉（0-5m）
+  concurrency: 4                # 会话并发拉取（1-8）
+  bootstrap_days: 7             # 首次启动回看天数（1-90）
+
+store:
+  dsn: ~/.lanxin-board/data/board.db   # SQLite 路径（board-token 在其上两级目录）
+  retention_days: 30            # 消息保留天数（1-365）
+
+pending:
+  max_age: 72h                  # 待回复有效期（1-720h），超时自动过期
+
+# ---- AI 总结（可选增强，默认关闭）----
+# 三要素齐备才启用：base_url + model + 环境变量里的 API key。
+# 兼容所有 OpenAI Chat Completions 网关（OpenAI / DeepSeek / 自建网关均可）。
+#
+#llm:
+#  base_url: https://api.openai.com/v1   # 网关地址（留空 = 关闭 AI 功能）
+#  model: gpt-4o-mini                    # 网关的模型名
+#  api_key_env: LANXIN_BOARD_LLM_KEY     # key 从该环境变量读取，不落盘
+#  include_private: true                 # false = 私聊内容不外送
+#  daily_call_budget: 200                # 每日调用上限（0 = 禁止调用）
+#  allow_domains: []                     # 留空 = 自动放行 base_url 的域名
+
+mcp:
+  allow_send: false             # AI 代发默认关闭；开启后仍受 send_allowlist 限制
+  send_allowlist: []            # 允许代发的 chatID 白名单
+
+lanxin:
+  # state_path: ~/.lansenger/sdk_state.json   # 蓝信凭证库（默认同 CLI）
+  profile: default
+  # callback_addr: 127.0.0.1:8765            # 浏览器授权回调；需与开放平台登记一致

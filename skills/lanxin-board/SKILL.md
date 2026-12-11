@@ -1,6 +1,6 @@
 ---
 name: lanxin-board
-description: 通过 lanxin-board MCP 工具读取本机蓝信关注看板（待关注、待回复、动态、搜索），做日报与待回复分诊，并在用户明确确认后以张易本人身份回复。仅当本机已运行 lanxin-board daemon 时可用；绝不自动发送任何消息。
+description: 通过 lanxin-board MCP 工具读取本机蓝信关注看板（待关注、待回复、动态、搜索），做日报与待回复分诊，并在用户明确确认后以已授权账号本人身份回复。仅当本机已运行 lanxin-board daemon 时可用；绝不自动发送任何消息。
 ---
 
 # lanxin-board 使用手册
@@ -198,7 +198,7 @@ daemon 直接读消息，也不应直接读取 token / 数据库文件。
 
 1. 找到目标条目，确认 `chatID`、`chatName`、`isGroup`。
 2. 向用户复述：目标会话（名称 + chatID，群聊/单聊）、将发送的**完整文本**
-   （逐字，不省略）、这是以张易本人身份发送。
+   （逐字，不省略）、这是以已授权账号本人身份发送。
 3. 必须得到明确确认（例如“确认发送”）。用户只说“回一下”但没给文本时，先起草
    再请求确认。
 4. 确认后才调用 `lanxin_reply(chatID, chatName, isGroup, text)`；失败原样报告，

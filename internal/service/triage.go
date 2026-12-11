@@ -39,11 +39,6 @@ type TriageResult struct {
 	Model      string `json:"model"`
 }
 
-type suggestCacheEntry struct {
-	suggestions []string
-	expires     time.Time
-}
-
 func newLLMDisabledError() error {
 	return bizerr.NewBizErrorWithStatus(bizCodeLLMDisabled, 503, "LLM 未配置")
 }
@@ -170,41 +165,42 @@ func (s *Service) Suggest(ctx context.Context, itemID string) ([]string, error) 
 		return nil, bizerr.NewBadRequestError("llm.include_private=false，私聊内容不允许外送")
 	}
 
-	now := time.Now()
 	model := s.llmModel()
 	key := suggestCacheKey(it, model)
-	if cached, ok := s.loadSuggestCache(key, now); ok {
-		return cached, nil
-	}
-
-	allowed, err := s.reserveLLMCall(ctx, now)
+	// cache-aside + singleflight：同 key 并发点击只回源一次（leader 扣一次
+	// 预算、生成一次，等待者共享结果）；30 分钟内重复点击直接命中缓存，
+	// 不再消耗预算。回源函数按调用注入，捕获本条的条目快照与模型。
+	v, err := s.suggestCache.GetOrLoadWithSource(ctx, key, func(ctx context.Context, _ string) (*[]string, error) {
+		allowed, rerr := s.reserveLLMCall(ctx, time.Now())
+		if rerr != nil {
+			return nil, rerr
+		}
+		if !allowed {
+			return nil, newLLMBudgetError()
+		}
+		out, serr := s.llm.Suggest(ctx, toTriageItem(*it))
+		if serr != nil {
+			logx.WithService("service").Warn("建议回复 LLM 调用失败", logx.ErrKey, serr)
+			if errors.Is(serr, llmx.ErrDisabled) {
+				return nil, newLLMDisabledError()
+			}
+			return nil, newLLMFailedError()
+		}
+		// 持久化到条目：重新加载，避免把 LLM 调用期间的其他字段变更覆盖掉。
+		if cur, gerr := s.st.GetItem(ctx, id); gerr == nil && cur != nil &&
+			cur.Kind == "pending" && cur.State == store.StateNew {
+			cur.LLMSuggestions = append([]string(nil), out...)
+			if uerr := s.st.UpsertItem(ctx, *cur); uerr != nil {
+				// 持久化失败不影响本次返回；下次点击会重新生成（并再扣一次预算）。
+				logx.WithService("service").Warn("建议回复持久化失败", logx.ErrKey, uerr)
+			}
+		}
+		return &out, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if !allowed {
-		return nil, newLLMBudgetError()
-	}
-
-	out, err := s.llm.Suggest(ctx, toTriageItem(*it))
-	if err != nil {
-		logx.WithService("service").Warn("建议回复 LLM 调用失败", logx.ErrKey, err)
-		if errors.Is(err, llmx.ErrDisabled) {
-			return nil, newLLMDisabledError()
-		}
-		return nil, newLLMFailedError()
-	}
-
-	// 持久化到条目：重新加载，避免把 LLM 调用期间的其他字段变更覆盖掉。
-	if cur, gerr := s.st.GetItem(ctx, id); gerr == nil && cur != nil &&
-		cur.Kind == "pending" && cur.State == store.StateNew {
-		cur.LLMSuggestions = append([]string(nil), out...)
-		if uerr := s.st.UpsertItem(ctx, *cur); uerr != nil {
-			// 持久化失败不影响本次返回；下次点击会重新生成（并再扣一次预算）。
-			logx.WithService("service").Warn("建议回复持久化失败", logx.ErrKey, uerr)
-		}
-	}
-	s.storeSuggestCache(key, out, now)
-	return out, nil
+	return append([]string(nil), (*v)...), nil
 }
 
 func toTriageItems(items []store.Item) []llmx.TriageItem {
@@ -230,37 +226,4 @@ func toTriageItem(it store.Item) llmx.TriageItem {
 // 换键，避免把旧建议展示到新消息上。
 func suggestCacheKey(it *store.Item, model string) string {
 	return fmt.Sprintf("%s|%d|%s", it.ID, it.LastSeen.UnixNano(), model)
-}
-
-func (s *Service) loadSuggestCache(key string, now time.Time) ([]string, bool) {
-	s.suggestMu.Lock()
-	defer s.suggestMu.Unlock()
-	entry, ok := s.suggestCache[key]
-	if !ok {
-		return nil, false
-	}
-	if !now.Before(entry.expires) {
-		delete(s.suggestCache, key)
-		return nil, false
-	}
-	// 返回副本：调用方修改切片不能污染缓存。
-	return append([]string(nil), entry.suggestions...), true
-}
-
-func (s *Service) storeSuggestCache(key string, suggestions []string, now time.Time) {
-	s.suggestMu.Lock()
-	defer s.suggestMu.Unlock()
-	if s.suggestCache == nil {
-		s.suggestCache = make(map[string]suggestCacheEntry)
-	}
-	// 顺手清理过期项：条目内容变化会产生新键，旧键不应无限堆积。
-	for k, entry := range s.suggestCache {
-		if !now.Before(entry.expires) {
-			delete(s.suggestCache, k)
-		}
-	}
-	s.suggestCache[key] = suggestCacheEntry{
-		suggestions: append([]string(nil), suggestions...),
-		expires:     now.Add(suggestCacheTTL),
-	}
 }

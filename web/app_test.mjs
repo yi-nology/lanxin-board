@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape, validateConfigValues, activeOTP, otpRemaining, filterContacts, isImportantAttention } from './app.js';
+import { splitLinks, timeAgo, syncErrorText, kindLabel, filterAttention, sortAttention, groupByDay, snippetWithoutTitle, mcpConfigSnippet, mcpClaudeCommand, shellQuote, searchQueryText, searchPath, searchHeader, digestStatusText, digestButtonText, groupAttentionByChat, verdictLabel, filterPendingByVerdict, regexpEscape, validateConfigValues, activeOTP, otpRemaining, filterContacts, isImportantAttention, messageSearchSnippet } from './app.js';
 
 test('splitLinks marks http links only', () => {
-  const segs = splitLinks('看这个 https://om-gitlab.kylinos.cn/x 和 http://10.60.226.43:1/y 以及 ftp://z');
+  const segs = splitLinks('看这个 https://gitlab.example.com/x 和 http://192.0.2.10:1/y 以及 ftp://z');
   assert.equal(segs[0].type, 'text');
   const links = segs.filter(s => s.type === 'link').map(s => s.value);
-  assert.deepEqual(links, ['https://om-gitlab.kylinos.cn/x', 'http://10.60.226.43:1/y']);
+  assert.deepEqual(links, ['https://gitlab.example.com/x', 'http://192.0.2.10:1/y']);
 });
 
 test('splitLinks returns single text when no link', () => {
@@ -20,6 +20,17 @@ test('timeAgo buckets', () => {
   assert.equal(timeAgo('2026-12-05T15:30:00Z', now), '30 分钟前');
   assert.equal(timeAgo('2026-12-05T10:00:00Z', now), '6 小时前');
   assert.equal(timeAgo('2026-12-03T16:00:00Z', now), '2 天前');
+});
+
+test('messageSearchSnippet keeps the first match visible', () => {
+  const text = `${'前缀'.repeat(30)}服务器${'后缀'.repeat(30)}`;
+  const snippet = messageSearchSnippet(text, '服务器', 50);
+  assert.ok(snippet.includes('服务器'), 'match must be preserved');
+  assert.ok(snippet.startsWith('…'), 'long prefix should be elided');
+  assert.ok(snippet.endsWith('…'), 'long suffix should be elided');
+  assert.ok(snippet.length <= 52);
+  assert.equal(messageSearchSnippet('  a\n b  ', 'a'), 'a b');
+  assert.equal(messageSearchSnippet('短消息', '不存在'), '短消息');
 });
 
 // 同步失败横幅：空/空白不显示；有错误时保留原文并加固定前缀。
@@ -81,7 +92,7 @@ test('kindLabel maps known kinds to Chinese labels', () => {
 
 const items = [
   { kind: 'alert', chatName: '告警群', title: '磁盘不足', snippet: 'disk low', lastSeen: '2026-12-06T02:00:00+08:00' },
-  { kind: 'mention', chatName: '项目群', title: '@张易 看下', snippet: '审批', lastSeen: '2026-12-06T03:00:00+08:00' },
+  { kind: 'mention', chatName: '项目群', title: '@测试用户 看下', snippet: '审批', lastSeen: '2026-12-06T03:00:00+08:00' },
   { kind: 'alert', chatName: '项目群', title: '部署失败', snippet: 'pipeline', lastSeen: '2026-12-06T01:00:00+08:00' },
 ];
 
@@ -119,9 +130,9 @@ test('important focus keeps human/followed/app/private items', () => {
 });
 
 test('sortAttention respects priority/newest/oldest/chat', () => {
-  assert.deepEqual(sortAttention(items, 'newest').map(i => i.title), ['@张易 看下', '磁盘不足', '部署失败']);
+  assert.deepEqual(sortAttention(items, 'newest').map(i => i.title), ['@测试用户 看下', '磁盘不足', '部署失败']);
   assert.equal(sortAttention(items, 'priority')[0].kind, 'mention');
-  assert.deepEqual(sortAttention(items, 'oldest').map(i => i.title), ['部署失败', '磁盘不足', '@张易 看下']);
+  assert.deepEqual(sortAttention(items, 'oldest').map(i => i.title), ['部署失败', '磁盘不足', '@测试用户 看下']);
   const byChat = sortAttention(items, 'chat').map(i => i.chatName);
   assert.deepEqual(byChat, ['告警群', '项目群', '项目群']);
   assert.notEqual(sortAttention(items, 'newest'), items, 'must return a copy');
@@ -217,9 +228,9 @@ test('mcpClaudeCommand quotes paths with spaces', () => {
 // 今日总结状态行：成功/缓存/三种降级原因各自有明确文案。
 test('digestStatusText labels LLM and fallback states', () => {
   assert.equal(digestStatusText(null), '尚未生成');
-  assert.equal(digestStatusText({ llm_used: true, llm_status: 'ok', cached: false }), 'LLM 已启用');
-  assert.equal(digestStatusText({ llm_used: true, llm_status: 'ok', cached: true }), 'LLM 已启用（缓存）');
-  assert.equal(digestStatusText({ llm_used: false, llm_status: 'disabled' }), '规则摘要：LLM 未启用');
+  assert.equal(digestStatusText({ llm_used: true, llm_status: 'ok', cached: false }), 'AI 已启用');
+  assert.equal(digestStatusText({ llm_used: true, llm_status: 'ok', cached: true }), 'AI 已启用（缓存）');
+  assert.equal(digestStatusText({ llm_used: false, llm_status: 'disabled' }), '规则摘要：AI 未开启');
   assert.equal(digestStatusText({ llm_used: false, llm_status: 'budget' }), '规则摘要：预算已用完');
   assert.equal(digestStatusText({ llm_used: false, llm_status: 'error' }), '规则摘要：调用失败');
   assert.equal(digestStatusText({ llm_used: false, llm_status: 'other' }), '规则摘要');
@@ -277,8 +288,8 @@ test('validateConfigValues covers ranges and formats', () => {
     dsn: '~/.lanxin-board/data/board.db',
     retention_days: 30,
     pending_max_age_hours: 72,
-    llm_base_url: 'https://tokens.kylinos.cn/v1',
-    llm_model: 'cec-ds-flash',
+    llm_base_url: 'https://api.openai.com/v1',
+    llm_model: 'gpt-4o-mini',
     llm_api_key_env: 'LANXIN_BOARD_LLM_KEY',
     llm_daily_call_budget: 200,
     lanxin_profile: 'default',
@@ -291,7 +302,8 @@ test('validateConfigValues covers ranges and formats', () => {
   assert.match(bad({ listen: '' }), /监听地址/);
   assert.match(bad({ dsn: '' }), /数据库/);
   assert.match(bad({ llm_base_url: 'ftp://x/y' }), /http/);
-  assert.match(bad({ llm_model: '' }), /模型/);
+  assert.match(bad({ llm_model: '' }), /模型/); // base_url 同时清空才合法
+  assert.equal(validateConfigValues({ ...base, llm_base_url: '', llm_model: '' }), '');
   assert.match(bad({ llm_api_key_env: '1-BAD' }), /环境变量/);
   assert.match(bad({ lanxin_profile: '' }), /profile/);
 });
@@ -304,7 +316,7 @@ test('settings exposes every config.yaml field and a restart notice', () => {
     'llm_base_url', 'llm_model', 'llm_api_key_env', 'llm_include_private',
     'llm_daily_call_budget', 'llm_allow_domains',
     'mcp_allow_send', 'mcp_send_allowlist',
-    'lanxin_state_path', 'lanxin_profile',
+    'lanxin_state_path', 'lanxin_profile', 'lanxin_callback_addr',
   ]) {
     assert.ok(src.includes(`key: '${key}'`), `missing config field ${key}`);
   }
@@ -616,11 +628,38 @@ test('command palette searches pages, contacts and attention', () => {
   assert.ok(html.includes('id="command-dialog"'), 'missing command dialog');
   assert.ok(html.includes('id="command-open"'), 'missing command button');
   const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-  for (const token of ['openCommand', 'buildCommandItems', 'runCommand', 'command-input', '/api/contacts/search?q=']) {
+  for (const token of ['openCommand', 'buildCommandItems', 'runCommand', 'command-input', '/api/contacts/search?q=', '/api/search?q=', "type: 'message'", 'jumpToContactMessage', 'jumpKey']) {
     assert.ok(src.includes(token), `missing command palette token ${token}`);
   }
   assert.ok(src.includes("String(e.key).toLowerCase() === 'k'"), '⌘K not wired');
   assert.ok(!src.includes('innerHTML'), 'command palette must not use innerHTML');
+});
+
+test('attention page guides beginners and uses safer bulk-action labels', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="attention-guide"'), 'missing beginner guidance container');
+  for (const token of [
+    'renderAttentionGuide', 'attentionEmptyBox', '只看这 ${mentions} 条 @我',
+    '免打扰', '全部已处理', '不相关', "kind: 'important'",
+  ]) {
+    assert.ok(src.includes(token), `missing beginner-friendly token ${token}`);
+  }
+  assert.ok(!src.includes("'忽略本会话'"), 'ambiguous bulk label should be gone');
+  assert.ok(html.includes('「免打扰」会永久不再提醒'), 'help should explain mute');
+  assert.ok(html.includes('「全部已处理」只处理当前列表'), 'help should explain bulk action');
+});
+
+test('attention page shows exact counts and can load beyond the first page', () => {
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  for (const token of [
+    'attentionKindTotal', 'attentionMissingCount', 'loadMoreAttention',
+    'count-alert', '/api/items?kind=${x.kind}&state=new&limit=500&offset=${attentionKindLoaded(x.kind)}',
+    '共 ${kindTotal} 条，已显示 ${kindLoaded} 条',
+  ]) {
+    assert.ok(src.includes(token), `missing attention paging token ${token}`);
+  }
+  assert.ok(src.includes("document.getElementById('attention-more').onclick = loadMoreAttention"), 'load-more button not wired');
 });
 
 test('app.js notices daemon version changes and guides a refresh', () => {
@@ -628,7 +667,7 @@ test('app.js notices daemon version changes and guides a refresh', () => {
   assert.ok(src.includes('pageVersion'), 'missing page version tracking');
   assert.ok(src.includes('update-banner'), 'missing update banner');
   assert.ok(src.includes('setInterval(loadHealth'), 'health/version not polled');
-  assert.ok(src.includes('无法连接 daemon'), 'network failures need a friendly message');
+  assert.ok(src.includes('无法连接看板后台服务'), 'network failures need a friendly message');
   assert.ok(!src.includes('\\p{L}'), 'avoid Unicode property escapes in the in-app browser');
 });
 

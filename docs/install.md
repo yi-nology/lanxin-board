@@ -11,7 +11,7 @@
 | Go（源码安装） | 1.26+，`go version` 可用 |
 | 蓝信 CLI | 已安装并配置 `lansenger`，`~/.lansenger/sdk_state.json` 有 app 凭证 |
 | 蓝信 | 已有可登录账号；首次授权需要浏览器 |
-| 网络 | 能访问蓝信网关；如用 LLM，还需访问 `tokens.kylinos.cn` |
+| 网络 | 能访问蓝信网关；如用 AI 总结，还需访问所配的 OpenAI 兼容网关 |
 | 端口 | 默认 `127.0.0.1:8787` 未被占用 |
 
 ## 2. 安装
@@ -71,6 +71,29 @@ lanxin-board auth status
 
 refresh token 约 30 天硬过期，无法自动续期；到期后重新 `auth login`，或在看板
 「设置 → 重新授权」。
+
+## 3.5 开启 AI 总结（可选）
+
+看板不配置 AI 也能完整使用（规则摘要兜底）。要开启：
+
+1. 复制示例：`cp examples/config.example.yaml ~/.lanxin-board/config.yaml`（已有则编辑），
+   取消 `llm:` 段注释并填入网关地址与模型名：
+
+   ```yaml
+   llm:
+     base_url: https://api.openai.com/v1   # 任意 OpenAI 兼容网关
+     model: gpt-4o-mini
+   ```
+
+2. 设置密钥环境变量（变量名默认 `LANXIN_BOARD_LLM_KEY`，可用 `llm.api_key_env` 改）：
+   `export LANXIN_BOARD_LLM_KEY=sk-...`（launchd/systemd 服务需写入服务环境）。
+
+3. 重启 daemon；「设置 → AI 总结」显示已启用模型即成功。未开启时所有 AI 按钮
+   自动隐藏，概览「今日总结」仍可一键生成规则摘要。
+
+内网 IP 直连网关时才需要 `llm.allow_domains`（域名网关留空即可，自动放行
+base_url 的主机名）。`lanxin.callback_addr` 仅在默认回调端口 8765 被占用或
+开放平台登记了其他 redirect 时需要改。
 
 ## 4. 启动与首次同步
 
@@ -208,3 +231,8 @@ journalctl --user -u lanxin-board -n 100 --no-pager
 
 不会删除 `~/.lansenger/sdk_state.json`（蓝信 CLI 共享凭证）；如需注销蓝信授权，
 请使用 lansenger CLI 的对应命令，避免手工改凭证文件。
+## 附：手工调试 MCP
+
+`lanxin-board mcp` 是 stdio 服务端，靠 AI 客户端保持管道打开。用管道手工测试时
+请在输入 JSON 后保持 stdin 不关闭（例如 `(echo '...'; sleep 3) | lanxin-board mcp`），
+否则进程会随 stdin EOF 直接退出。

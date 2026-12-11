@@ -86,7 +86,7 @@ func (f *fakeStore) ListPendingBefore(_ context.Context, before time.Time, limit
 
 func testEngine(t *testing.T) *Engine {
 	t.Helper()
-	e, err := Default("张易")
+	e, err := Default("测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,12 +143,12 @@ func TestMentionBoundary(t *testing.T) {
 	e := testEngine(t)
 	st := newFake()
 	ctx := context.Background()
-	_, _ = e.HandleMessage(ctx, st, msg("g1", true, false, "李山峰", "@张易 本周禅道日志还没填完"))
-	if _, ok := st.items["mention:k-@张易 本周禅道日志还没填完"]; !ok {
+	_, _ = e.HandleMessage(ctx, st, msg("g1", true, false, "李山峰", "@测试用户 本周禅道日志还没填完"))
+	if _, ok := st.items["mention:k-@测试用户 本周禅道日志还没填完"]; !ok {
 		t.Fatal("mention item missing")
 	}
-	// @张易文 不应命中
-	_, _ = e.HandleMessage(ctx, st, msg("g1", true, false, "李山峰", "@张易文 你好"))
+	// @测试用户文 不应命中
+	_, _ = e.HandleMessage(ctx, st, msg("g1", true, false, "李山峰", "@测试用户文 你好"))
 	if len(st.items) != 1 {
 		t.Fatalf("false positive mention: %d items", len(st.items))
 	}
@@ -158,8 +158,8 @@ func TestMentionResolvedWhenIReplied(t *testing.T) {
 	e := testEngine(t)
 	st := newFake()
 	ctx := context.Background()
-	_, _ = e.HandleMessage(ctx, st, msg("g1", true, false, "李山峰", "@张易 催一下"))
-	_, _ = e.HandleMessage(ctx, st, msg("g1", true, true, "张易", "已填"))
+	_, _ = e.HandleMessage(ctx, st, msg("g1", true, false, "李山峰", "@测试用户 催一下"))
+	_, _ = e.HandleMessage(ctx, st, msg("g1", true, true, "测试用户", "已填"))
 	for _, it := range st.items {
 		if it.Kind == "mention" && it.State != store.StateResolved {
 			t.Fatalf("mention state=%s", it.State)
@@ -400,7 +400,7 @@ func TestNonAlertDoesNotTouchHashItems(t *testing.T) {
 }
 
 func TestLoadMissingFileUsesDefaults(t *testing.T) {
-	e, err := Load(filepath.Join(t.TempDir(), "rules.yaml"), "张易")
+	e, err := Load(filepath.Join(t.TempDir(), "rules.yaml"), "测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestLoadUserFileOverridesWholeList(t *testing.T) {
 	if err := os.WriteFile(path, []byte("alert_patterns: [\"自定义告警\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e, err := Load(path, "张易")
+	e, err := Load(path, "测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +467,7 @@ func TestLoadRejectsUnknownKey(t *testing.T) {
 	if err := os.WriteFile(path, []byte("alert_patterns: [\"x\"]\nunknown_key: 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Load(path, "张易")
+	_, err := Load(path, "测试用户")
 	if err == nil {
 		t.Fatal("expected error for unknown key")
 	}
@@ -488,7 +488,7 @@ func TestLoadWithMaxAgePrecedence(t *testing.T) {
 	m.SendTime = now.Add(-2 * time.Hour)
 
 	// 非零 config 值覆盖规则文件：2 小时前的消息落在 10h 窗口内 → 生成条目。
-	e, err := LoadWithMaxAge(path, "张易", 10*time.Hour)
+	e, err := LoadWithMaxAge(path, "测试用户", 10*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +505,7 @@ func TestLoadWithMaxAgePrecedence(t *testing.T) {
 	}
 
 	// 零值回退到 rules.yaml 的 1h：2 小时前的消息已过期 → 不生成。
-	e2, err := LoadWithMaxAge(path, "张易", 0)
+	e2, err := LoadWithMaxAge(path, "测试用户", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +522,7 @@ func TestLoadWithMaxAgePrecedence(t *testing.T) {
 	}
 
 	// Load 保持原语义：只取 rules.yaml。
-	e3, err := Load(path, "张易")
+	e3, err := Load(path, "测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,7 +622,7 @@ func TestReplySweepOnlySameChatOpenKinds(t *testing.T) {
 		id := fmt.Sprintf("mention:other-%d", i)
 		st.items[id] = store.Item{ID: id, Kind: "mention", ChatID: "other", State: store.StateNew, LastSeen: now}
 	}
-	m := msg("p1", false, true, "张易", "已回复")
+	m := msg("p1", false, true, "测试用户", "已回复")
 	m.SendTime = now // 同一秒视为已回复；本人的旧消息不得化解更新的条目
 	if _, err := e.HandleMessage(context.Background(), st, m); err != nil {
 		t.Fatal(err)
@@ -722,7 +722,7 @@ func TestRefreshPendingIdempotentAndTerminalStates(t *testing.T) {
 func TestMentionBoundaryUsesCJKPunctuation(t *testing.T) {
 	e := testEngine(t)
 	ctx := context.Background()
-	for _, text := range []string{"@张易\u3000你好", "@张易；你好", "@张易.你好"} {
+	for _, text := range []string{"@测试用户\u3000你好", "@测试用户；你好", "@测试用户.你好"} {
 		st := newFake()
 		if _, err := e.HandleMessage(ctx, st, msg("g1", true, false, "李山峰", text)); err != nil {
 			t.Fatal(err)
@@ -734,7 +734,7 @@ func TestMentionBoundaryUsesCJKPunctuation(t *testing.T) {
 }
 
 func TestNewRejectsCorrelationPatternWithoutCaptureGroup(t *testing.T) {
-	_, err := New(Config{CorrelationPatterns: []string{`pipelines/\d+`}}, "张易")
+	_, err := New(Config{CorrelationPatterns: []string{`pipelines/\d+`}}, "测试用户")
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -771,7 +771,7 @@ func TestResolveOnlyStillCreatesMention(t *testing.T) {
 
 	// 含化解用词（“通过”）的 @我 消息仍须生成 mention 条目；resolveOnly
 	// 只应阻止告警 upsert。
-	m := msg("g1", true, false, "李山峰", "@张易 审批通过了吗")
+	m := msg("g1", true, false, "李山峰", "@测试用户 审批通过了吗")
 	st := newFake()
 	if _, err := e.HandleMessage(ctx, st, m); err != nil {
 		t.Fatal(err)
@@ -802,7 +802,7 @@ func TestSelfMessageMustNotBeOlderThanItemToResolve(t *testing.T) {
 	t2 := time.Date(2026, 12, 5, 14, 0, 2, 0, time.Local)
 	t1 := t2.Add(-time.Minute)
 
-	mention := msg("g1", true, false, "李山峰", "@张易 看下这个")
+	mention := msg("g1", true, false, "李山峰", "@测试用户 看下这个")
 	mention.Key, mention.SendTime = "m-mention", t2
 	if _, err := e.HandleMessage(ctx, st, mention); err != nil {
 		t.Fatal(err)
@@ -814,12 +814,12 @@ func TestSelfMessageMustNotBeOlderThanItemToResolve(t *testing.T) {
 	}
 
 	// 更早的本人消息（T1）晚到：mention/pending 都必须保持 new。
-	oldMentionReply := msg("g1", true, true, "张易", "已回")
+	oldMentionReply := msg("g1", true, true, "测试用户", "已回")
 	oldMentionReply.Key, oldMentionReply.SendTime = "m-self-g1-old", t1
 	if _, err := e.HandleMessage(ctx, st, oldMentionReply); err != nil {
 		t.Fatal(err)
 	}
-	oldPendingReply := msg("p1", false, true, "张易", "晚点回")
+	oldPendingReply := msg("p1", false, true, "测试用户", "晚点回")
 	oldPendingReply.Key, oldPendingReply.SendTime = "m-self-p1-old", t1
 	if _, err := e.HandleMessage(ctx, st, oldPendingReply); err != nil {
 		t.Fatal(err)
@@ -832,12 +832,12 @@ func TestSelfMessageMustNotBeOlderThanItemToResolve(t *testing.T) {
 	}
 
 	// 同一秒的本人消息仍视为已回复。
-	sameMentionReply := msg("g1", true, true, "张易", "处理了")
+	sameMentionReply := msg("g1", true, true, "测试用户", "处理了")
 	sameMentionReply.Key, sameMentionReply.SendTime = "m-self-g1-same", t2
 	if _, err := e.HandleMessage(ctx, st, sameMentionReply); err != nil {
 		t.Fatal(err)
 	}
-	samePendingReply := msg("p1", false, true, "张易", "回了")
+	samePendingReply := msg("p1", false, true, "测试用户", "回了")
 	samePendingReply.Key, samePendingReply.SendTime = "m-self-p1-same", t2
 	if _, err := e.HandleMessage(ctx, st, samePendingReply); err != nil {
 		t.Fatal(err)
@@ -973,7 +973,7 @@ func TestAttentionMuteAndChatScope(t *testing.T) {
 		AlertChatDeny:    []string{"^ops-deny"},
 		MentionChatAllow: []string{"^ops"},
 	}
-	e, err := New(cfg, "张易")
+	e, err := New(cfg, "测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1005,7 +1005,7 @@ func TestAttentionMuteAndChatScope(t *testing.T) {
 	}
 
 	// @我同样受 mute 与 mention 会话范围约束。
-	if changed, _ := e.HandleMessage(ctx, st, msg("other-2", true, false, "同事", "@张易 看下")); len(changed) != 0 {
+	if changed, _ := e.HandleMessage(ctx, st, msg("other-2", true, false, "同事", "@测试用户 看下")); len(changed) != 0 {
 		t.Fatalf("mention outside allow list created: %v", changed)
 	}
 }
@@ -1015,7 +1015,7 @@ func TestPendingSenderAndTextDeny(t *testing.T) {
 	e, err := New(Config{
 		ClosePatterns: []string{"^收到$"},
 		Pending:       PendingRules{SenderDeny: []string{"^noreply$"}, TextDeny: []string{"广告"}},
-	}, "张易")
+	}, "测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1056,7 +1056,7 @@ func TestActivityFilter(t *testing.T) {
 			ExcludeSenders:  []string{"^bot$"},
 			ExcludePatterns: []string{"心跳"},
 		},
-	}, "张易")
+	}, "测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1080,7 +1080,7 @@ func TestActivityFilter(t *testing.T) {
 }
 
 func TestInvalidFilterRegex(t *testing.T) {
-	if _, err := New(Config{MuteChats: []string{"["}}, "张易"); err == nil ||
+	if _, err := New(Config{MuteChats: []string{"["}}, "测试用户"); err == nil ||
 		!strings.Contains(err.Error(), "mute_chats") {
 		t.Fatalf("invalid regex err=%v", err)
 	}
@@ -1092,7 +1092,7 @@ func TestExampleRulesLoad(t *testing.T) {
 		t.Fatalf("example rules not found: %v %v", files, err)
 	}
 	for _, f := range files {
-		if _, err := Load(f, "张易"); err != nil {
+		if _, err := Load(f, "测试用户"); err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
 	}
@@ -1112,7 +1112,7 @@ func TestPresetsAreValid(t *testing.T) {
 		if err := os.WriteFile(path, []byte(p.Content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Load(path, "张易"); err != nil {
+		if _, err := Load(path, "测试用户"); err != nil {
 			t.Fatalf("preset %s: %v", p.ID, err)
 		}
 	}
@@ -1164,7 +1164,7 @@ func TestFollowSendersChatsAndMembers(t *testing.T) {
 	cfg.FollowSenders = []string{"李总"}
 	cfg.FollowChats = []string{"重要群"}
 	cfg.FollowChatMembers = []FollowMemberRule{{Chat: "客户群", Members: []string{"王总"}}}
-	e, err := New(cfg, "张易")
+	e, err := New(cfg, "测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1222,7 +1222,7 @@ func TestFollowSendersChatsAndMembers(t *testing.T) {
 	}
 
 	// 本人回复后 follow 条目完成。
-	self := msg("g3", true, true, "张易", "收到")
+	self := msg("g3", true, true, "测试用户", "收到")
 	self.ChatName = "客户群"
 	self.Key = "follow-self"
 	self.SendTime = m.SendTime.Add(time.Minute)
@@ -1240,7 +1240,7 @@ func TestFollowAppsCreateAppItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.FollowApps = []string{"流水线机器人"}
-	e, err := New(cfg, "张易")
+	e, err := New(cfg, "测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1272,7 +1272,7 @@ func TestFollowAppsCreateAppItems(t *testing.T) {
 	}
 
 	// 本人回复后 app 条目完成。
-	self := msg("g1", true, true, "张易", "收到")
+	self := msg("g1", true, true, "测试用户", "收到")
 	self.ChatName = "构建通知"
 	self.Key = "app-self"
 	self.SendTime = m.SendTime.Add(time.Minute)

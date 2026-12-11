@@ -329,7 +329,15 @@ func (a *API) getState(ctx context.Context, c *app.RequestContext) {
 }
 
 func (a *API) getItems(ctx context.Context, c *app.RequestContext) {
-	items, err := a.svc.Items(ctx, c.Query("kind"), c.Query("state"))
+	limit, ok := queryInt(c, "limit", 0)
+	if !ok {
+		return
+	}
+	offset, ok := queryInt(c, "offset", 0)
+	if !ok {
+		return
+	}
+	items, err := a.svc.ItemsPage(ctx, c.Query("kind"), c.Query("state"), limit, offset)
 	if err != nil {
 		mw.Fail(ctx, c, err)
 		return

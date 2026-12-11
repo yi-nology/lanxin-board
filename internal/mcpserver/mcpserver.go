@@ -205,7 +205,7 @@ var (
 	}
 	toolReply = ToolInfo{
 		Name: "lanxin_reply",
-		Description: "危险：以张易本人身份发送蓝信消息。仅在用户明确确认目标会话与消息全文后调用；" +
+		Description: "危险：以已授权的蓝信账号本人身份发送消息。仅在用户明确确认目标会话与消息全文后调用；" +
 			"chatID 必须精确出现在 mcp.send_allowlist 中。发送前请向用户复述会话名与全文并取得确认。" +
 			"超时或网络错误时消息可能已发送：绝不能自动重试，必须先让用户核对聊天记录。",
 		ReadOnly:    false,
@@ -237,7 +237,14 @@ func Run(ctx context.Context, cfg *appconf.Config, version string) error {
 	if err != nil {
 		return err
 	}
-	return srv.Run(ctx, &mcp.StdioTransport{})
+	err = srv.Run(ctx, &mcp.StdioTransport{})
+	if err == nil || ctx.Err() != nil {
+		// 正常退出（stdin EOF / 客户端断开 / ctx 取消）。手工管道调试时
+		// 常见误区是输入完立即关 stdin——补一条 stderr 提示，不影响
+		// 真实 AI 客户端（它们的 stderr 是日志通道）。
+		fmt.Fprintln(os.Stderr, "mcp: stdio 已结束；AI 客户端会保持 stdin 打开，手工管道调试请在输入后保持管道不关闭")
+	}
+	return err
 }
 
 // NewServer 按配置构造 MCP 服务端；导出以便测试用内存 transport 检查

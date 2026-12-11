@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"lanxin-board/internal/fsutil"
 )
 
 const (
@@ -80,7 +82,7 @@ func EnsureCredentialBackup(statePath, backupPath, profile string) (bool, error)
 
 	// state 缺失/不可解析：整文件恢复备份原文。
 	if !stateOK {
-		if err := writeFileAtomic(statePath, backupBytes, credentialFileMode); err != nil {
+		if err := fsutil.WriteFileAtomic(statePath, backupBytes, credentialFileMode); err != nil {
 			return false, fmt.Errorf("恢复凭证库 %s 失败: %w", statePath, err)
 		}
 		return true, nil
@@ -100,7 +102,7 @@ func EnsureCredentialBackup(statePath, backupPath, profile string) (bool, error)
 	if err != nil {
 		return false, fmt.Errorf("编码凭证库 %s 失败: %w", statePath, err)
 	}
-	if err := writeFileAtomic(statePath, data, credentialFileMode); err != nil {
+	if err := fsutil.WriteFileAtomic(statePath, data, credentialFileMode); err != nil {
 		return false, fmt.Errorf("合并恢复凭证库 %s 失败: %w", statePath, err)
 	}
 	return true, nil
@@ -121,7 +123,7 @@ func BackupCredentials(statePath, backupPath string) error {
 	if !anyProfileHasAppCredentials(root) {
 		return nil
 	}
-	if err := writeFileAtomic(backupPath, b, credentialFileMode); err != nil {
+	if err := fsutil.WriteFileAtomic(backupPath, b, credentialFileMode); err != nil {
 		return fmt.Errorf("写入凭证备份 %s 失败: %w", backupPath, err)
 	}
 	return nil
@@ -295,38 +297,4 @@ func mergeFromBackup(stateRoot, backupProfile map[string]any, profile string) (m
 		}
 	}
 	return stateRoot, changed, true
-}
-
-// writeFileAtomic 在同一目录创建临时文件 → 写 → Sync → Close → Chmod →
-// Rename，保证目标文件不会出现「截断后未写完」的中间态。失败时清理临时文件。
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".credential-*.tmp")
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败（目标 %s）: %w", path, err)
-	}
-	tmp := f.Name()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("写入临时文件失败（目标 %s）: %w", path, err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("同步临时文件失败（目标 %s）: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("关闭临时文件失败（目标 %s）: %w", path, err)
-	}
-	if err := os.Chmod(tmp, perm); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("设置文件权限失败（目标 %s）: %w", path, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("替换目标文件失败（目标 %s）: %w", path, err)
-	}
-	return nil
 }

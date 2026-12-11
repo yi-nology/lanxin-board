@@ -30,6 +30,7 @@ import (
 	"lanxin-board/internal/appconf"
 	"lanxin-board/internal/audit"
 	"lanxin-board/internal/events"
+	"lanxin-board/internal/fsutil"
 	"lanxin-board/internal/httpapi"
 	"lanxin-board/internal/lanxinsource"
 	"lanxin-board/internal/rules"
@@ -170,10 +171,8 @@ func EnsureToken(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(path, []byte(tok), 0o600); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	// 原子写（fsutil）：避免 daemon 崩溃留下截断的 token 文件。
+	if err := fsutil.WriteFileAtomic(path, []byte(tok), 0o600); err != nil {
 		return "", err
 	}
 	return tok, nil
@@ -211,6 +210,39 @@ func bindListener(addr string) (net.Listener, error) {
 // 无条件 chmod 父目录可能改动共享目录（MkdirAll 只对新建目录应用 perm）。
 func ensureDir(dir string) error { return os.MkdirAll(dir, 0o700) }
 
+// dataDirKnownFiles 是数据目录中「属于本看板」的文件/子目录集合。目录里
+// 只有这些内容（或为空）时才允许自动收紧权限——DSN 可能指向共享目录，
+// 含未知内容时绝不 chmod。
+var dataDirKnownFiles = map[string]struct{}{
+	"board-token": {}, "daemon.lock": {}, "audit.jsonl": {}, "data": {},
+	"rules.yaml": {}, "credential-backup.json": {}, "mcp.json": {}, "config.yaml": {},
+}
+
+// tightenDataDirPerm 把「看起来属于本看板」的数据目录收紧到 0700：手工
+// mkdir 的目录常是 0755，board-token/审计文件在其中时属于权限隐患。
+// 目录非空含未知内容、或属主不是当前用户时不动（共享目录安全优先）。
+func tightenDataDirPerm(dir string) {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() == 0o700 {
+		return
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid != uint32(os.Getuid()) {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if _, ok := dataDirKnownFiles[e.Name()]; !ok {
+			return
+		}
+	}
+	if err := os.Chmod(dir, 0o700); err == nil {
+		logx.WithService("daemon").Info("已收紧数据目录权限为 0700", "dir", dir)
+	}
+}
+
 // Run 启动常驻进程：ctx 用于启动阶段的初始化调用；启动成功后阻塞到
 // bootstrap 收到 SIGINT/SIGTERM（优雅关停）或启动失败。
 func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Writer) error {
@@ -231,6 +263,10 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 	if err := ensureDir(tokenDir); err != nil {
 		return err
 	}
+	// board-token 所在目录（DSN 上两级）与数据目录都收紧：前者直接决定
+	// 看板访问权，后者存审计/锁文件。
+	tightenDataDirPerm(tokenDir)
+	tightenDataDirPerm(baseDir)
 	lock, err := AcquireLock(filepath.Join(baseDir, "daemon.lock"))
 	if err != nil {
 		return err
@@ -243,9 +279,14 @@ func Run(ctx context.Context, cfg *appconf.Config, version string, stdout io.Wri
 
 	// Carried-forward Task 4 privacy: gormx 默认 Info logger 打印完整绑定值，
 	// 消息正文与会话元信息必须列级脱敏后才能开日志（见 sqlRedactColumns）。
-	st, err := store.OpenWithOptions(cfg.Store.DSN, gormx.WithLogger(
-		gormx.NewDefaultLogger(gormx.WithRedactColumns(sqlRedactColumns...)),
-	))
+	// SQLite 单机：并发上限对齐同步并发 + 少量余量，避免测试/高负载时
+	// 「connection pool 未设置上限」告警与无界连接。
+	st, err := store.OpenWithOptions(cfg.Store.DSN,
+		gormx.WithLogger(
+			gormx.NewDefaultLogger(gormx.WithRedactColumns(sqlRedactColumns...)),
+		),
+		gormx.WithConnectionPool(cfg.Sync.Concurrency+2, 2, time.Hour),
+	)
 	if err != nil {
 		return fmt.Errorf("打开数据库失败（若文件损坏，删除 %s 后重启）: %w", cfg.Store.DSN, err)
 	}

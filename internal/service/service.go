@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/oekit/concurrency/singleflight"
 	"github.com/oekit/logx"
 	auditchain "github.com/oekit/pkg/auditchain"
+	"github.com/oekit/pkg/cache"
 	bizerr "github.com/oekit/pkg/errors"
 
 	"lanxin-board/internal/appconf"
@@ -24,6 +27,8 @@ import (
 	"lanxin-board/internal/rules"
 	"lanxin-board/internal/store"
 	"lanxin-board/internal/syncer"
+
+	"lanxin-board/internal/fsutil"
 )
 
 // Lanxin 是 service 需要的外发能力（*lanxinsource.Source 已满足，测试用假实现）。
@@ -85,36 +90,39 @@ type Service struct {
 	configPath string
 	codesFunc  func(context.Context) ([]otp.Code, error)
 
-	codesMu    sync.Mutex
-	codesCache []otp.Code
-	codesAt    time.Time
-
-	scanMu sync.Mutex
+	// 并发扫描合并：同一 fullDays 的并发 Scan 共享同一轮 Tick 结果（等待者
+	// 不再被 429 拒绝）；不同窗口仍由 scanMu 串行/拒绝，保证 Syncer 的内存
+	// 重试集合不并发。破坏性变更：429 语义从「任何并发都拒绝」收窄为
+	// 「不同扫描意图并发才拒绝」。
+	scanFlight *singleflight.Flight[syncer.TickResult]
+	scanMu     sync.Mutex
 
 	syncMu   sync.Mutex
 	lastTick time.Time
 	lastErr  string
 
-	// digestMu 保护日报缓存；日报生成串行，避免同一份数据并发重复调用。
-	digestMu    sync.Mutex
-	digestCache map[string]digestCacheEntry
+	// 三块内存缓存统一走 oekit cache-aside + singleflight：回源函数按调用
+	// 注入（GetOrLoadWithSource），同 key 并发只回源一次；force 语义用
+	// Del + 回源实现。后台清扫关闭（TTL 过期由读路径惰性删除 + MaxSize
+	// 上界兜底），避免测试/嵌入场景常驻清扫 goroutine。
+	codesCache  *cache.SingleFlightCache[[]otp.Code]
+	digestCache *cache.SingleFlightCache[DigestResult]
 
 	// budgetMu 保护每日 LLM 调用预算的读-判-写。预算由日报、分诊、建议
 	// 回复共用，必须在同一把锁内自增，否则并发点击会超出上限。
 	budgetMu sync.Mutex
 
-	// suggestMu 保护建议回复的内存缓存（键含 itemID+lastSeen+model）。
-	suggestMu    sync.Mutex
-	suggestCache map[string]suggestCacheEntry
+	// 建议回复缓存（键含 itemID+lastSeen+model）。
+	suggestCache *cache.SingleFlightCache[[]string]
 }
 
 func New(d Deps) *Service {
 	s := &Service{st: d.Store, syn: d.Syncer, hub: d.Hub, audit: d.Audit, lanxin: d.Lanxin, cfg: d.Cfg,
-		rules:       d.Rules,
-		rulesName:   d.RulesName,
-		configPath:  d.ConfigPath,
-		codesFunc:   d.CodesFunc,
-		digestCache: make(map[string]digestCacheEntry), suggestCache: make(map[string]suggestCacheEntry)}
+		rules:      d.Rules,
+		rulesName:  d.RulesName,
+		configPath: d.ConfigPath,
+		codesFunc:  d.CodesFunc,
+		scanFlight: &singleflight.Flight[syncer.TickResult]{}}
 	s.llm = d.LLM
 	if s.llm == nil {
 		var cfg appconf.LLM
@@ -129,6 +137,32 @@ func New(d Deps) *Service {
 			s.llm = client
 		}
 	}
+	cloneStrings := func(v *[]string) *[]string {
+		c := append([]string(nil), (*v)...)
+		return &c
+	}
+	s.codesCache = cache.NewSingleFlightCache(cache.NewLocalCache(cache.LocalConfig[[]otp.Code]{
+		TTL:               codesCacheTTL,
+		MaxSize:           1,
+		StaleIfError:      true,
+		NoBackgroundSweep: true,
+		Source:            s.loadCodesSource,
+		CloneOnRead: func(v *[]otp.Code) *[]otp.Code {
+			c := append([]otp.Code(nil), (*v)...)
+			return &c
+		},
+	}))
+	s.digestCache = cache.NewSingleFlightCache(cache.NewLocalCache(cache.LocalConfig[DigestResult]{
+		TTL:               digestCacheTTL,
+		MaxSize:           8,
+		NoBackgroundSweep: true,
+	}))
+	s.suggestCache = cache.NewSingleFlightCache(cache.NewLocalCache(cache.LocalConfig[[]string]{
+		TTL:               suggestCacheTTL,
+		MaxSize:           64,
+		NoBackgroundSweep: true,
+		CloneOnRead:       cloneStrings,
+	}))
 	return s
 }
 
@@ -163,6 +197,12 @@ type StateDTO struct {
 type Counts struct {
 	Attention int `json:"attention"`
 	Pending   int `json:"pending"`
+	// 按类型拆分的全量计数，供页面 chip 和分页加载使用；不受单页 500 条限制。
+	Alert   int `json:"alert"`
+	Mention int `json:"mention"`
+	Follow  int `json:"follow"`
+	App     int `json:"app"`
+	Chats   int `json:"chats"`
 }
 
 func (s *Service) State(ctx context.Context) (StateDTO, error) {
@@ -172,37 +212,47 @@ func (s *Service) State(ctx context.Context) (StateDTO, error) {
 	if err != nil {
 		return StateDTO{}, err
 	}
-	alert, err := s.st.CountItems(ctx, "alert", store.StateNew)
+	// 一次 GROUP BY 拿到各 kind 全量计数（替代 5 次逐 kind COUNT）；
+	// 去重会话数单独一条聚合查询。
+	byKind, err := s.st.CountItemsByKind(ctx, store.StateNew)
 	if err != nil {
 		return StateDTO{}, err
 	}
-	mention, err := s.st.CountItems(ctx, "mention", store.StateNew)
+	chats, err := s.st.CountItemChats(ctx, store.StateNew, []string{"alert", "mention", "follow", "app"})
 	if err != nil {
 		return StateDTO{}, err
 	}
-	pending, err := s.st.CountItems(ctx, "pending", store.StateNew)
-	if err != nil {
-		return StateDTO{}, err
-	}
-	follow, err := s.st.CountItems(ctx, "follow", store.StateNew)
-	if err != nil {
-		return StateDTO{}, err
-	}
-	app, err := s.st.CountItems(ctx, "app", store.StateNew)
-	if err != nil {
-		return StateDTO{}, err
-	}
+	alert, mention, follow, app := byKind["alert"], byKind["mention"], byKind["follow"], byKind["app"]
 	return StateDTO{
-		Items:            open,
-		Auth:             s.AuthStatus(),
-		Sync:             s.SyncStatus(),
-		Counts:           Counts{Attention: int(alert + mention + follow + app), Pending: int(pending)},
+		Items: open,
+		Auth:  s.AuthStatus(),
+		Sync:  s.SyncStatus(),
+		Counts: Counts{
+			Attention: int(alert + mention + follow + app),
+			Pending:   int(byKind["pending"]),
+			Alert:     int(alert),
+			Mention:   int(mention),
+			Follow:    int(follow),
+			App:       int(app),
+			Chats:     int(chats),
+		},
 		ActivityFiltered: s.ActivityFiltered(),
 	}, nil
 }
 
 func (s *Service) Items(ctx context.Context, kind, state string) ([]store.Item, error) {
-	return s.st.ListItems(ctx, kind, state, 500)
+	return s.ItemsPage(ctx, kind, state, 500, 0)
+}
+
+// ItemsPage 读取一页条目；limit 上限 500，offset 非法值按 0 处理。
+func (s *Service) ItemsPage(ctx context.Context, kind, state string, limit, offset int) ([]store.Item, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 500
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return s.st.ListItemsPage(ctx, kind, state, limit, offset)
 }
 
 func (s *Service) Activity(ctx context.Context, days int) ([]store.Message, error) {
@@ -309,9 +359,7 @@ func (s *Service) ItemContext(ctx context.Context, itemID string, limit int) (It
 		return ItemContext{}, err
 	}
 	// store 返回倒序；上下文按正序更符合对话阅读习惯。
-	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
-		msgs[i], msgs[j] = msgs[j], msgs[i]
-	}
+	slices.Reverse(msgs)
 	return ItemContext{Item: *it, Messages: msgs}, nil
 }
 
@@ -545,17 +593,26 @@ func (s *Service) Revoke(ctx context.Context, req RevokeReq, origin string) erro
 }
 
 func (s *Service) Scan(ctx context.Context, fullDays int) (syncer.TickResult, error) {
-	if !s.scanMu.TryLock() {
-		return syncer.TickResult{}, bizerr.NewBizErrorWithStatus(42901, 429, "扫描进行中，请稍后再试")
-	}
-	defer s.scanMu.Unlock()
-	var since time.Time
+	// 同一扫描意图（同 fullDays）的并发调用合并为一轮 Tick，等待者共享结果；
+	// 不同窗口的意图由 leader 内的 scanMu.TryLock 快速拒绝（429），保证
+	// Syncer 的游标/内存重试集合绝不并发。
+	key := "scan"
 	if fullDays > 0 {
-		since = time.Now().AddDate(0, 0, -fullDays)
+		key = fmt.Sprintf("scan:full:%d", fullDays)
 	}
-	res, err := s.syn.Tick(ctx, since)
-	s.NoteTick(res, err)
-	return res, err
+	return s.scanFlight.Do(ctx, key, func(ctx context.Context) (syncer.TickResult, error) {
+		if !s.scanMu.TryLock() {
+			return syncer.TickResult{}, bizerr.NewBizErrorWithStatus(42901, 429, "扫描进行中，请稍后再试")
+		}
+		defer s.scanMu.Unlock()
+		var since time.Time
+		if fullDays > 0 {
+			since = time.Now().AddDate(0, 0, -fullDays)
+		}
+		res, err := s.syn.Tick(ctx, since)
+		s.NoteTick(res, err)
+		return res, err
+	})
 }
 
 func (s *Service) NoteTick(_ syncer.TickResult, err error) {
@@ -655,46 +712,17 @@ func (s *Service) SaveRules(content string) (bool, error) {
 		}
 		return s.applyRules(eng), nil
 	}
-	// 用同目录临时文件走与 daemon 完全一致的 LoadWithMaxAge 校验；
-	// 校验通过后再原子替换正式文件。
-	tmp, err := os.CreateTemp(dir, ".rules-validate-*.yaml")
+	// 原子 IO 收敛到 fsutil：先用同目录临时文件走与 daemon 完全一致的
+	// LoadWithMaxAge 校验，校验通过后 WriteFileAtomic 原子替换正式文件。
+	tmp, cleanup, err := fsutil.WriteTemp(dir, ".rules-validate-*.yaml", []byte(content), 0o600)
 	if err != nil {
 		return true, err
 	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return true, err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return true, err
-	}
-	if err := tmp.Close(); err != nil {
-		return true, err
-	}
-	if _, err := rules.LoadWithMaxAge(tmpName, name, maxAge); err != nil {
+	defer cleanup()
+	if _, err := rules.LoadWithMaxAge(tmp, name, maxAge); err != nil {
 		return true, bizerr.NewBadRequestError("规则无效: " + err.Error())
 	}
-	final, err := os.CreateTemp(dir, ".rules-save-*.yaml")
-	if err != nil {
-		return true, err
-	}
-	finalName := final.Name()
-	defer func() { _ = os.Remove(finalName) }()
-	if _, err := final.WriteString(content); err != nil {
-		_ = final.Close()
-		return true, err
-	}
-	if err := final.Chmod(0o600); err != nil {
-		_ = final.Close()
-		return true, err
-	}
-	if err := final.Close(); err != nil {
-		return true, err
-	}
-	if err := os.Rename(finalName, path); err != nil {
+	if err := fsutil.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
 		return true, err
 	}
 	eng, err := rules.LoadWithMaxAge(path, name, maxAge)

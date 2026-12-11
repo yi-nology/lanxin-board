@@ -44,12 +44,16 @@ type Pending struct {
 }
 
 type LLM struct {
-	BaseURL         string   `yaml:"base_url" default:"https://tokens.kylinos.cn/v1"`
-	Model           string   `yaml:"model" default:"cec-ds-flash"`
+	// base_url/model 不设内置默认（开源发布）：不配置即 LLM 关闭，看板走
+	// 规则摘要，其余功能不受影响。
+	BaseURL         string   `yaml:"base_url"`
+	Model           string   `yaml:"model"`
 	APIKeyEnv       string   `yaml:"api_key_env" default:"LANXIN_BOARD_LLM_KEY"`
 	IncludePrivate  bool     `yaml:"include_private" default:"true"`
 	DailyCallBudget int      `yaml:"daily_call_budget" default:"200" range:"[0,10000]"`
-	AllowDomains    []string `yaml:"allow_domains" default:"kylinos.cn"`
+	// allow_domains 为空时自动放行 base_url 的主机名（urlguard SSRF 豁免
+	// 跟随所配网关）；显式列表用于多网关/内网 IP 场景，与自动项合并生效。
+	AllowDomains []string `yaml:"allow_domains"`
 }
 
 type Mcp struct {
@@ -60,6 +64,10 @@ type Mcp struct {
 type Lanxin struct {
 	StatePath string `yaml:"state_path"`
 	Profile   string `yaml:"profile" default:"default"`
+	// callback_addr 是浏览器授权的本地回调监听地址（http://<addr> 同时作为
+	// OAuth redirect_uri）。空 = 沿用凭证库 redirect_uri 或默认 127.0.0.1:8765；
+	// 显式配置可改端口/绑定（需与蓝信开放平台登记的 redirect 一致）。
+	CallbackAddr string `yaml:"callback_addr"`
 }
 
 // Load 读取配置文件（不存在则全默认）。

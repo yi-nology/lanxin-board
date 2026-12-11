@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,7 +74,7 @@ func newServiceWithAudit(t *testing.T) (*Service, *fakeLanxin, *store.Store, str
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close(context.Background()) })
-	eng, _ := rules.Default("张易")
+	eng, _ := rules.Default("测试用户")
 	syn := syncer.New(nopSrc{}, st, eng, events.New(), appconf.Sync{BootstrapDays: 7})
 	auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
 	al, err := audit.New(auditPath)
@@ -84,6 +85,89 @@ func newServiceWithAudit(t *testing.T) (*Service, *fakeLanxin, *store.Store, str
 	svc := New(Deps{Store: st, Syncer: syn, Hub: events.New(), Audit: al, Lanxin: fl,
 		Cfg: &appconf.Config{Sync: appconf.Sync{BootstrapDays: 7}}})
 	return svc, fl, st, auditPath
+}
+
+// newServiceWithSource 用指定消息源构造 Service（并发/单飞语义测试用）。
+func newServiceWithSource(t *testing.T, src lanxinsource.Source) (*Service, *fakeLanxin, *store.Store) {
+	t.Helper()
+	t.Setenv("LANXIN_BOARD_LLM_KEY", "")
+	st, err := store.Open(filepath.Join(t.TempDir(), "svc.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	eng, _ := rules.Default("测试用户")
+	syn := syncer.New(src, st, eng, events.New(), appconf.Sync{BootstrapDays: 7})
+	al, err := audit.New(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl := &fakeLanxin{}
+	svc := New(Deps{Store: st, Syncer: syn, Hub: events.New(), Audit: al, Lanxin: fl,
+		Cfg: &appconf.Config{Sync: appconf.Sync{BootstrapDays: 7}}})
+	return svc, fl, st
+}
+
+// gateSrc 是可阻塞的消息源：ListChats 返回一个群聊；MessagesSince 先上报
+// 进入、再等 gate 放行——用于确定性构造「leader 已在 Tick 中」的场景。
+type gateSrc struct {
+	nopSrc
+	gate    chan struct{}
+	entered chan struct{}
+	list    atomic.Int32
+}
+
+func (g *gateSrc) ListChats(context.Context, time.Time) ([]lanxinsource.Chat, error) {
+	g.list.Add(1)
+	return []lanxinsource.Chat{{ID: "c1", Name: "c1", IsGroup: true}}, nil
+}
+
+func (g *gateSrc) MessagesSince(context.Context, lanxinsource.Chat, time.Time) ([]lanxinsource.Message, error) {
+	if g.entered != nil {
+		g.entered <- struct{}{}
+	}
+	<-g.gate
+	return nil, nil
+}
+
+func TestScanCoalescesSameWindow(t *testing.T) {
+	gate := make(chan struct{})
+	src := &gateSrc{gate: gate, entered: make(chan struct{}, 1)}
+	svc, _, _ := newServiceWithSource(t, src)
+	type scanRes struct {
+		res syncer.TickResult
+		err error
+	}
+	done := make(chan scanRes, 2)
+	go func() {
+		r, err := svc.Scan(context.Background(), 0)
+		done <- scanRes{r, err}
+	}()
+	<-src.entered // leader 已进入 Tick（键仍在 flight 表内）
+	go func() {
+		r, err := svc.Scan(context.Background(), 0)
+		done <- scanRes{r, err}
+	}()
+	// singleflight 未暴露等待者计数；这里给 goroutine 调度留出确定的
+	// settle 窗口，保证 waiter 已在 flight 等待队列里再放行 leader。
+	// 若 waiter 仍晚于 close(gate) 启动，会退化成第二个 leader 并在
+	// 下面的 ListChats 计数断言上暴露。
+	time.Sleep(200 * time.Millisecond)
+	close(gate)
+	first := <-done
+	second := <-done
+	if first.err != nil || second.err != nil {
+		t.Fatalf("err=%v/%v", first.err, second.err)
+	}
+	if first.res != second.res {
+		t.Fatalf("results differ: %+v vs %+v", first.res, second.res)
+	}
+	if got := src.list.Load(); got != 1 {
+		t.Fatalf("ListChats called %d times, want 1", got)
+	}
 }
 
 func seedPending(t *testing.T, st *store.Store) string {
@@ -350,6 +434,9 @@ func TestStateCountsOnlyOpenItems(t *testing.T) {
 	if dto.Counts.Attention != 2 || dto.Counts.Pending != 1 {
 		t.Fatalf("counts=%+v", dto.Counts)
 	}
+	if dto.Counts.Alert != 1 || dto.Counts.Mention != 1 || dto.Counts.Chats != 1 {
+		t.Fatalf("per-kind counts=%+v", dto.Counts)
+	}
 	if len(dto.Items) != 3 {
 		t.Fatalf("open items=%d, want 3", len(dto.Items))
 	}
@@ -555,7 +642,7 @@ func TestActivityUsesRulesFilter(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	eng, err := rules.New(rules.Config{Activity: rules.ActivityRules{ExcludePatterns: []string{"心跳"}}}, "张易")
+	eng, err := rules.New(rules.Config{Activity: rules.ActivityRules{ExcludePatterns: []string{"心跳"}}}, "测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}

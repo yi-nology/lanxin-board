@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"runtime"
 	"sync"
@@ -20,20 +21,24 @@ import (
 )
 
 const (
-	oauthScope         = "basic_userinfor"
-	defaultRedirectURI = "http://localhost:8765"
+	oauthScope = "basic_userinfor"
+	// defaultCallbackAddr 是 lanxin.callback_addr 未配置时的本地回调兜底：
+	// 与蓝信开放平台登记的默认 redirect（localhost:8765）一致。
+	defaultCallbackAddr = "127.0.0.1:8765"
 )
 
-// RedirectURI 返回凭证库里配置的回调地址（默认 http://localhost:8765）。
+// RedirectURI 返回 OAuth 回调地址。优先级：config.yaml 的
+// lanxin.callback_addr > 凭证库 redirect_uri > 默认 127.0.0.1:8765。
 func (s *sdkSource) RedirectURI() string {
-	if s.store == nil {
-		return defaultRedirectURI
+	if s.callbackAddr != "" {
+		return "http://" + s.callbackAddr
 	}
-	creds, err := s.store.LoadCredentials()
-	if err != nil || creds["redirect_uri"] == "" {
-		return defaultRedirectURI
+	if s.store != nil {
+		if creds, err := s.store.LoadCredentials(); err == nil && creds["redirect_uri"] != "" {
+			return creds["redirect_uri"]
+		}
 	}
-	return creds["redirect_uri"]
+	return "http://" + defaultCallbackAddr
 }
 
 // AuthorizeURL 构造授权 URL（redirect 取凭证库 redirect_uri）。
@@ -107,9 +112,11 @@ func StartLoginFlow(ctx context.Context, cfg appconf.Lanxin) (*LoginFlow, error)
 		default:
 		}
 	})
-	ln, err := net.Listen("tcp", "127.0.0.1:8765")
+	// 回调监听地址跟随生效的 redirect_uri（callback_addr 可改端口/绑定）。
+	listenAddr := redirectListenAddr(redirect)
+	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		return nil, fmt.Errorf("监听 127.0.0.1:8765 失败（是否已有登录流程在跑）: %w", err)
+		return nil, fmt.Errorf("监听 %s 失败（是否已有登录流程在跑，或端口被占用；可在 config.yaml 调整 lanxin.callback_addr）: %w", listenAddr, err)
 	}
 	flow := &LoginFlow{
 		src: src, url: authURL, ln: ln,
@@ -117,6 +124,24 @@ func StartLoginFlow(ctx context.Context, cfg appconf.Lanxin) (*LoginFlow, error)
 	}
 	async.GoSafe(func() { _ = flow.srv.Serve(flow.ln) })
 	return flow, nil
+}
+
+// redirectListenAddr 从 redirect URI 提取本地监听 host:port；只允许
+// loopback/本机地址（redirect 指向远端时回调服务无法收到 code）。
+func redirectListenAddr(redirect string) string {
+	u, err := url.Parse(redirect)
+	if err != nil || u.Host == "" {
+		return defaultCallbackAddr
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if host == "" || host == "localhost" {
+		host = "127.0.0.1"
+	}
+	if port == "" {
+		return net.JoinHostPort(host, "8765")
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // AuthURL 是本流程的蓝信授权地址。

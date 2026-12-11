@@ -39,7 +39,7 @@ type fakeSrc struct {
 }
 
 func (f *fakeSrc) Me(context.Context) (lanxinsource.MeInfo, error) {
-	return lanxinsource.MeInfo{StaffID: "s1", Name: "张易"}, nil
+	return lanxinsource.MeInfo{StaffID: "s1", Name: "测试用户"}, nil
 }
 func (f *fakeSrc) AuthStatus() lanxinsource.AuthStatus { return lanxinsource.AuthStatus{} }
 func (f *fakeSrc) ListChats(_ context.Context, since time.Time) ([]lanxinsource.Chat, error) {
@@ -109,7 +109,7 @@ func newSyncerWith(t *testing.T, src *fakeSrc, eng RuleEngine) (*Syncer, *store.
 
 func newSyncer(t *testing.T, src *fakeSrc) (*Syncer, *store.Store) {
 	t.Helper()
-	eng, err := rules.Default("张易")
+	eng, err := rules.Default("测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +494,7 @@ func TestTickReplaysMessagesWhoseRulesFailed(t *testing.T) {
 			msg("a2", "❌ 失败 pipelines/22"),
 		}},
 	}
-	eng, err := rules.Default("张易")
+	eng, err := rules.Default("测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,15 +754,15 @@ func TestTickProcessesChatMessagesOldestFirst(t *testing.T) {
 		msgs: map[string][]lanxinsource.Message{"g1": {
 			{
 				Key: "mk-self", ChatID: "g1", ChatName: "告警群", IsGroup: true,
-				Sender: "张易", SenderIsMe: true, SendTime: selfAt, Type: "text", Text: "已处理",
+				Sender: "测试用户", SenderIsMe: true, SendTime: selfAt, Type: "text", Text: "已处理",
 			},
 			{
 				Key: "mk-mention", ChatID: "g1", ChatName: "告警群", IsGroup: true,
-				Sender: "李山峰", SendTime: mentionAt, Type: "text", Text: "@张易 帮忙看下",
+				Sender: "李山峰", SendTime: mentionAt, Type: "text", Text: "@测试用户 帮忙看下",
 			},
 		}},
 	}
-	eng, err := rules.Default("张易")
+	eng, err := rules.Default("测试用户")
 	if err != nil {
 		t.Fatal(err)
 	}
