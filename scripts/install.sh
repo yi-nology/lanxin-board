@@ -23,6 +23,7 @@ MCP_JSON="$DATA_DIR/mcp.json"
 DO_AUTH=1
 DO_SERVICE=0
 DO_MCP_CLAUDE=0
+CONFIGURE_AI=0
 UNINSTALL=0
 PURGE=0
 BUILD_BIN=""
@@ -38,12 +39,16 @@ print_usage() {
   --service          安装并启动用户级后台服务（macOS launchd / Linux systemd）
   --no-service       不安装服务（默认）
   --mcp-claude       若存在 claude 命令，自动执行 claude mcp add
+  --configure-ai     只配置 AI 总结（改写 config.yaml 的 llm 块），不安装二进制；
+                     适合已安装用户。非交互场景支持环境变量直配：
+                     LANXIN_BOARD_LLM_BASE_URL / MODEL / KEY_ENV / BUDGET / INCLUDE_PRIVATE
   --dry-run          只打印将执行的操作，不写文件
   --uninstall        停止服务并删除已安装的二进制（保留数据）
   --purge            与 --uninstall 连用，同时删除数据目录
   -h, --help         显示本帮助
 
-环境变量: PREFIX, LANXIN_BOARD_HOME, VERSION
+环境变量: PREFIX, LANXIN_BOARD_HOME, VERSION,
+          LANXIN_BOARD_LLM_BASE_URL / MODEL / KEY_ENV / BUDGET / INCLUDE_PRIVATE
 USAGE
 }
 
@@ -65,6 +70,7 @@ while (($#)); do
 	--service) DO_SERVICE=1; shift ;;
 	--no-service) DO_SERVICE=0; shift ;;
 	--mcp-claude) DO_MCP_CLAUDE=1; shift ;;
+	--configure-ai) CONFIGURE_AI=1; shift ;;
 	--dry-run)
 		SHELLKIT_DRY_RUN=1
 		SHELLKIT_DRY_RUN_FILES=1
@@ -149,8 +155,161 @@ if ((UNINSTALL)); then
 			log_info "已删除数据目录: $DATA_DIR"
 		fi
 	else
-		log_info "数据目录保留: $DATA_DIR（如需删除加 --purge）"
+		log_info "数据目录保留: $DATA_DIR（如非删除加 --purge）"
 	fi
+	exit 0
+fi
+
+# ---- AI 总结配置向导（--configure-ai） ------------------------------------
+# 只改写 config.yaml 的 firstAi: 块，不安装二进制；已安装用户可单独执行：
+#   ./scripts/install.sh --configure-ai
+# 或经 get.sh 路径: curl -fsSL <get.sh> | bash -s -- --configure-ai
+# 非交互场景（AI 客户端）用环境变量直配，无需逐项应答。
+# 密钥永远只放环境变量（api_key_env 指向变量名），绝不写入 config.yaml。
+
+# 移除配置中旧的 llm 块（未注释的 `llm:` block 与注释模板 `#llm:` 块，含模板说明行）。
+strip_llm_blocks() {
+	awk '
+		/^# AI 总结为可选能力/ { next }
+		/^# OpenAI 兼容网关与模型名/ { next }
+		skip && /^[A-Za-z0-9_-]+:/ { skip=0 }
+		/^llm:/ { skip=1; next }
+		skip { next }
+		/^#llm:/ { cskip=1; next }
+		cskip && /^#/ { next }
+		cskip && !/^#/ { cskip=0 }
+		{ print }
+	' "$1"
+}
+
+# ask <提示> <默认值>:提示写 stderr,应答到 stdout,便于命令替换取值。
+ask() {
+	local prompt="$1" def="${2:-}" input=""
+	printf '%s' "$prompt" >&2
+	if [ -n "$def" ]; then
+		printf ' [默认: %s]' "$def" >&2
+	fi
+	printf ': ' >&2
+	IFS= read -r input || true
+	printf '%s' "${input:-$def}"
+}
+
+configure_ai() {
+	log_section "配置 AI 总结（可选能力，默认关闭）"
+	local base_url="" model="" key_env="LANXIN_BOARD_LLM_KEY" budget="200"
+	local include_private="true" choice=""
+
+	if [ ! -t 0 ]; then
+		# 非交互:优先环境变量直配;缺关键项则打印手工配置指引后原样退出。
+		base_url="${LANXIN_BOARD_LLM_BASE_URL:-}"
+		model="${LANXIN_BOARD_LLM_MODEL:-}"
+		if [ -z "$base_url" ] || [ -z "$model" ]; then
+			cat <<'MANUAL'
+非交互终端未提供完整配置；两种手工方式：
+  1) 编辑 ~/.lanxin-board/config.yaml，把 llm: 块改为（以 DeepSeek 为例）：
+       llm:
+         base_url: "https://api.deepseek.com/v1"
+         model: "deepseek-chat"
+         api_key_env: LANXIN_BOARD_LLM_KEY
+         include_private: true
+         daily_call_budget: 200
+  2) 或设好环境变量后重跑本命令：
+       LANXIN_BOARD_LLM_BASE_URL=... LANXIN_BOARD_LLM_MODEL=... \
+         ./scripts/install.sh --configure-ai
+MANUAL
+			log_info "未改动任何文件"
+			return 0
+		fi
+		key_env="${LANXIN_BOARD_LLM_KEY_ENV:-LANXIN_BOARD_LLM_KEY}"
+		budget="${LANXIN_BOARD_LLM_BUDGET:-200}"
+		include_private="${LANXIN_BOARD_LLM_INCLUDE_PRIVATE:-true}"
+	else
+		# 交互终端:预设菜单 + 逐项确认。
+		cat >&2 <<'MENU'
+选择 AI 网关预设:
+  1) DeepSeek         https://api.deepseek.com/v1
+  2) Kimi (Moonshot)  https://api.moonshot.cn/v1
+  3) 通义千问 Qwen     https://dashscope.aliyuncs.com/compatible-mode/v1
+  4) 智谱 GLM          https://open.bigmodel.cn/api/paas/v4
+  5) OpenAI           https://api.openai.com/v1
+  6) 自定义 (OpenAI 兼容网关)
+MENU
+		choice="$(ask '选择 [1-6]' '1')"
+		case "$choice" in
+		2) base_url="https://api.moonshot.cn/v1"; model="moonshot-v1-8k" ;;
+		3) base_url="https://dashscope.aliyuncs.com/compatible-mode/v1"; model="qwen-plus" ;;
+		4) base_url="https://open.bigmodel.cn/api/paas/v4"; model="glm-4-flash" ;;
+		5) base_url="https://api.openai.com/v1"; model="gpt-4o-mini" ;;
+		6)
+			base_url="$(ask '网关 base_url' '')"
+			model="$(ask '模型名' '')"
+			;;
+		*) base_url="https://api.deepseek.com/v1"; model="deepseek-chat" ;;
+		esac
+		model="$(ask '模型名' "$model")"
+		key_env="$(ask '密钥环境变量名' "$key_env")"
+		budget="$(ask '每日调用预算' "$budget")"
+		inc="$(ask '包含私聊消息? y/N' 'y')"
+		case "$inc" in
+		n* | N*) include_private="false" ;;
+		esac
+	fi
+
+	# 校验
+	case "$base_url" in
+	http://* | https://*) ;;
+	*)
+		die "$SK_USAGE" "base_url 必须以 http(s):// 开头: $base_url"
+		;;
+	esac
+	case "$budget" in
+	'' | *[!0-9]*)
+		die "$SK_USAGE" "daily_call_budget 必须是正整数: $budget"
+		;;
+	esac
+
+	# 写入:strip 旧块 → 追加新 llm 块,原子写回 0600。
+	if [ -f "$CONFIG" ]; then
+		CONFIG_CONTENT="$(strip_llm_blocks "$CONFIG")"
+	else
+		fs_ensure_dir "$DATA_DIR" 700 || die "$SK_ERR" "无法创建数据目录: $DATA_DIR"
+		DATA_DIR_YAML="$(printf '%s' "$DATA_DIR" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+		CONFIG_CONTENT="$(cat <<YAML
+# lanxin-board 配置（install.sh 生成；删掉文件即使用内置默认值）
+server:
+  listen: 127.0.0.1:8787
+sync:
+  interval: 120s
+store:
+  dsn: "$DATA_DIR_YAML/data/board.db"
+  retention_days: 30
+pending:
+  max_age: 72h
+mcp:
+  allow_send: false
+lanxin:
+  profile: default
+YAML
+)"
+	fi
+	LLM_BLOCK="$(printf '\n# AI 总结（可选）:OpenAI 兼容网关,密钥只从环境变量读取,不写入本文件。\nllm:\n  base_url: "%s"\n  model: "%s"\n  api_key_env: %s\n  include_private: %s\n  daily_call_budget: %s\n' "$base_url" "$model" "$key_env" "$include_private" "$budget")"
+	CONFIG_CONTENT="${CONFIG_CONTENT}${LLM_BLOCK}"
+	fs_atomic_write "$CONFIG" "$CONFIG_CONTENT" 600 || die "$SK_ERR" "写入配置失败: $CONFIG"
+	log_ok "配置已写入: $CONFIG"
+
+	log_info "下一步:"
+	log_info "  1. 设置密钥环境变量(密钥不写入配置文件): export $key_env=sk-...（写入 ~/.zshrc 或服务环境）"
+	log_info "  2. 自检验证: $BIN doctor   # LLM 项应不再提示未配置"
+	log_info "  3. 已在运行的服务需重启后生效"
+	if [ -x "$BIN" ]; then
+		log_info "自动自检:"
+		"$BIN" doctor || log_warn "doctor 存在 FAIL 项,按上方输出处理(如先完成蓝信授权)"
+	fi
+	return 0
+}
+
+if ((CONFIGURE_AI)); then
+	configure_ai
 	exit 0
 fi
 
@@ -244,11 +403,15 @@ fi
 
 # 4) 授权（仅交互终端；非交互环境留给用户稍后执行）
 if ((DO_AUTH)); then
-	if [ ! -f "$HOME/.lansenger/sdk_state.json" ]; then
-		log_warn "未找到 ~/.lansenger/sdk_state.json；请先安装 lansenger CLI 并写入 app 凭证（步骤见包内 docs/install.md「蓝信凭证」一节）"
+	if [ ! -f "$DATA_DIR/credentials.json" ] && [ ! -f "$HOME/.lansenger/sdk_state.json" ]; then
+		log_warn "尚无蓝信 app 凭证；执行 $BIN auth init 交互式写入管理员发放的 app_id/app_secret（步骤见包内 docs/install.md「蓝信凭证」一节）"
 	fi
 	if [ ! -t 0 ]; then
-		log_info "非交互终端，跳过授权；稍后执行: $BIN auth login"
+		if [ ! -f "$DATA_DIR/credentials.json" ] && [ ! -f "$HOME/.lansenger/sdk_state.json" ]; then
+			log_info "非交互终端，跳过授权；稍后执行: $BIN auth init（录入管理员发放的 app 凭证）&& $BIN auth login"
+		else
+			log_info "非交互终端，跳过授权；稍后执行: $BIN auth login"
+		fi
 	elif [ "${SHELLKIT_DRY_RUN:-0}" = "1" ]; then
 		log_info "[dry-run] $BIN auth status（未授权时执行 auth login）"
 	elif "$BIN" auth status 2>/dev/null | grep -q 'needs_auth=false'; then

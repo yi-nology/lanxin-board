@@ -12,16 +12,66 @@
 #                          {BASE}/{tag}/{filename} 布局（见 docs/install.md 2.4）
 #   PREFIX / LANXIN_BOARD_HOME  透传给 install.sh
 #
+# 模式：
+#   bash -s -- --ai           AI 代理模式：不弹浏览器授权，装完打印待办清单
+#   bash -s -- --configure-ai 仅配置 AI 总结（轻量路径，只下载 install.sh）
+#
 # 也可先下载审阅再执行：
 #   curl -fsSL <上述地址> -o get.sh && less get.sh && bash get.sh
 set -euo pipefail
 
 REPO="${LANXIN_BOARD_REPO:-yi-nology/lanxin-board}"
 BASE="${LANXIN_BOARD_BASE:-https://github.com/$REPO/releases/download}"
+RAW_BASE="${LANXIN_BOARD_RAW_BASE:-https://raw.githubusercontent.com/$REPO/main}"
 WANT_VERSION="${LANXIN_BOARD_VERSION:-latest}"
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf '错误: %s\n' "$*" >&2; exit 1; }
+
+print_usage() {
+	cat <<'USAGE'
+用法: curl -fsSL <get.sh 地址> | bash -s -- [模式/选项]
+
+模式:
+  (默认)           安装最新版本（交互终端会引导蓝信授权）
+  --ai             AI 代理模式:强制 --no-auth,装完打印 AI 待办清单与自检
+  --configure-ai   仅配置 AI 总结:轻量路径,只下载 scripts/install.sh 执行,
+                   不下载发布包（适合已安装用户开启 AI 总结）
+
+选项与环境变量透传给 install.sh（如 --prefix、--data-dir、--service、
+LANXIN_BOARD_VERSION=1.1.0、PREFIX 等）。
+USAGE
+}
+
+# 解析 get.sh 自身参数;其余原样透传给 install.sh。
+AI_MODE=0
+CONF_AI=0
+PASS=()
+for arg in "$@"; do
+	case "$arg" in
+	--ai) AI_MODE=1 ;;
+	--configure-ai) CONF_AI=1 ;;
+	-h | --help) print_usage; exit 0 ;;
+	*) PASS+=("$arg") ;;
+	esac
+done
+
+# --configure-ai 轻量路径:配置 AI 总结只需要 install.sh 本身(改写 config.yaml
+# 的 llm 块),不必下载完整发布包;脚本始终取自 main,保证向导是最新版。
+if ((CONF_AI)); then
+	say "AI 总结配置模式:仅下载 scripts/install.sh…"
+	tmp="$(mktemp -d "${TMPDIR:-/tmp}/lanxin-confai.XXXXXX")"
+	trap 'rm -rf "$tmp"' EXIT
+	curl -fsSL --retry 3 --retry-delay 2 -m 120 -o "$tmp/install.sh" \
+		"$RAW_BASE/scripts/install.sh" ||
+		die "下载 install.sh 失败。离线场景:克隆仓库后执行 ./scripts/install.sh --configure-ai"
+	# curl|bash 场景 stdin 是管道;向导需要键盘,恢复到控制终端(无终端则跳过交互)。
+	if [ ! -t 0 ] && ( : < /dev/tty ) 2>/dev/null; then
+		exec < /dev/tty
+	fi
+	say "运行 AI 总结配置向导…"
+	exec bash "$tmp/install.sh" --configure-ai ${PASS+"${PASS[@]}"}
+fi
 
 # 平台 → 发布包三元组（与 scripts/package.sh 的 targets 保持一致）
 os="$(uname -s)"
@@ -101,4 +151,36 @@ fi
 
 say "运行安装脚本…"
 cd "$(dirname "$inner")/.."
-exec ./scripts/install.sh "$@"
+if ((AI_MODE)); then
+	# AI 代理模式:不弹浏览器授权(浏览器流程留给用户或后续 AI 引导),
+	# 装完自动跑一次 doctor,并打印结构化待办清单,便于 AI 客户端接续处理。
+	PASS+=(--no-auth)
+	if ! ./scripts/install.sh ${PASS+"${PASS[@]}"}; then
+		die "安装脚本执行失败;可重试,或按 docs/install.md 排障"
+	fi
+	BIN_INSTALLED="${PREFIX:-$HOME/.local}/bin/lanxin-board"
+	say "AI 安装模式:安装完成 ✓"
+	if [ -x "$BIN_INSTALLED" ]; then
+		say "自检(doctor)…"
+		"$BIN_INSTALLED" doctor || true
+	fi
+	{
+		# 凭证步骤条件化:已有 board 凭证库或 lansenger 旧库(首次运行自动迁移)
+		# 时无需 init,直接从授权开始。
+		n=1
+		if [ ! -f "${LANXIN_BOARD_HOME:-$HOME/.lanxin-board}/credentials.json" ] \
+			&& [ ! -f "$HOME/.lansenger/sdk_state.json" ]; then
+			printf '==>   %d. 录入蓝信 app 凭证(管理员发放;AI 非交互可加 flags): %s auth init [--app-id <ID> --app-secret <SECRET> --api-gateway-url <URL> --passport-url <URL>]\n' "$n" "$BIN_INSTALLED"
+			n=2
+		fi
+		printf '==>   %d. 蓝信授权(需浏览器): %s auth login\n' "$n" "$BIN_INSTALLED"
+		n=$((n + 1))
+		printf '==>   %d. 启动看板: %s daemon\n' "$n" "$BIN_INSTALLED"
+		n=$((n + 1))
+		printf '==>   %d. 接入 AI 客户端: MCP 配置片段在 %s\n' "$n" "${LANXIN_BOARD_HOME:-$HOME/.lanxin-board}/mcp.json"
+		n=$((n + 1))
+		printf '==>   %d. (可选)开启 AI 总结: curl -fsSL %s/scripts/get.sh | bash -s -- --configure-ai\n' "$n" "$RAW_BASE"
+		printf '==> 完成待办前,doctor 会持续提示缺失项;全部完成后看板与 MCP 即可用。\n'
+	}
+fi
+exit 0

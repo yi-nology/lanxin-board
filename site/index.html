@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>lanxin-board · 蓝信关注看板</title>
-<meta name="description" content="本地单机的蓝信关注看板：哪些需要我关注、哪些需要我回复、今天发生了什么。消息不出本机，AI 总结可选开启，MCP 可接入 AI 客户端。">
+<title>lanxin-board · 蓝信关注看板 — 一键安装 · AI 可接管</title>
+<meta name="description" content="本地单机的蓝信关注看板：告警/@我/待回复规则分流，消息不出本机。curl 一键安装，或复制提示词让 Claude Code / Codex / Cursor 等 AI 客户端替你安装并接入 MCP。">
 <meta property="og:title" content="lanxin-board · 蓝信关注看板">
-<meta property="og:description" content="本地单机看板 + MCP stdio：告警/@我/待回复规则分流，消息不出本机，AI 可选。">
+<meta property="og:description" content="本地看板 + MCP：告警、@我、待回复分流；curl 一键安装，或让 AI 替你装好并接入。消息不出本机。">
 <meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f4e79'/%3E%3Ctext x='16' y='22' font-size='17' font-weight='700' fill='%23fff' text-anchor='middle' font-family='sans-serif'%3E%E8%93%9D%3C/text%3E%3C/svg%3E">
 <style>
@@ -168,7 +168,7 @@ footer a{color:var(--muted)}
 <section id="quickstart" style="padding-top:0">
   <div class="wrap">
     <h2>快速开始</h2>
-    <p class="lead">三步跑起来。前置：已安装并配置 <code>lansenger</code> CLI（蓝信官方凭证），macOS 或 Linux。</p>
+    <p class="lead">三步跑起来。前置：蓝信管理员发放的 app 凭证（app_id/app_secret 与网关地址），macOS 或 Linux。</p>
     <div class="steps">
       <div class="step">
         <h3>1 · 安装</h3>
@@ -178,9 +178,10 @@ footer a{color:var(--muted)}
       </div>
       <div class="step">
         <h3>2 · 授权</h3>
-        <p>浏览器完成一次蓝信 OAuth，凭证自动备份（约 30 天续一次）。</p>
-        <pre>lanxin-board auth login
-lanxin-board doctor   <span class="c"># 自检，全 OK 即就绪</span></pre>
+        <p><code>auth init</code> 写入管理员发放的 app 凭证，浏览器完成一次蓝信 OAuth，凭证自动备份（约 30 天续一次）。</p>
+        <pre>lanxin-board auth init    <span class="c"># 录入 app_id/app_secret（管理员发放）</span>
+lanxin-board auth login   <span class="c"># 浏览器 OAuth 授权</span>
+lanxin-board doctor       <span class="c"># 自检，全 OK 即就绪</span></pre>
       </div>
       <div class="step">
         <h3>3 · 打开看板</h3>
